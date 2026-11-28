@@ -1,7 +1,8 @@
 "use client";
 
 /**
- * Welcome page motion demos — Create, Edit, Sing, Mix, Console.
+ * Welcome page motion demo — AP (Wave-style character) produces a song end to end.
+ * Previous demos (create/edit/singing/mix/dashboard) remain in /public/welcome but are no longer shown.
  * Self-contained HTML stages served from /welcome/*.html
  */
 
@@ -122,62 +123,25 @@ function MotionCard({
 
 export function WelcomeMotionSections() {
   return (
-    <section className="motion-sections" aria-label="How Studio creates and produces your song">
+    <section className="motion-sections" aria-label="How AP produces your song">
       <div className="section-head motion-head">
         <p className="section-kicker">See it move</p>
-        <h2>From idea to mixed song</h2>
+        <h2>Meet AP, your producer</h2>
         <p>
-          Pick a vibe, build the beat, edit phrases with effects, then produce and mix —
-          all the way to a session you can direct.
+          AP runs the studio: start with a beat, record with a simple plan, ask for changes in plain
+          words, and AP produces the finished song.
         </p>
       </div>
 
       <MotionCard
-        id="motion-create"
-        featured
-        src="/welcome/create-beat-motion.html"
-        kicker="Create"
-        title="Make a beat in seconds"
-        body="Choose genre, mood, and tempo — AP lays drums, bass, and melody, then drops the finished beat in your library ready to play."
-      />
-
-      <MotionCard
-        id="motion-edit"
+        id="motion-ap"
         featured
         landscape
-        src="/welcome/editing-motion.html"
-        kicker="Edit"
-        title="Split · rearrange · effects"
-        body="Cut phrases, shuffle the arrangement, and sprinkle reverb, echo, and pitch — then hit play and hear the track come together."
+        src="/welcome/ap-production-motion.html"
+        kicker="Beat · Record · Change · Produce"
+        title="From your voice to a finished song"
+        body="Pick a beat, record each part with AP listening, ask for changes like 'make the chorus hit harder', then hear AP's production next to your raw take and keep it."
       />
-
-      <MotionCard
-        id="motion-sing"
-        featured
-        landscape
-        withAudio
-        src="/welcome/singing-motion.html"
-        kicker="AP sings"
-        title="Only you"
-        body="AP hits the stage — dancing under the lights while the track plays. Tap the music button if your browser needs a nudge."
-      />
-
-      <div className="motion-grid">
-        <MotionCard
-          id="motion-mix"
-          src="/welcome/mix-motion.html"
-          kicker="Produce"
-          title="Arrange · clean · mix"
-          body="AP drops tracks on the grid, scrubs noise from the lead, balances levels, and bounces the master — while you watch the timeline come alive."
-        />
-        <MotionCard
-          id="motion-console"
-          src="/welcome/dashboard-motion.html"
-          kicker="Console"
-          title="Your session dashboard"
-          body="Level, mute, and solo every part. Kick off produce, shape track FX, and tell AP what to change — all on one dark timeline."
-        />
-      </div>
     </section>
   );
 }
