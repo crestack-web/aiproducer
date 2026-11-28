@@ -152,7 +152,7 @@ export default function WelcomePage() {
               <h3>One finished song</h3>
               <p>Beat → plan → guided vocals → mix & master. Clear cost per release.</p>
               <div className="cost-total">From $4.99<span> / song</span></div>
-              <div className="cost-sub">Session: $4.99/song · Artist: ~$2.50 · Band: ~$2.36 · Label: ~$2.58</div>
+              <div className="cost-sub">Session: $4.99/song · Artist: $2.50 · Band: ~$2.27 · Label: ~$2.08</div>
               <ul className="cost-list">
                 <li>AI beat + structure plan <em>included</em></li>
                 <li>Guided recording (unlimited takes*) <em>included</em></li>
@@ -342,14 +342,14 @@ export default function WelcomePage() {
             <p className="section-kicker">Simple pricing</p>
             <h2>Start with one song. Grow when you’re ready.</h2>
             <p>
-              Try a single session or save with a monthly credit pack. Every finished song includes
+              Try a single session or save with a one-time credit pack. Every finished song includes
               guided recording, professional mixing and mastering.
             </p>
           </div>
           <div className="pricing-assurance" aria-label="Pricing benefits">
             <span>✓ Preview before you unlock</span>
             <span>✓ Mix & master included</span>
-            <span>✓ Cancel monthly plans anytime</span>
+            <span>✓ Credits never expire</span>
           </div>
           <div className="pricing">
             <div className="price-card">
@@ -366,10 +366,10 @@ export default function WelcomePage() {
             <div className="price-card featured">
               <div className="price-badge">Most popular</div>
               <div className="price-name">Artist</div>
-              <div className="price-amount">$25 <span>/ mo</span></div>
+              <div className="price-amount">$25 <span>one-time</span></div>
               <p className="price-desc">Best for releasing consistently.</p>
               <ul className="price-list">
-                <li>10 songs / mo · ~$2.50</li>
+                <li>10 songs · $2.50 each</li>
                 <li>Everything in Session</li>
                 <li>Commercial license</li>
               </ul>
@@ -377,10 +377,10 @@ export default function WelcomePage() {
             </div>
             <div className="price-card">
               <div className="price-name">Band</div>
-              <div className="price-amount">$59 <span>/ mo</span></div>
+              <div className="price-amount">$59 <span>one-time</span></div>
               <p className="price-desc">Best for EPs and groups.</p>
               <ul className="price-list">
-                <li>25 songs / mo · ~$2.36</li>
+                <li>26 songs · ~$2.27 each</li>
                 <li>Priority mastering</li>
                 <li>Stem export</li>
               </ul>
@@ -388,10 +388,10 @@ export default function WelcomePage() {
             </div>
             <div className="price-card">
               <div className="price-name">Label</div>
-              <div className="price-amount">$129 <span>/ mo</span></div>
+              <div className="price-amount">$129 <span>one-time</span></div>
               <p className="price-desc">Best for multi-artist catalogs.</p>
               <ul className="price-list">
-                <li>50 songs / mo · ~$2.58</li>
+                <li>62 songs · ~$2.08 each</li>
                 <li>Everything in Band</li>
                 <li>Multi-artist workflow</li>
               </ul>
@@ -400,7 +400,7 @@ export default function WelcomePage() {
           </div>
           <p className="price-note">
             Finished songs include guided recording plus professional mix & master.
-            Extra songs beyond your plan can be purchased as add-ons. Cancel anytime.
+            Packs are one-time purchases: credits never expire, and bigger packs include bonus credits.
           </p>
         </section>
 
@@ -442,8 +442,8 @@ export default function WelcomePage() {
             <details className="faq-item">
               <summary>How does pricing work?</summary>
               <p>
-                Pay per finished song with a single session, or use a monthly plan for more songs.
-                Monthly plans can be cancelled anytime.
+                Pay per finished song with a single session, or buy a one-time credit pack for more songs.
+                Credits never expire, and bigger packs cost less per song.
               </p>
             </details>
             <details className="faq-item">
@@ -464,7 +464,7 @@ export default function WelcomePage() {
           <aside className="faq-cta">
             <p className="section-kicker">Still deciding?</p>
             <h3>Start with just one song.</h3>
-            <p>See what AP Studio can do with your voice before choosing a monthly plan.</p>
+            <p>See what AP Studio can do with your voice before choosing a credit pack.</p>
             <Link href={START_HREF} className="primary block">Start for $4.99</Link>
             <span>No production experience needed.</span>
           </aside>
@@ -1505,83 +1505,80 @@ html[data-theme="light"] .chip{
     .listen-rail{padding-left:16px;padding-right:16px}
   }
   .listen-card{
-    flex:0 0 220px;
+    flex:0 0 228px;
+    max-width:248px;
     scroll-snap-align:start;
-    max-width:240px;
+    padding:8px 8px 12px;
+    border-radius:20px;
+    border:1px solid var(--border);
+    background:linear-gradient(180deg,rgba(255,255,255,.055),rgba(255,255,255,.02));
+    transition:transform .25s ease,border-color .25s ease,box-shadow .25s ease;
+  }
+  .listen-card:hover{transform:translateY(-3px);border-color:rgba(231,169,97,.35)}
+  .listen-card.is-playing{
+    border-color:rgba(231,169,97,.6);
+    box-shadow:0 0 0 1px rgba(231,169,97,.25),0 22px 50px -24px rgba(231,169,97,.55);
   }
   .listen-cover{
-    position:relative;
-    width:100%;
-    aspect-ratio:1;
-    border-radius:14px;
-    border:none;
-    padding:0;
-    cursor:pointer;
-    overflow:hidden;
-    display:block;
-    box-shadow:0 16px 40px -20px rgba(0,0,0,.7);
+    position:relative;display:block;width:100%;aspect-ratio:1;
+    border-radius:14px;border:none;padding:0;cursor:pointer;overflow:hidden;
+    background:
+      radial-gradient(120% 90% at 85% 0%,color-mix(in srgb,var(--c2,#E7A961) 70%,transparent),transparent 60%),
+      radial-gradient(90% 80% at 0% 100%,color-mix(in srgb,var(--c2,#E7A961) 28%,transparent),transparent 70%),
+      linear-gradient(160deg,var(--c1,#14101c) 0%,#09080c 100%);
+    box-shadow:inset 0 0 0 1px rgba(255,255,255,.06);
   }
-  .listen-card.is-playing .listen-cover{
-    box-shadow:0 0 0 2px var(--brass),0 16px 40px -16px rgba(231,169,97,.45);
+  .listen-cover:focus-visible{outline:2px solid var(--brass);outline-offset:3px}
+  .listen-cover-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+  .listen-art{position:absolute;inset:0;pointer-events:none}
+  .listen-art-glow{position:absolute;width:70%;height:70%;left:15%;top:6%;border-radius:50%;
+    background:radial-gradient(circle,rgba(231,169,97,.28),transparent 65%);filter:blur(6px);
+    animation:lglow 6s ease-in-out infinite}
+  @keyframes lglow{50%{transform:scale(1.12);opacity:.75}}
+  .listen-art-diamond{position:absolute;width:30%;aspect-ratio:1;left:35%;top:16%;
+    border-radius:28%;transform:rotate(45deg);
+    background:linear-gradient(135deg,rgba(255,255,255,.22),rgba(255,255,255,.04));
+    border:1px solid rgba(255,255,255,.28);box-shadow:0 10px 30px -8px rgba(0,0,0,.6)}
+  .listen-tag{position:absolute;top:10px;left:10px;display:inline-flex;align-items:center;gap:6px;
+    padding:4px 9px 4px 7px;border-radius:999px;background:rgba(8,7,10,.55);
+    border:1px solid rgba(255,255,255,.12);backdrop-filter:blur(8px);
+    color:#F4F1EC;font-size:10.5px;font-weight:700;letter-spacing:.02em}
+  .listen-tag-mark{width:9px;height:9px;border-radius:2.5px;transform:rotate(45deg);background:#CD8921}
+  .listen-card.is-playing .listen-tag{background:rgba(205,137,33,.92);color:#130D04;border-color:transparent}
+  .listen-card.is-playing .listen-tag-mark{background:#130D04}
+  .listen-wave{position:absolute;left:12px;right:12px;bottom:16px;height:30%;
+    display:flex;align-items:flex-end;gap:2px;pointer-events:none}
+  .listen-wave i{flex:1;min-width:2px;height:calc(var(--h) * 100%);border-radius:2px;
+    background:rgba(255,255,255,.38);transform-origin:bottom;transition:background .2s}
+  .listen-wave i.past{background:#E7A961}
+  .listen-card.is-playing .listen-wave i{animation:lwave .9s ease-in-out infinite alternate;animation-delay:var(--d)}
+  @keyframes lwave{from{transform:scaleY(.55)}to{transform:scaleY(1)}}
+  .listen-play{position:absolute;right:12px;top:50%;transform:translateY(-70%);
+    width:48px;height:48px;border-radius:999px;display:grid;place-items:center;
+    background:rgba(244,241,236,.95);color:#0B0A0F;
+    box-shadow:0 10px 24px -8px rgba(0,0,0,.7);transition:transform .2s ease,background .2s}
+  .listen-play svg{margin-left:2px}
+  .listen-play.on svg{margin-left:0}
+  .listen-cover:hover .listen-play{transform:translateY(-70%) scale(1.07)}
+  .listen-play.on{background:linear-gradient(180deg,#F2B544,#CD8921);color:#130D04}
+  .listen-spin{width:18px;height:18px;border-radius:50%;border:2px solid rgba(11,10,15,.25);border-top-color:#0B0A0F;animation:lspin .8s linear infinite}
+  @keyframes lspin{to{transform:rotate(360deg)}}
+  .listen-progress{position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(255,255,255,.08)}
+  .listen-progress span{display:block;height:100%;background:linear-gradient(90deg,#CD8921,#F2B544);transform-origin:left;transition:transform .25s linear}
+  .listen-meta{margin-top:11px;padding:0 4px}
+  .listen-track-title{font-size:15px;font-weight:700;letter-spacing:-.01em;color:var(--text);
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .listen-track-artist{margin-top:5px;font-size:12.5px;color:var(--muted);
+    display:flex;align-items:center;gap:6px;white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums}
+  .listen-genre{padding:2px 8px;border-radius:999px;background:rgba(231,169,97,.14);color:var(--brass);font-weight:650;font-size:11.5px}
+  .listen-dot{opacity:.5}
+  @media (max-width:640px){
+    .listen-card{flex-basis:min(72vw,236px)}
+    .listen-play{width:52px;height:52px}
   }
-  .listen-cover-img{
-    width:100%;height:100%;object-fit:cover;display:block;
-  }
-  .listen-cover-glyph{
-    position:absolute;inset:0;
-    display:grid;place-items:center;
-    font-size:48px;
-    opacity:.35;
-    color:#fff;
-    pointer-events:none;
-  }
-  .listen-play{
-    position:absolute;
-    top:12px;left:12px;
-    width:40px;height:40px;
-    border-radius:999px;
-    background:rgba(0,0,0,.55);
-    color:#fff;
-    display:grid;place-items:center;
-    font-size:14px;
-    font-weight:700;
-    backdrop-filter:blur(6px);
-    border:1px solid rgba(255,255,255,.15);
-  }
-  .listen-play.on{
-    background:linear-gradient(180deg,#FFB089,var(--brass,#e7a961));
-    color:#1A1208;
-    border-color:transparent;
-  }
-  .listen-badge{
-    position:absolute;
-    bottom:10px;left:10px;
-    padding:4px 10px;
-    border-radius:999px;
-    background:rgba(0,0,0,.55);
-    color:#fff;
-    font-size:11px;
-    font-weight:650;
-    backdrop-filter:blur(6px);
-  }
-  .listen-meta{margin-top:10px;padding:0 2px}
-  .listen-track-title{
-    font-size:14px;font-weight:650;color:var(--text);
-    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-  }
-  .listen-track-artist{
-    margin-top:4px;
-    font-size:12.5px;color:var(--muted);
-    display:flex;align-items:center;gap:6px;
-    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
-  }
-  .listen-avatar{
-    flex-shrink:0;
-    width:18px;height:18px;border-radius:999px;
-    background:rgba(231,169,97,.2);
-    color:var(--brass);
-    font-size:9px;font-weight:800;
-    display:grid;place-items:center;
+  @media (prefers-reduced-motion:reduce){
+    .listen-art-glow,.listen-card.is-playing .listen-wave i{animation:none}
+    .listen-card,.listen-card:hover{transform:none}
   }
   .listen-cta-row{text-align:center;margin-top:8px}
   .listen-cta{
