@@ -690,6 +690,92 @@ function formatTick(sec: number, step: number): string {
   return `${m}:${r.toString().padStart(2, "0")}`;
 }
 
+/**
+ * DAW-style timeline grid (Suno / Logic / Ableton feel).
+ * With a BPM: bars (strong), beats (medium) and 16ths (faint) appear as zoom allows,
+ * plus alternating bar shading. Without a BPM: even time steps.
+ * Everything is in pixels derived from pxPerSec, so grid and clips zoom together.
+ */
+type TimelineGrid = {
+  mode: "bars" | "time";
+  barPx: number;
+  beatPx: number;
+  barStride: number;
+  showBeats: boolean;
+  showSubs: boolean;
+  stepSec: number;
+  labelStride: number;
+};
+
+function timelineGrid(pxPerSec: number, bpm: number | null | undefined): TimelineGrid {
+  const validBpm = bpm != null && Number.isFinite(bpm) && bpm >= 30 && bpm <= 300 ? Number(bpm) : null;
+  if (validBpm) {
+    const beatPx = (pxPerSec * 60) / validBpm;
+    const barPx = beatPx * 4;
+    let barStride = 1;
+    for (const n of [1, 2, 4, 8, 16, 32]) {
+      barStride = n;
+      if (barPx * n >= 28) break;
+    }
+    let labelStride = barStride;
+    for (const n of [1, 2, 4, 8, 16, 32]) {
+      if (n < barStride) continue;
+      labelStride = n;
+      if (barPx * n >= 34) break;
+    }
+    return {
+      mode: "bars",
+      barPx,
+      beatPx,
+      barStride,
+      showBeats: barStride === 1 && beatPx >= 11,
+      showSubs: barStride === 1 && beatPx / 4 >= 9,
+      stepSec: 0,
+      labelStride,
+    };
+  }
+  const nice = [0.25, 0.5, 1, 2, 5, 10, 15, 30, 60];
+  let stepSec = nice[nice.length - 1];
+  for (const n of nice) {
+    if (n * pxPerSec >= 28) { stepSec = n; break; }
+  }
+  return { mode: "time", barPx: 0, beatPx: 0, barStride: 1, showBeats: false, showSubs: false, stepSec, labelStride: 1 };
+}
+
+/** CSS background for the lane area: crisp 1px lines via sized (non-repeating) gradients. */
+function timelineGridBackground(g: TimelineGrid, pxPerSec: number): { backgroundImage: string; backgroundSize: string } {
+  const line = (rgba: string) => `linear-gradient(90deg, ${rgba} 0, ${rgba} 1px, transparent 1px)`;
+  const images: string[] = [];
+  const sizes: string[] = [];
+  if (g.mode === "bars") {
+    const major = g.barPx * g.barStride;
+    if (g.showSubs) {
+      images.push(line("rgba(255,255,255,0.028)"));
+      sizes.push(`${g.beatPx / 4}px 100%`);
+    }
+    if (g.showBeats) {
+      images.push(line("rgba(255,255,255,0.06)"));
+      sizes.push(`${g.beatPx}px 100%`);
+    }
+    images.push(line("rgba(255,255,255,0.13)"));
+    sizes.push(`${major}px 100%`);
+    // Alternating bar shading (every other bar / bar group)
+    images.push(
+      `linear-gradient(90deg, rgba(255,255,255,0.022) 0, rgba(255,255,255,0.022) 50%, transparent 50%)`
+    );
+    sizes.push(`${major * 2}px 100%`);
+  } else {
+    const step = g.stepSec * pxPerSec;
+    images.push(line("rgba(255,255,255,0.10)"));
+    sizes.push(`${step}px 100%`);
+    images.push(
+      `linear-gradient(90deg, rgba(255,255,255,0.02) 0, rgba(255,255,255,0.02) 50%, transparent 50%)`
+    );
+    sizes.push(`${step * 8}px 100%`);
+  }
+  return { backgroundImage: images.join(", "), backgroundSize: sizes.join(", ") };
+}
+
 function formatMs(ms: number) {
   const s = Math.max(0, Math.floor(ms / 1000));
   const m = Math.floor(s / 60);
@@ -4728,6 +4814,7 @@ export function ProducerView({
   // Explicit pixel width so iOS doesn't collapse absolute-positioned clip rows
   // +48px end gutter; no multi-minute dead zone beyond content
   const timelineW = Math.max(320, Math.ceil((totalMs / 1000) * pxPerSec) + 48);
+  const grid = timelineGrid(pxPerSec, tempoBpm);
   const peakBuckets = Math.min(2048, Math.max(64, Math.floor(timelineW)));
 
   const tracks = useMemo(() => {
@@ -5446,6 +5533,55 @@ export function ProducerView({
       return next;
     });
   }
+
+  /** Zoom anchor for the buttons: the playhead when it's on screen, else the middle of the view. */
+  function timelineZoomAnchorX(): number {
+    const el = timelineScrollRef.current;
+    if (!el) return 0;
+    const rect = el.getBoundingClientRect();
+    const playX = (playheadMsRef.current / 1000) * pxPerSecRef.current - el.scrollLeft;
+    if (playX >= 0 && playX <= el.clientWidth) return rect.left + playX;
+    return rect.left + el.clientWidth / 2;
+  }
+
+  // Two-finger pinch on touch screens → zoom the timeline around the fingers (grid and clips together).
+  // Native page pinch is already off on the timeline (touch-action: pan-x pan-y), so we own the gesture.
+  useEffect(() => {
+    const el = timelineScrollRef.current;
+    if (!el) return;
+    let lastDist = 0;
+    const dist = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    const onStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) lastDist = dist(e.touches);
+    };
+    const onMove = (e: TouchEvent) => {
+      if (e.touches.length !== 2 || lastDist <= 0) return;
+      e.preventDefault();
+      const d = dist(e.touches);
+      const factor = d / lastDist;
+      if (Math.abs(factor - 1) < 0.01) return;
+      lastDist = d;
+      applyTimelineZoom(factor, (e.touches[0].clientX + e.touches[1].clientX) / 2);
+    };
+    const onEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2) lastDist = 0;
+    };
+    // iOS Safari: stop the page-level pinch gesture over the timeline
+    const onGesture = (e: Event) => e.preventDefault();
+    el.addEventListener("touchstart", onStart, { passive: true });
+    el.addEventListener("touchmove", onMove, { passive: false });
+    el.addEventListener("touchend", onEnd, { passive: true });
+    el.addEventListener("touchcancel", onEnd, { passive: true });
+    el.addEventListener("gesturestart", onGesture as EventListener, { passive: false } as AddEventListenerOptions);
+    return () => {
+      el.removeEventListener("touchstart", onStart);
+      el.removeEventListener("touchmove", onMove);
+      el.removeEventListener("touchend", onEnd);
+      el.removeEventListener("touchcancel", onEnd);
+      el.removeEventListener("gesturestart", onGesture as EventListener);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Ctrl/Cmd+wheel or trackpad pinch over timeline → zoom (passive:false so preventDefault works)
   useEffect(() => {
@@ -8789,25 +8925,10 @@ export function ProducerView({
               minWidth: timelineW,
               position: "relative",
               boxSizing: "border-box",
-              // Vertical time grid + horizontal lane feel (bounded to content width)
-              backgroundImage: `
-                repeating-linear-gradient(
-                  90deg,
-                  transparent,
-                  transparent calc(${Math.max(20, pxPerSec * (pxPerSec < 24 ? 5 : pxPerSec < 48 ? 2 : 1))}px - 1px),
-                  rgba(255,255,255,0.055) calc(${Math.max(20, pxPerSec * (pxPerSec < 24 ? 5 : pxPerSec < 48 ? 2 : 1))}px - 1px),
-                  rgba(255,255,255,0.055) ${Math.max(20, pxPerSec * (pxPerSec < 24 ? 5 : pxPerSec < 48 ? 2 : 1))}px
-                ),
-                repeating-linear-gradient(
-                  180deg,
-                  transparent,
-                  transparent calc(${TRACK_ROW_H}px - 1px),
-                  rgba(255,255,255,0.04) calc(${TRACK_ROW_H}px - 1px),
-                  rgba(255,255,255,0.04) ${TRACK_ROW_H}px
-                )
-              `,
-              backgroundSize: `${Math.max(20, pxPerSec * (pxPerSec < 24 ? 5 : pxPerSec < 48 ? 2 : 1))}px 100%, 100% ${TRACK_ROW_H}px`,
-              backgroundPosition: `0 ${TRACK_RULER_H}px, 0 ${TRACK_RULER_H}px`,
+              // DAW-style grid behind the lanes; scales with pxPerSec so it zooms with the clips
+              ...timelineGridBackground(grid, pxPerSec),
+              backgroundRepeat: "repeat-x",
+              backgroundPosition: `0 ${TRACK_RULER_H}px`,
             }}
           >
             <div
@@ -8841,58 +8962,107 @@ export function ProducerView({
                 seekFromClientX(e.clientX);
               }}
             >
-              {/* Adaptive time ticks */}
+              {/* Ruler: bar numbers + beat ticks when BPM is known, otherwise time */}
               {(() => {
                 const totalSec = totalMs / 1000;
-                const { major, minor, step } = rulerTicks(totalSec, pxPerSec);
-                return (
-                  <>
-                    {minor.map((sec) => (
+                if (grid.mode === "bars") {
+                  const barSec = (grid.barPx / pxPerSec);
+                  const nBars = Math.ceil(totalSec / Math.max(1e-6, barSec)) + 1;
+                  const out: React.ReactNode[] = [];
+                  for (let i = 0; i < nBars; i += grid.barStride) {
+                    const x = i * grid.barPx;
+                    const labeled = i % grid.labelStride === 0;
+                    out.push(
                       <div
-                        key={`mn-${sec}`}
+                        key={`bar-${i}`}
                         style={{
                           position: "absolute",
-                          left: sec * pxPerSec,
-                          top: 0,
+                          left: x,
+                          top: labeled ? 20 : 26,
                           bottom: 0,
                           width: 1,
-                          background: "rgba(255,255,255,0.06)",
-                          pointerEvents: "none",
-                        }}
-                      />
-                    ))}
-                    {major.map((sec) => (
-                      <div
-                        key={`mj-${sec}`}
-                        style={{
-                          position: "absolute",
-                          left: sec * pxPerSec,
-                          top: 0,
-                          bottom: 0,
-                          width: 1,
-                          background: "rgba(255,255,255,0.14)",
+                          background: labeled ? "rgba(255,255,255,0.32)" : "rgba(255,255,255,0.16)",
                           pointerEvents: "none",
                         }}
                       >
+                        {labeled ? (
+                          <span
+                            style={{
+                              position: "absolute",
+                              top: -1,
+                              left: 4,
+                              fontSize: 10,
+                              fontWeight: 650,
+                              color: "rgba(255,255,255,0.62)",
+                              fontVariantNumeric: "tabular-nums",
+                              whiteSpace: "nowrap",
+                              pointerEvents: "none",
+                            }}
+                          >
+                            {i + 1}
+                          </span>
+                        ) : null}
+                      </div>
+                    );
+                    if (grid.showBeats) {
+                      for (let b = 1; b < 4; b++) {
+                        out.push(
+                          <div
+                            key={`beat-${i}-${b}`}
+                            style={{
+                              position: "absolute",
+                              left: x + b * grid.beatPx,
+                              top: 30,
+                              bottom: 0,
+                              width: 1,
+                              background: "rgba(255,255,255,0.14)",
+                              pointerEvents: "none",
+                            }}
+                          />
+                        );
+                      }
+                    }
+                  }
+                  return <>{out}</>;
+                }
+                const step = grid.stepSec;
+                const out: React.ReactNode[] = [];
+                for (let t = 0, k = 0; t <= totalSec + 0.001; t = Math.round((t + step) * 1000) / 1000, k++) {
+                  const labeled = k % 2 === 0 || step * pxPerSec >= 56;
+                  out.push(
+                    <div
+                      key={`t-${t}`}
+                      style={{
+                        position: "absolute",
+                        left: t * pxPerSec,
+                        top: labeled ? 20 : 27,
+                        bottom: 0,
+                        width: 1,
+                        background: labeled ? "rgba(255,255,255,0.3)" : "rgba(255,255,255,0.14)",
+                        pointerEvents: "none",
+                      }}
+                    >
+                      {labeled ? (
                         <span
                           style={{
                             position: "absolute",
-                            top: 2,
+                            top: -1,
                             left: 4,
-                            fontSize: 9,
+                            fontSize: 10,
                             fontWeight: 600,
-                            color: "rgba(255,255,255,0.55)",
+                            color: "rgba(255,255,255,0.58)",
                             fontVariantNumeric: "tabular-nums",
                             whiteSpace: "nowrap",
                             pointerEvents: "none",
                           }}
                         >
-                          {formatTick(sec, step)}
+                          {formatTick(t, step)}
                         </span>
-                      </div>
-                    ))}
-                  </>
-                );
+                      ) : null}
+                    </div>
+                  );
+                }
+                return <>{out}</>;
               })()}
               {sections.map((s) => (
                 <div
@@ -8902,18 +9072,19 @@ export function ProducerView({
                     position: "absolute",
                     left: msToX(s.startMs),
                     width: Math.max(8, msToX(s.endMs) - msToX(s.startMs)),
-                    top: 6,
-                    height: 28,
-                    borderRadius: 8,
+                    top: 3,
+                    height: 16,
+                    borderRadius: 5,
                     background: "rgba(193,122,18,0.22)",
-                    border: `1.5px solid ${brass}`,
-                    fontSize: 11,
+                    border: `1px solid ${brass}`,
+                    fontSize: 10,
                     fontWeight: 700,
+                    lineHeight: "14px",
                     color: text,
                     overflow: "hidden",
                     textOverflow: "ellipsis",
                     whiteSpace: "nowrap",
-                    padding: "5px 8px",
+                    padding: "0 6px",
                     boxSizing: "border-box",
                   }}
                 >
@@ -9561,7 +9732,7 @@ export function ProducerView({
             type="button"
             aria-label="Zoom out"
             title="Zoom out"
-            onClick={() => applyTimelineZoom(0.85, (timelineScrollRef.current?.getBoundingClientRect().left || 0) + 40)}
+            onClick={() => applyTimelineZoom(1 / 1.25, timelineZoomAnchorX())}
             style={{
               width: 28,
               height: 28,
@@ -9634,7 +9805,7 @@ export function ProducerView({
             type="button"
             aria-label="Zoom in"
             title="Zoom in"
-            onClick={() => applyTimelineZoom(1.15, (timelineScrollRef.current?.getBoundingClientRect().left || 0) + 40)}
+            onClick={() => applyTimelineZoom(1.25, timelineZoomAnchorX())}
             style={{
               width: 28,
               height: 28,
