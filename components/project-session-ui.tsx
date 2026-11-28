@@ -466,6 +466,20 @@ export default function ProjectDetailPage() {
   const beatAudioRef = useRef<HTMLAudioElement | null>(null);
   /** Existing section vocals played only during layer recording (not into MediaRecorder). */
   const layerMonitorAudiosRef = useRef<HTMLAudioElement[]>([]);
+  // Booth "+ Add layer": lead id currently creating a layer, and the new task to open once it is in state
+  const [addingLayerFor, setAddingLayerFor] = useState<string | null>(null);
+  const [pendingLayerRecordId, setPendingLayerRecordId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!pendingLayerRecordId) return;
+    if (!tasks.some((t) => t.id === pendingLayerRecordId)) return;
+    const id0 = pendingLayerRecordId;
+    setPendingLayerRecordId(null);
+    try {
+      recordPart(id0);
+    } catch (e) {
+      console.warn("[booth] open new layer failed", e);
+    }
+  }, [pendingLayerRecordId, tasks]);
   const startedAtRef = useRef(0);
   /** Canonical musical placement for the active take (session timeline). */
   const sessionTimelineRef = useRef<SessionTimeline | null>(null);
@@ -3052,6 +3066,55 @@ export default function ProjectDetailPage() {
     setStageOpen(true);
   }
 
+  /**
+   * Booth "+ Add layer": create a double / harmony / ad-libs task on the same section window
+   * as a recorded lead, then open the recorder on it. The lead keeps playing under the new
+   * take through the existing same-section layer monitors.
+   */
+  async function addBoothLayer(leadId: string, taskType: string, hint: string) {
+    if (addingLayerFor || boothBusy) return;
+    const lead =
+      (tasks.find((t) => t.id === leadId) as Task | undefined) ||
+      (planSourceRows.find((t) => t.id === leadId) as unknown as Task | undefined);
+    if (!lead) return;
+    const win = resolveTaskWindow(lead);
+    const section = sectionLabel(lead) || humanTitle(lead.type);
+    const kindLabel = humanTitle(taskType);
+    setAddingLayerFor(leadId);
+    setError(null);
+    try {
+      const res = await fetch(`/api/projects/${id}/plan`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "add",
+          task: {
+            type: taskType,
+            title: `${section} ${kindLabel.toLowerCase()}`,
+            instruction: hint,
+            reason: "Artist added a layer in the Booth",
+            start_ms: win.startMs,
+            end_ms: win.endMs ?? (win.durationMs != null ? win.startMs + win.durationMs : undefined),
+            section_id: lead.section_id ?? lead.metadata?.section_id ?? null,
+            section_label: section,
+          },
+        }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok || !j?.task?.id) {
+        throw new Error(typeof j?.error === "string" ? j.error : "Could not add that layer");
+      }
+      const newTask = j.task as Task & PlanEditorTask;
+      setTasks((prev) => (prev.some((t) => t.id === newTask.id) ? prev : [...prev, newTask]));
+      setPlanTasks((prev) => (prev.some((t) => t.id === newTask.id) ? prev : [...prev, newTask]));
+      setPendingLayerRecordId(newTask.id);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not add that layer");
+    } finally {
+      setAddingLayerFor(null);
+    }
+  }
+
   function recordNext() {
     if (screen !== "session") {
       void enterSession().then(() => setStageOpen(true));
@@ -3279,6 +3342,8 @@ export default function ProjectDetailPage() {
             onRecordPart={recordPart}
             onRecordNext={recordNext}
             onMake={openPreview}
+            onAddLayer={(leadId, taskType, hint) => void addBoothLayer(leadId, taskType, hint)}
+            addingLayer={addingLayerFor}
           />
         ) : null}
 
