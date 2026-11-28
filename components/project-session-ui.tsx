@@ -11,6 +11,14 @@ import {
 import { forceDownloadFromApi } from "@/lib/download-audio";
 import { ApPaywall } from "@/components/ap-paywall";
 import { ResultsScreen } from "@/components/results-screen";
+import {
+  assessTakeSetup,
+  detectDeviceKind,
+  monitorKindFromMode,
+  partCoach,
+  setupTips as buildSetupTips,
+  type SetupHint,
+} from "@/lib/booth/coach";
 import { PromptTweakPanel } from "@/components/prompt-tweak-panel";
 import { SongPreviewPlayer, type SongPreviewLayer } from "@/components/song-preview-player";
 import {
@@ -119,6 +127,7 @@ import {
   countInMs as boothCountInMs,
   toBoothParts,
   type BoothMenuItem,
+  layerKind,
 } from "@/components/booth";
 
 /** User-facing produce progress — never show raw pipeline tokens alone. */
@@ -498,6 +507,8 @@ export default function ProjectDetailPage() {
   const lastDuckSummaryRef = useRef<SpeakerDuckDiagnostics | null>(null);
   const recordingStartPerfRef = useRef<number | null>(null);
   const lastBlobAnalysisRef = useRef<CaptureBleedAnalysis | null>(null);
+  // One gentle setup hint for the last take (null = nothing stood out)
+  const [takeSetupHint, setTakeSetupHint] = useState<SetupHint | null>(null);
   const lastCaptureDeviceRef = useRef<{
     actualInput?: string | null;
     actualInputLabel?: string | null;
@@ -1739,6 +1750,17 @@ export default function ProjectDetailPage() {
             recordingStartPerfMs: recordingStartPerfRef.current,
           });
           lastBlobAnalysisRef.current = blobAnalysis;
+          try {
+            setTakeSetupHint(
+              assessTakeSetup({
+                monitor: monitorKindFromMode(classifyMonitorMode(selectedSpeakerIdRef.current)),
+                device: detectDeviceKind(typeof navigator !== "undefined" ? navigator.userAgent : ""),
+                analysis: blobAnalysis,
+              })
+            );
+          } catch {
+            setTakeSetupHint(null);
+          }
         } catch {
           blobAnalysis = null;
         }
@@ -1890,6 +1912,7 @@ export default function ProjectDetailPage() {
     startedAtRef.current = Date.now();
     recordingStartPerfRef.current = performance.now();
     lastBlobAnalysisRef.current = null;
+    setTakeSetupHint(null);
     // Beat seeks to canonical section start (musical position), not 0
     if (beatAudioRef.current && beatUrl) {
       void routePlaybackToPreferredOutput(beatAudioRef.current, selectedSpeakerIdRef.current || undefined);
@@ -3350,6 +3373,12 @@ export default function ProjectDetailPage() {
         {stageVisible && current && (
           <BoothRecordStage
             phase={phase}
+            coach={partCoach(layerKind(current.type))}
+            setupTips={buildSetupTips(
+              detectDeviceKind(typeof navigator !== "undefined" ? navigator.userAgent : ""),
+              monitorKindFromMode(classifyMonitorMode(selectedSpeakerId))
+            )}
+            setupHint={takeSetupHint}
             sectionLabel={sectionLabel(current)}
             partTitle={current.title?.trim() || humanTitle(current.type)}
             lyric={current.instruction?.trim() || null}

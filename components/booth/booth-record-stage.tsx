@@ -1,6 +1,7 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import type { PartCoach, SetupHint } from "@/lib/booth/coach";
 import { IconClose, IconMore } from "./booth-icons";
 
 type Phase = "ready" | "countdown" | "recording" | "review";
@@ -31,6 +32,9 @@ export function BoothRecordStage({
   onRetry,
   onClose,
   onMore,
+  coach,
+  setupTips,
+  setupHint,
 }: {
   phase: Phase;
   sectionLabel: string;
@@ -53,8 +57,16 @@ export function BoothRecordStage({
   onRetry: () => void;
   onClose: () => void;
   onMore: () => void;
+  /** "How to record this" guidance for the current part (lead, double, harmony, ad-libs…). */
+  coach?: PartCoach | null;
+  /** Short setup tips for this device / monitoring route. */
+  setupTips?: string[] | null;
+  /** One gentle hint after a take when the capture suggests the setup may be affecting it. */
+  setupHint?: SetupHint | null;
 }) {
   const busy = phase === "recording" || phase === "countdown";
+  const [guide, setGuide] = useState<"none" | "how" | "tips">("none");
+  const idle = !busy && !showReview;
   return (
     <div className="bx-stage" data-phase={phase} role="dialog" aria-label={`Recording ${sectionLabel}`}>
       <div className="bx-stage-inner">
@@ -88,12 +100,66 @@ export function BoothRecordStage({
               {lyric ? <p className="bx-lyric">“{lyric}”</p> : null}
               {meta ? <p className="bx-stage-meta">{meta}</p> : null}
               {phase === "recording" ? <div className="bx-viz">{visualizer}</div> : null}
+              {idle && (coach || (setupTips && setupTips.length)) ? (
+                <div className="bx-guide">
+                  <div className="bx-guide-tabs" role="group" aria-label="Recording help">
+                    {coach ? (
+                      <button
+                        type="button"
+                        className="bx-guide-tab"
+                        aria-expanded={guide === "how"}
+                        onClick={() => setGuide((g) => (g === "how" ? "none" : "how"))}
+                      >
+                        How to record this
+                      </button>
+                    ) : null}
+                    {setupTips && setupTips.length ? (
+                      <button
+                        type="button"
+                        className="bx-guide-tab"
+                        aria-expanded={guide === "tips"}
+                        onClick={() => setGuide((g) => (g === "tips" ? "none" : "tips"))}
+                      >
+                        Recording tips
+                      </button>
+                    ) : null}
+                  </div>
+                  {guide === "how" && coach ? (
+                    <div className="bx-guide-card">
+                      <p className="bx-guide-what">{coach.what}</p>
+                      <ol className="bx-guide-steps">
+                        {coach.steps.map((t) => (
+                          <li key={t}>{t}</li>
+                        ))}
+                      </ol>
+                      <p className="bx-guide-example">
+                        <strong>Example:</strong> {coach.example}
+                      </p>
+                    </div>
+                  ) : null}
+                  {guide === "tips" && setupTips ? (
+                    <div className="bx-guide-card">
+                      <ul className="bx-guide-steps">
+                        {setupTips.map((t) => (
+                          <li key={t}>{t}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
               {showReview ? (
                 <div style={{ marginTop: 18, textAlign: "left" }}>
                   {reviewPlayer}
                   <p className="bx-stage-meta" style={{ textAlign: "center" }}>
                     {saving ? "Saving your take…" : "Take saved. Keep it or try again."}
                   </p>
+                  {setupHint ? (
+                    <div className="bx-guide-card bx-guide-hint" role="note">
+                      <p className="bx-guide-what">{setupHint.title}</p>
+                      <p className="bx-guide-example">{setupHint.body}</p>
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
             </>
