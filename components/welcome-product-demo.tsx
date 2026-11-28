@@ -1,84 +1,41 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import Link from "next/link";
 
 const START_HREF = "/auth?mode=signup&next=/onboarding";
-const AUTO_MS = 5000;
-
-type Slide = {
-  id: string;
-  title: string;
-  body: string;
-  imageSrc: string;
-  imageAlt: string;
-};
-
-/** Desktop UI captures only — landscape frames on large screens. */
-const SLIDES: Slide[] = [
-  {
-    id: "console",
-    title: "Your complete creative workspace",
-    body:
-      "AP Studio Console combines timeline layers, guided recording, and AI direction — build real songs with your voice, not synthetic vocals.",
-    imageSrc: "/welcome/console-desktop.jpg",
-    imageAlt: "AP Studio Console on desktop — timeline, tracks, and Produce",
-  },
-  {
-    id: "studio",
-    title: "Create your beat",
-    body:
-      "Describe the mood, pick genre and instrumentation — AP builds the instrumental. Then open Booth or Console to record and produce.",
-    imageSrc: "/welcome/studio-desktop.jpg",
-    imageAlt: "AP Studio Create your beat screen on desktop",
-  },
-];
 
 /**
- * Suno-style product demo — auto-rotating desktop screenshots.
- * Dots are indicators only (not clickable).
+ * Hero product walkthrough — AP (Wave-style producer) guides artists through the real
+ * AP Studio screens (Create, Record, Shape, Produce). Replaces the screenshot slider.
+ * Self-contained motion stage served from /welcome/ap-hero-walkthrough.html.
  */
 export function WelcomeProductDemo() {
-  const [index, setIndex] = useState(0);
-  const slide = SLIDES[Math.min(index, SLIDES.length - 1)];
-
-  useEffect(() => {
-    if (SLIDES.length < 2) return;
-    const id = window.setInterval(() => {
-      setIndex((i) => (i + 1) % SLIDES.length);
-    }, AUTO_MS);
-    return () => window.clearInterval(id);
-  }, []);
-
+  const [loaded, setLoaded] = useState(false);
   return (
-    <section className="product-demo" id="workspace" aria-label="Product demo">
+    <section
+      className="product-demo"
+      id="workspace"
+      aria-label="AP Studio walkthrough"
+      style={{ maxWidth: 1180, width: "100%", marginLeft: "auto", marginRight: "auto" }}
+    >
       <div className="product-demo-card">
-        <h2 className="product-demo-title">{slide.title}</h2>
-        <p className="product-demo-body">{slide.body}</p>
-        <div className="product-demo-frame">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            key={slide.id}
-            src={slide.imageSrc}
-            alt={slide.imageAlt}
-            className="product-demo-img"
+        <h2 className="product-demo-title">AP walks you through it</h2>
+        <p className="product-demo-body">
+          See the real Studio: describe your beat, record every part as its own track in the Console,
+          ask AP for changes, then let AP produce the finished song.
+        </p>
+        <div className="product-demo-frame" style={{ aspectRatio: "16 / 9", position: "relative" }}>
+          <iframe
+            src="/welcome/ap-hero-walkthrough.html"
+            title="AP Studio walkthrough with AP"
             loading="eager"
+            onLoad={() => setLoaded(true)}
+            sandbox="allow-scripts allow-same-origin"
+            referrerPolicy="no-referrer"
+            style={{ position: "absolute", inset: 0, width: "100%", height: "100%", border: 0, display: "block", opacity: loaded ? 1 : 0, transition: "opacity .4s" }}
           />
         </div>
-        {SLIDES.length > 1 && (
-          <div
-            className="product-demo-dots"
-            aria-hidden="true"
-            title={`Slide ${index + 1} of ${SLIDES.length}`}
-          >
-            {SLIDES.map((s, i) => (
-              <span
-                key={s.id}
-                className={`product-demo-dot${i === index ? " on" : ""}`}
-              />
-            ))}
-          </div>
-        )}
         <div className="product-demo-cta">
           <Link href={START_HREF} className="primary">
             Open Studio
