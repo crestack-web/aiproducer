@@ -766,7 +766,10 @@ function StudioPageInner() {
               keep = true;
               setReadyBeat({
                 projectId,
-                title: `${mood} ${genre}`,
+                title:
+                  beatMode === "upload" && beatFile
+                    ? beatFile.name.replace(/\.[^.]+$/, "")
+                    : `${mood} ${genre}`,
                 source: beatMode === "upload" ? "upload" : "ai",
                 genre,
                 mood,
@@ -1374,36 +1377,56 @@ function StudioPageInner() {
             </div>
           )}
 
-          <div
-            style={{
-              marginTop: 12,
-              padding: "10px 12px",
-              borderRadius: 12,
-              border: `1px solid ${C.brassLine || C.brass}`,
-              background: "rgba(231,169,97,0.08)",
-              fontSize: 12,
-              lineHeight: 1.45,
-              color: C.textMuted,
-            }}
-          >
-            <div style={{ fontWeight: 700, color: C.brass, marginBottom: 4, fontSize: 11, letterSpacing: 0.04, textTransform: "uppercase" }}>
-              Free AP beat
+          {beatMode === "ai" ? (
+            <div
+              style={{
+                marginTop: 12,
+                padding: "10px 12px",
+                borderRadius: 12,
+                border: `1px solid ${C.brassLine || C.brass}`,
+                background: "rgba(231,169,97,0.08)",
+                fontSize: 12,
+                lineHeight: 1.45,
+                color: C.textMuted,
+              }}
+            >
+              <div style={{ fontWeight: 700, color: C.brass, marginBottom: 4, fontSize: 11, letterSpacing: 0.04, textTransform: "uppercase" }}>
+                Free AP beat
+              </div>
+              You get <strong style={{ color: C.text }}>{FREE_GEN_COUNT} free beat</strong> (up to{" "}
+              <strong style={{ color: C.text }}>90 seconds</strong>).
+              {" "}Listening in Studio is free — <strong style={{ color: C.text }}>downloading</strong> requires
+              paying for the session or finishing the full song and unlocking it.
+              After your free generation, AP can still make more beats; those are{" "}
+              <strong style={{ color: C.text }}>billable on song download</strong> after Produce.
+              <div style={{ marginTop: 6, color: C.text }}>
+                This length (~{beatDurationSec}s) estimates{" "}
+                <strong>~${estimateStudioBeatCostUsd(beatDurationSec).toFixed(2)}</strong>
+                {beatDurationSec <= FREE_MAX_SEC
+                  ? " — covered by your free generation if you still have it"
+                  : " — above free length; upgrade or shorten"}
+                .
+              </div>
             </div>
-            You get <strong style={{ color: C.text }}>{FREE_GEN_COUNT} free beat</strong> (up to{" "}
-            <strong style={{ color: C.text }}>90 seconds</strong>).
-            {" "}Listening in Studio is free — <strong style={{ color: C.text }}>downloading</strong> requires
-            paying for the session or finishing the full song and unlocking it.
-            After your free generation, AP can still make more beats; those are{" "}
-            <strong style={{ color: C.text }}>billable on song download</strong> after Produce.
-            <div style={{ marginTop: 6, color: C.text }}>
-              This length (~{beatDurationSec}s) estimates{" "}
-              <strong>~${estimateStudioBeatCostUsd(beatDurationSec).toFixed(2)}</strong>
-              {beatDurationSec <= FREE_MAX_SEC
-                ? " — covered by your free generation if you still have it"
-                : " — above free length; upgrade or shorten"}
-              .
+          ) : beatMode === "upload" ? (
+            <div
+              style={{
+                marginTop: 12,
+                padding: "10px 12px",
+                borderRadius: 12,
+                border: `1px solid ${C.border}`,
+                background: "rgba(255,255,255,0.04)",
+                fontSize: 12,
+                lineHeight: 1.45,
+                color: C.textMuted,
+              }}
+            >
+              <div style={{ fontWeight: 700, color: C.text, marginBottom: 4, fontSize: 11, letterSpacing: 0.04, textTransform: "uppercase" }}>
+                Your own beat
+              </div>
+              Uploaded beats are yours: no AP generation and no beat charge. AP analyses the tempo so you can plan and record over it.
             </div>
-          </div>
+          ) : null}
 
           <button
             type="button"
@@ -1442,7 +1465,37 @@ function StudioPageInner() {
           </button>
         </div>
 
-        {readyBeat && (
+        {readyBeat && !creating && beatMode !== readyBeat.source && (
+          <button
+            type="button"
+            onClick={() => setBeatMode(readyBeat.source === "upload" ? "upload" : "ai")}
+            style={{
+              marginTop: 16,
+              width: "100%",
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              padding: "10px 12px",
+              borderRadius: 12,
+              border: `1px solid ${C.border}`,
+              background: "rgba(255,255,255,0.03)",
+              color: C.textMuted,
+              fontSize: 12.5,
+              fontFamily: "inherit",
+              cursor: "pointer",
+              textAlign: "left",
+            }}
+          >
+            <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {readyBeat.source === "upload" ? "Your uploaded beat" : "Your AP beat"}{" "}
+              <strong style={{ color: C.text }}>{readyBeat.title}</strong> is saved
+            </span>
+            <span style={{ color: C.brass, fontWeight: 650, flexShrink: 0 }}>
+              {readyBeat.source === "upload" ? "Back to Upload" : "Back to AP beat"}
+            </span>
+          </button>
+        )}
+        {readyBeat && (creating || beatMode === readyBeat.source) && (
           <div
             style={{
               marginTop: 20,
