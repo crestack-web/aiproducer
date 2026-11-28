@@ -322,3 +322,67 @@ button.bx-rec:focus-visible{outline:2px solid var(--bx-accent);outline-offset:10
 .bx-guide-steps{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px}
 .bx-guide-example{margin:10px 0 0;color:rgba(255,255,255,.75)}
 .bx-guide-hint{border-color:color-mix(in oklab,var(--bx-accent) 45%,transparent)}
+
+/* AP demonstrating the recording instructions (ap-demo.tsx) */
+.apd{margin:0 0 10px;padding:6px 4px 2px;border-radius:12px;background:radial-gradient(120% 90% at 50% 0%,rgba(205,137,33,.16),transparent 70%),rgba(0,0,0,.18)}
+.apd-pair{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+@media (max-width:420px){.apd-pair{grid-template-columns:1fr}}
+.apd-scene{display:block;width:100%;height:auto;max-height:170px}
+.apd-mouth{animation:apd-talk 1.1s ease-in-out infinite;transform-box:fill-box;transform-origin:center}
+@keyframes apd-talk{50%{transform:scaleY(1.5)}}
+.apd-sing{animation:apd-sing .9s ease-in-out infinite;transform-box:fill-box;transform-origin:center}
+@keyframes apd-sing{50%{transform:scale(.6,.45)}}
+.apd-note{animation:apd-float 2.4s ease-in-out infinite}
+.apd-note.n2{animation-delay:.8s}
+@keyframes apd-float{0%{opacity:0;transform:translateY(8px)}30%{opacity:1}100%{opacity:0;transform:translateY(-14px)}}
+.apd-ghost-in{animation:apd-ghost-in 1.2s ease-out both}
+@keyframes apd-ghost-in{from{opacity:0;transform:translate(-36px,0)}}
+.apd-ghost-up{animation:apd-ghost-up 1.2s ease-out both}
+@keyframes apd-ghost-up{from{opacity:0;transform:translate(-48px,26px)}}
+.apd-pulse{animation:apd-pulse 1.6s ease-in-out infinite}
+.apd-pulse.d2{animation-delay:.8s}
+@keyframes apd-pulse{50%{opacity:.25}}
+.apd-pop{animation:apd-pop 2.4s ease-in-out infinite;transform-box:fill-box;transform-origin:left center}
+@keyframes apd-pop{0%,100%{transform:scale(.85);opacity:.6}30%,60%{transform:scale(1);opacity:1}}
+.apd-flow{animation:apd-flow 1.2s linear infinite}
+@keyframes apd-flow{to{stroke-dashoffset:-14}}
+.apd-leak{animation:apd-pulse 1s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce){
+  .apd-mouth,.apd-sing,.apd-note,.apd-ghost-in,.apd-ghost-up,.apd-pulse,.apd-pop,.apd-flow,.apd-leak{animation:none}
+}
+
+/* ---- Calmer motion (slow & clean): plan "listening" loader + record button ---- */
+/* Song plan "Listening to your beat": slow, soft breathing cone and wide, unhurried waves */
+.bx-orb,.bx-make .bx-orb{animation:bx-thump-slow 2.6s cubic-bezier(.45,0,.55,1) infinite}
+.bx-orb::before,.bx-orb::after{animation:bx-wave-slow 5.2s cubic-bezier(.25,.6,.35,1) infinite}
+.bx-orb::after{animation-delay:2.6s}
+@keyframes bx-thump-slow{0%,100%{scale:1}45%{scale:1.035}}
+@keyframes bx-wave-slow{0%{opacity:.55;transform:scale(1)}100%{opacity:0;transform:scale(1.38)}}
+
+/* Record button, idle: slow aurora ring and spark, gentle gloss, barely-floating mic */
+.bx-rec[data-idle="true"] .bx-rec-ring{animation-duration:12s}
+.bx-rec[data-idle="true"]:hover .bx-rec-ring{animation-duration:7s}
+.bx-rec[data-idle="true"] .bx-rec-spark{animation-duration:9s}
+.bx-rec-gloss{animation-duration:8s;animation-timing-function:cubic-bezier(.45,0,.55,1)}
+.bx-rec[data-idle="true"] .bx-rec-mic{animation-duration:5s}
+.bx-rec-label[data-idle="true"]{animation-duration:7s}
+.bx-rec-orb{animation:bx-rec-breathe-slow 3.6s cubic-bezier(.45,0,.55,1) infinite}
+.bx-rec-orb::before{animation-duration:14s}
+.bx-rec-halo{animation:bx-rec-halo-slow 3.6s cubic-bezier(.45,0,.55,1) infinite}
+.bx-rec::before,.bx-rec::after{animation:bx-rec-ring-slow 4.8s cubic-bezier(.25,.6,.35,1) infinite}
+.bx-rec::after{animation-delay:2.4s}
+@keyframes bx-rec-breathe-slow{0%,100%{scale:1}50%{scale:1.03}}
+@keyframes bx-rec-halo-slow{0%,100%{opacity:.5;scale:.97}50%{opacity:.9;scale:1.06}}
+@keyframes bx-rec-ring-slow{0%{opacity:.5;transform:scale(.92)}100%{opacity:0;transform:scale(1.4)}}
+
+/* Record button, while recording: calm steady pulse instead of a fast flicker */
+.bx-rec[data-stop="true"] .bx-rec-orb{animation:bx-rec-breathe-slow 1.8s cubic-bezier(.45,0,.55,1) infinite}
+.bx-rec[data-stop="true"] .bx-rec-halo{animation:bx-rec-halo-slow 1.8s cubic-bezier(.45,0,.55,1) infinite}
+.bx-rec[data-stop="true"]::before,.bx-rec[data-stop="true"]::after{animation-duration:3.2s}
+.bx-rec[data-stop="true"]::after{animation-delay:1.6s}
+.bx-stage .bx-rec-label i,.bx-rec-label i{animation-duration:1.8s}
+
+@media (prefers-reduced-motion:reduce){
+  .bx-orb,.bx-orb::before,.bx-orb::after,.bx-rec::before,.bx-rec::after,.bx-rec-halo,.bx-rec-orb,.bx-rec-orb::before,
+  .bx-rec-ring,.bx-rec-spark,.bx-rec-gloss,.bx-rec-mic,.bx-rec-label,.bx-rec-label i{animation:none!important}
+}
