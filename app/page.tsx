@@ -66,18 +66,20 @@ export default function WelcomePage() {
           <div className="section-head">
             <p className="section-kicker">How it works</p>
             <h2>Idea in. Song out. Five plays.</h2>
-            <p>No theory. No blank-page panic. Studio maps the track, coaches every take, then mixes and masters — so you just show up and sing.</p>
+            <p>You sing. AP handles the rest.</p>
           </div>
           <div className="pipeline">
             {[
-              ["1", "Drop the beat", "AI builds an instrumental made for vocals — or upload the one already in your head."],
-              ["2", "Get the game plan", "Intro, verse, chorus laid out. You always know the next line to record."],
-              ["3", "Record, one layer at a time", "Lead, doubles, harmonies, adlibs. Guided tasks — not a wall of tracks."],
-              ["4", "Stack & shine", "Best takes placed, cleaned, and balanced into real vocal stacks."],
-              ["5", "Master & ship", "Radio-ready export. Skip the DAW. Keep the credit."],
-            ].map(([n, title, body]) => (
-              <div className="pipe-row" key={n}>
-                <div className="pipe-num">{n}</div>
+              ["1", "Get a beat", "Describe it, or upload your own.", "beat"],
+              ["2", "Get the plan", "Verse, hook, bridge, mapped out.", "plan"],
+              ["3", "Record in the Booth", "Lead, doubles, harmonies, ad-libs.", "mic"],
+              ["4", "Shape it in the Console", "Your takes, stacked and balanced.", "stack"],
+              ["5", "Produce & export", "Mixed, mastered, WAV or MP3.", "master"],
+            ].map(([n, title, body, viz]) => (
+              <div className="pipe-row" key={n} style={{ ["--i" as string]: Number(n) - 1 } as unknown as import("react").CSSProperties}>
+                <div className={`pipe-num pipe-viz pv-${viz}`} aria-hidden="true">
+                  <i /><i /><i /><i />
+                </div>
                 <div className="pipe-body">
                   <h3>{title}</h3>
                   <p>{body}</p>
@@ -95,23 +97,23 @@ export default function WelcomePage() {
           <div className="section-head">
             <p className="section-kicker">Why AP Studio</p>
             <h2>A finished song that still sounds like you</h2>
-            <p>AI can generate a performance. AP Studio helps you finish yours — without learning production first.</p>
+            <p>AI that produces <em>your</em> performance, not a robot one.</p>
           </div>
           <div className="outcome-grid">
             <article className="outcome-card">
               <span className="outcome-number">01</span>
               <h3>Your voice leads</h3>
-              <p>Record the performance yourself. AP handles the cleanup, arrangement, mix and master around it.</p>
+              <p>You sing it. AP produces around it.</p>
             </article>
             <article className="outcome-card">
               <span className="outcome-number">02</span>
               <h3>You always know what’s next</h3>
-              <p>Follow a clear plan for verses, hooks, harmonies and ad-libs instead of staring at a blank timeline.</p>
+              <p>A plan for every part. No blank timeline.</p>
             </article>
             <article className="outcome-card">
               <span className="outcome-number">03</span>
               <h3>You leave with a record</h3>
-              <p>Go from idea to a mixed and mastered song, with WAV or MP3 export when you’re ready to release.</p>
+              <p>Mixed, mastered, ready to release.</p>
             </article>
           </div>
           <div className="inline-cta">
@@ -127,10 +129,7 @@ export default function WelcomePage() {
           <div className="section-head">
             <p className="section-kicker">A clearer way to pay</p>
             <h2>One finished song. One clear price.</h2>
-            <p>
-              Skip the studio clock and the production learning curve. Get guided recording,
-              professional mixing and mastering without booking a room.
-            </p>
+<p>No studio clock. No production learning curve.</p>
           </div>
           <div className="cost-compare">
             <div className="cost-card">
@@ -163,11 +162,18 @@ export default function WelcomePage() {
               </ul>
             </div>
           </div>
-          <div className="gap-callout">
-            <strong>Where the value leaks in a studio:</strong> you’re paying for the clock, not only the take that ships.
-            Bad days, short sessions, and vague direction mean money spent without a radio-ready file.
-            Studio flips that — you pay for a <strong>finished song path</strong>, with a producer plan and mastering baked in,
-            so more of every dollar ends up in the track you release.
+          <div className="cost-bars" aria-label="Typical cost of one finished single">
+            <div className="cb-row">
+              <span className="cb-name">Studio session</span>
+              <span className="cb-track"><span className="cb-fill cb-studio" /></span>
+              <span className="cb-val">$400–$1,200+</span>
+            </div>
+            <div className="cb-row cb-us">
+              <span className="cb-name">AP Studio</span>
+              <span className="cb-track"><span className="cb-fill cb-ap" /></span>
+              <span className="cb-val">$4.99</span>
+            </div>
+            <p className="cb-note">In a studio you pay for the clock. Here you pay for the finished song.</p>
           </div>
           <div className="section-action">
             <Link href={START_HREF} className="primary">Make my song for $4.99</Link>
@@ -179,11 +185,8 @@ export default function WelcomePage() {
           <div className="section-head">
             <p className="section-kicker">How we compare</p>
             <h2>The only one in the middle</h2>
+            
             <p className="vs-intro">
-              Suno is the biggest name, but it sounds like a robot singing your lyrics — hard to call your own performance.
-              BandLab and Voloco keep your voice but expect you to know production. AP Studio keeps your voice <em>and</em> produces the song.
-            </p>
-            <p className="vs-intro-m">
               Suno sings for you. BandLab and Voloco leave you to produce it. AP Studio keeps your voice <em>and</em> produces the song.
             </p>
           </div>
@@ -324,9 +327,9 @@ export default function WelcomePage() {
               </span>
             </li>
           </ul>
-          <div className="gap-callout">
-            <strong>The cheapest way to get a finished song:</strong> LANDR charges <strong>$9.99</strong> to master one track you already mixed.
-            AP Studio is <strong>$4.99</strong> for beat + coached recording + mix + master.
+          <div className="vs-punch" aria-label="Price comparison">
+            <div className="vp-card"><span className="vp-price">$9.99</span><span className="vp-what">LANDR: mastering only</span></div>
+            <div className="vp-card vp-us"><span className="vp-price">$4.99</span><span className="vp-what">AP Studio: beat, coached vocals, mix and master</span></div>
           </div>
           <div className="section-action">
             <Link href={START_HREF} className="primary">Choose your voice. Start your song.</Link>
@@ -1966,9 +1969,52 @@ html[data-theme="light"] .chip{
     .mobile-start span{font-size:9.5px}
     .mobile-start .primary{padding:10px 13px}
   }
+
+  /* step visuals (How it works) */
+  .pipe-viz{position:relative;overflow:hidden;gap:2px;display:flex!important;align-items:flex-end;justify-content:center;padding:8px}
+  .pipe-viz i{display:block;width:4px;border-radius:2px;background:var(--brass);height:30%;animation:pv 1.6s ease-in-out infinite alternate;animation-delay:calc(var(--i,0) * .25s)}
+  .pipe-viz i:nth-child(2){animation-delay:calc(var(--i,0) * .25s + .15s)}
+  .pipe-viz i:nth-child(3){animation-delay:calc(var(--i,0) * .25s + .3s)}
+  .pipe-viz i:nth-child(4){animation-delay:calc(var(--i,0) * .25s + .45s)}
+  @keyframes pv{to{height:90%}}
+  .pv-plan{align-items:center;flex-direction:column;gap:3px}
+  .pv-plan i{width:22px;height:4px!important;animation:pvw 2.4s ease-in-out infinite;opacity:.35}
+  @keyframes pvw{0%,100%{opacity:.35}25%{opacity:1}}
+  .pv-plan i:nth-child(2){animation-delay:.6s}.pv-plan i:nth-child(3){animation-delay:1.2s}.pv-plan i:nth-child(4){animation-delay:1.8s}
+  .pv-mic i{border-radius:50%;width:6px;height:6px!important;animation:pvm 1.4s ease-out infinite}
+  @keyframes pvm{0%{transform:scale(.6);opacity:.4}50%{transform:scale(1.25);opacity:1}100%{transform:scale(.6);opacity:.4}}
+  .pv-stack{flex-direction:column;align-items:center;gap:3px}
+  .pv-stack i{width:24px;height:4px!important;animation:pvs 2s ease-in-out infinite}
+  @keyframes pvs{0%{transform:translateX(-6px);opacity:.3}40%,100%{transform:none;opacity:1}}
+  .pv-stack i:nth-child(2){animation-delay:.2s}.pv-stack i:nth-child(3){animation-delay:.4s}.pv-stack i:nth-child(4){animation-delay:.6s}
+  .pv-master i:nth-child(1){height:40%}.pv-master i:nth-child(2){height:60%}.pv-master i:nth-child(3){height:80%}.pv-master i:nth-child(4){height:95%}
+  .pv-master i{animation:pvg 2s ease-in-out infinite}
+  @keyframes pvg{0%,100%{filter:brightness(.7)}50%{filter:brightness(1.3)}}
+  /* cost bars (value) */
+  .cost-bars{max-width:900px;margin:20px auto 0;padding:18px 20px;border-radius:16px;border:1px solid var(--border);background:var(--surface)}
+  .cb-row{display:grid;grid-template-columns:120px 1fr 110px;align-items:center;gap:12px;padding:6px 0}
+  .cb-name{font-size:13.5px;color:var(--muted)}
+  .cb-us .cb-name,.cb-us .cb-val{color:var(--brass);font-weight:650}
+  .cb-val{font-size:14px;text-align:right;color:var(--text);white-space:nowrap}
+  .cb-track{height:12px;border-radius:99px;background:rgba(255,255,255,.05);overflow:hidden}
+  .cb-fill{display:block;height:100%;border-radius:99px;transform-origin:left;animation:cbgrow 1.6s cubic-bezier(.2,.7,.2,1) both}
+  .cb-studio{width:100%;background:linear-gradient(90deg,rgba(255,255,255,.18),rgba(255,255,255,.35))}
+  .cb-ap{width:2.5%;min-width:10px;background:var(--brass);animation-delay:.4s}
+  @keyframes cbgrow{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+  .cb-note{margin:10px 0 0;font-size:13.5px;color:var(--muted);text-align:center}
+  @media (max-width:560px){.cb-row{grid-template-columns:90px 1fr 84px;gap:8px}.cb-val{font-size:12.5px}}
+  /* compare punchline */
+  .vs-punch{max-width:900px;margin:20px auto 0;display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .vp-card{padding:16px 18px;border-radius:16px;border:1px solid var(--border);background:var(--surface);display:flex;flex-direction:column;gap:4px}
+  .vp-us{border-color:rgba(231,169,97,.4);background:rgba(231,169,97,.08)}
+  .vp-price{font-family:Fraunces,serif;font-size:1.8rem;color:var(--text)}
+  .vp-us .vp-price{color:var(--brass)}
+  .vp-what{font-size:13.5px;color:var(--muted);line-height:1.4}
+  @media (max-width:560px){.vs-punch{grid-template-columns:1fr}}
   @media (prefers-reduced-motion:reduce){
     .primary,.secondary,.footer-cta,.price-card{transition:none}
     .primary:hover,.secondary:hover,.footer-cta:hover,.price-card:hover,.price-card.featured:hover{transform:none}
+    .pipe-viz i,.cb-fill{animation:none!important}
   }
 
 `;
