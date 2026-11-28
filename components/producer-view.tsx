@@ -53,6 +53,7 @@ import {
   createLiveTrackFxGraph,
   trackFxToLiveParams,
   isTrackFxNeutral,
+  LIVE_FX_CAPABILITY,
   type LiveFxHandles,
 } from "@/lib/audio/live-track-fx";
 import ApSessionsPanel from "@/components/ap-sessions-panel";
@@ -11900,6 +11901,87 @@ function TrackFxPanel({
     setFxEditMode((EFFECT_PLUGIN_PRESETS[id] || []).length > 0 ? "presets" : "custom");
   }
 
+  /** One-tap vocal effects shown as toggles above the rack. */
+  const QUICK_FX = ["compress", "deess", "air", "reverb", "delay", "doubler", "autotune"];
+
+  /** Toggle on without opening the editor modal (the rack still opens it on tap). */
+  function addQuick(id: string) {
+    const base = rack.length > 0 ? rack : rackFromFx(fx);
+    const nextRack = base.includes(id) ? base : [...base, id];
+    onRackChange(nextRack);
+    const seeded = { ...fx, ...defaultsForPlugin(id) } as TrackFx;
+    onChange(seeded);
+    onCommit(seeded);
+  }
+
+  /** Starting points tuned for real recorded vocals. Each replaces only the effects it lists. */
+  const AP_CHAINS: { id: string; label: string; blurb: string; fx: Partial<TrackFx>; rack: string[] }[] = [
+    {
+      id: "clean",
+      label: "Clean & present",
+      blurb: "Rumble cut, gentle compression, soft de-ess and a little air",
+      fx: { highPassHz: 90, compress: 0.35, deEss: 0.3, air: 0.2, reverb: 0.08 },
+      rack: ["hpf", "compress", "deess", "air", "reverb"],
+    },
+    {
+      id: "radio",
+      label: "Radio lead",
+      blurb: "Tighter compression, presence and a short slap for a forward lead",
+      fx: { highPassHz: 100, compress: 0.5, deEss: 0.35, eqMidDb: 1.5, air: 0.3, slapDelay: 0.15, reverb: 0.1 },
+      rack: ["hpf", "compress", "deess", "eq", "air", "slap", "reverb"],
+    },
+    {
+      id: "airy",
+      label: "Airy & wide",
+      blurb: "Open top end, plate space, echo and a light doubler",
+      fx: { highPassHz: 90, compress: 0.3, air: 0.45, plateReverb: 0.2, delay: 0.14, doubler: 0.22 },
+      rack: ["hpf", "compress", "air", "plate", "delay", "doubler"],
+    },
+    {
+      id: "phone",
+      label: "Lo-fi phone",
+      blurb: "Band-limited, slightly driven character for intros and ad-libs",
+      fx: { telephone: 0.7, saturation: 0.25, compress: 0.3 },
+      rack: ["telephone", "sat", "compress"],
+    },
+  ];
+
+  function applyChain(id: string) {
+    const chain = AP_CHAINS.find((c) => c.id === id);
+    if (!chain) return;
+    const next = { ...fx, ...chain.fx } as TrackFx;
+    const base = rack.length > 0 ? rack : rackFromFx(fx);
+    const nextRack = [...base];
+    for (const r of chain.rack) if (!nextRack.includes(r)) nextRack.push(r);
+    onRackChange(nextRack);
+    onChange(next);
+    onCommit(next);
+  }
+
+  /** Hold-to-compare: temporarily hear the track with neutral effects (gain/pan kept), never saved. */
+  const [comparing, setComparing] = useState(false);
+  const compareSnapRef = React.useRef<TrackFx | null>(null);
+  function startCompare() {
+    if (compareSnapRef.current) return;
+    compareSnapRef.current = fx;
+    const dry = { ...fx } as TrackFx;
+    for (const pdef of PLUGINS) {
+      for (const k of pdef.keys) {
+        if (k === "gainDb" || k === "pan") continue;
+        (dry as unknown as Record<string, number>)[k as string] = 0;
+      }
+    }
+    setComparing(true);
+    onChange(dry);
+  }
+  function endCompare() {
+    const snap = compareSnapRef.current;
+    if (!snap) return;
+    compareSnapRef.current = null;
+    setComparing(false);
+    onChange(snap);
+  }
+
   function removePlugin(id: string) {
     const def = PLUGINS.find((p) => p.id === id);
     const nextFx = { ...fx };
@@ -12595,6 +12677,65 @@ function TrackFxPanel({
           accent="#FB7185"
           onVal={(n, c) => setKey("width", n, c)}
         />
+      </div>
+
+      {/* Quick vocal FX — one-tap toggles, AP vocal chains and a dry/FX compare */}
+      <div style={{ display: "flex", flexDirection: "column", gap: 8, padding: 12, borderRadius: 14, border: `1px solid ${border}`, background: surface }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+          <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: ".08em", textTransform: "uppercase", color: muted }}>Quick vocal FX</span>
+          <button
+            type="button"
+            onPointerDown={startCompare}
+            onPointerUp={endCompare}
+            onPointerLeave={endCompare}
+            onKeyDown={(e) => { if (e.key === " " || e.key === "Enter") startCompare(); }}
+            onKeyUp={(e) => { if (e.key === " " || e.key === "Enter") endCompare(); }}
+            aria-pressed={comparing}
+            title="Hold to hear this track without effects"
+            style={{ border: `1px solid ${comparing ? brass : border}`, background: comparing ? `${brass}22` : "transparent", color: comparing ? brass : "inherit", borderRadius: 999, padding: "5px 12px", fontSize: 12, fontWeight: 650, cursor: "pointer" }}
+          >
+            {comparing ? "Hearing it dry…" : "Hold to compare dry"}
+          </button>
+        </div>
+        <div role="group" aria-label="Quick effect toggles" style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+          {QUICK_FX.map((id) => {
+            const def = PLUGINS.find((p) => p.id === id);
+            if (!def) return null;
+            const on = effectiveRack.includes(id);
+            const cap = LIVE_FX_CAPABILITY[String(def.keys[0])] || "live";
+            return (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={on}
+                title={`${def.blurb}${cap === "produce_only" ? " · applied when AP produces" : cap === "approximate" ? " · preview is approximate" : ""}`}
+                onClick={() => (on ? removePlugin(id) : addQuick(id))}
+                style={{
+                  display: "inline-flex", alignItems: "center", gap: 6, borderRadius: 999, padding: "6px 12px", fontSize: 12.5, fontWeight: 650, cursor: "pointer",
+                  border: `1px solid ${on ? def.accent : border}`, background: on ? `${def.accent}22` : "transparent", color: on ? def.accent : "inherit",
+                }}
+              >
+                <span aria-hidden style={{ width: 7, height: 7, borderRadius: 9, background: on ? def.accent : `${muted}55` }} />
+                {def.label}
+                {cap === "produce_only" ? <span style={{ fontSize: 10, opacity: 0.7 }}>on produce</span> : null}
+              </button>
+            );
+          })}
+        </div>
+        <div role="group" aria-label="AP vocal chains" style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+          <span style={{ fontSize: 11.5, color: muted, marginRight: 2 }}>AP vocal chains:</span>
+          {AP_CHAINS.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              title={c.blurb}
+              onClick={() => applyChain(c.id)}
+              style={{ borderRadius: 10, padding: "5px 10px", fontSize: 12, fontWeight: 650, cursor: "pointer", border: `1px solid ${brass}55`, background: "transparent", color: brass }}
+            >
+              {c.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Plugin dock — Suno-style chain */}
