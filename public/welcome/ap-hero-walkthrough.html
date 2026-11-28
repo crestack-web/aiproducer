@@ -38,6 +38,11 @@ body{display:flex;align-items:center;justify-content:center;font-family:"Inter",
 #ask .tx{flex:1;background:#0d0c10;border:1px solid #2a2530;border-radius:10px;padding:10px 12px;font-size:17px;min-height:44px}
 #ask .go{width:42px;height:42px;border-radius:50%;background:#E8A35A;display:grid;place-items:center;color:#1a1208;font-weight:900}
 #prodHl{left:420px;top:26px;width:96px;height:46px}
+#next{position:absolute;right:60px;bottom:250px;display:flex;gap:10px;align-items:center;opacity:0;transform:translateY(10px);transition:.4s;background:#141218ee;border:1px solid #CD892188;border-radius:16px;padding:12px 14px}
+#next.on{opacity:1;transform:none}
+#next p{font-size:15px;color:#c8b394;margin-right:4px}
+#next .nb{font-size:16px;font-weight:800;border-radius:12px;padding:10px 14px;border:1.5px solid #CD8921;color:#F2B544;transition:.3s}
+#next .nb.on{background:#CD8921;color:#1a1208;box-shadow:0 0 24px #F2B54488}
 /* AP + captions */
 #ap{position:absolute;left:30px;bottom:24px;width:170px;height:170px;z-index:5;transition:left .8s,bottom .8s}
 #ap svg{width:100%;height:100%;overflow:visible}
@@ -75,11 +80,13 @@ body{display:flex;align-items:center;justify-content:center;font-family:"Inter",
   <div class="hl" id="hlGenre" style="left:132px;top:498px;width:132px;height:50px"></div>
   <div class="hl" id="hlBpm" style="left:676px;top:300px;width:150px;height:44px"></div>
   <div id="gen"></div>
+  <div id="next"><p>Beat ready. Where next?</p><span class="nb" id="nbBooth">Record in Booth</span><span class="nb" id="nbConsole">Open Console</span></div>
 </div>
 
 <div class="view" id="v1">
   <div id="conTop"><img src="/welcome/console-desktop.jpg" alt=""></div>
   <div class="hl" id="prodHl"></div>
+  <div class="hl" id="boothHl" style="left:1090px;top:26px;width:72px;height:46px"></div>
   <div id="lanes">
     <span id="addBtn">+ Add track</span>
     <div class="row" style="top:48px;--c:#b49cff"><div class="hd"><b>Lead</b><small>Verse 1</small></div><div class="ln"><div class="cl" style="left:4%;width:42%"></div></div></div>
@@ -126,20 +133,33 @@ function say(s,talk){var b=$('#bubble');$('#say').textContent=s;b.classList.remo
 async function type(el,txt,ms){for(var n=1;n<=txt.length;n++){el.textContent=txt.slice(0,n);await sleep(ms)}}
 function reset(){$('#v0').classList.remove('wide');$('#typed').classList.remove('on');$('#typed').textContent='';$$('.hl').forEach(function(h){h.classList.remove('on')});
 $('#gen').classList.remove('on');$$('.row').forEach(function(r){r.classList.remove('on')});$('#ask').classList.remove('on');$('#askTx').textContent='';$('#ap').className=''}
-async function cycle(){
- reset();view(0);step('Step 1 · Create','Your beat');
+function reset2(){reset();$('#next').classList.remove('on');$('#nbBooth').classList.remove('on');$('#nbConsole').classList.remove('on')}
+async function partCreate(){
+ reset2();view(0);step('Create','Your beat');
  say("Hi, I'm AP. This is where your song starts. Tell me the vibe in your own words.");await sleep(1600);
  $('#typed').classList.add('on');await type($('#typed'),'Warm Afrobeats, late night, emotional',45);await sleep(500);
  $('#hlGenre').classList.add('on');say('Pick a genre and instruments. Afrobeats, Amapiano, R&B, Highlife and more.');await sleep(2400);
  $('#hlGenre').classList.remove('on');$('#hlBpm').classList.add('on');say('Set the tempo and length. Or tap Upload and bring a beat you already have.');await sleep(2600);
- $('#hlBpm').classList.remove('on');$('#v0').classList.add('wide');$('#gen').classList.add('on');say("Then I build the instrumental for you. Your beat, ready to record on.");await sleep(3200);
- view(1);step('Step 2 · Console','Your tracks');say("Now the Console. The beat sits on top, and every part you record becomes its own track.");await sleep(2600);
+ $('#hlBpm').classList.remove('on');$('#v0').classList.add('wide');$('#gen').classList.add('on');say("Then I build the instrumental for you.");await sleep(2600);
+ $('#next').classList.add('on');say("Beat ready. Record part by part in the Booth, or open the Console to work on the timeline.");await sleep(1200);
+ $('#nbBooth').classList.add('on');await sleep(1100);$('#nbBooth').classList.remove('on');$('#nbConsole').classList.add('on');$('#ap').className='happy';await sleep(2200);
+}
+async function partConsole(){
+ reset2();view(1);step('Console','Your tracks');say("This is the Console. Your beat sits on top, and every part you record becomes its own track.");await sleep(2600);
+ $('#boothHl').classList.add('on');say("Prefer a simple plan? The Booth button takes you back to guided recording.");await sleep(2200);$('#boothHl').classList.remove('on');
  var rows=$$('.row');var lines=['Your lead for the verse…','…the chorus…','…a double to make it thicker…','…a harmony on top…','…and ad-libs in the gaps.'];
  for(var r=0;r<rows.length;r++){$('#addBtn').classList.add('tap');setTimeout(function(){$('#addBtn').classList.remove('tap')},180);rows[r].classList.add('on');say(lines[r]);await sleep(1300)}
- await sleep(600);$('#ask').classList.add('on');say("Want a change? Just tell me.");await sleep(900);await type($('#askTx'),'make the chorus hit harder',55);await sleep(1400);
- $('#prodHl').classList.add('on');$('#ap').className='happy';say("When it feels right, hit Produce. I'll mix and master your song.",false);await sleep(3600);
+ await sleep(500);$('#ask').classList.add('on');say("Want a change? Just tell me.");await sleep(900);await type($('#askTx'),'make the chorus hit harder',55);await sleep(1300);
+ $('#prodHl').classList.add('on');$('#ap').className='happy';say("When it feels right, hit Produce. I'll mix and master your song.",false);await sleep(3400);
 }
+var qp=new URLSearchParams(location.search);var part=qp.get('part');
 var once=/once/.test(location.search);window.__done=false;
+async function cycle(){
+ if(part==='create'){await partCreate();}
+ else if(part==='console'){await partConsole();}
+ else{await partCreate();await partConsole();}
+ try{parent.postMessage({type:'ap-slide-done',part:part||'all'},'*')}catch(e){}
+}
 (async function run(){do{await cycle()}while(!once);window.__done=true})();
 })();
 </script></body></html>
