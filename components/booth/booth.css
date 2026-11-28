@@ -322,3 +322,39 @@ button.bx-rec:focus-visible{outline:2px solid var(--bx-accent);outline-offset:10
 .bx-guide-steps{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px}
 .bx-guide-example{margin:10px 0 0;color:rgba(255,255,255,.75)}
 .bx-guide-hint{border-color:color-mix(in oklab,var(--bx-accent) 45%,transparent)}
+
+/* ---- Calmer motion (slow & clean): plan "listening" loader + record button ---- */
+/* Song plan "Listening to your beat": slow, soft breathing cone and wide, unhurried waves */
+.bx-orb,.bx-make .bx-orb{animation:bx-thump-slow 2.6s cubic-bezier(.45,0,.55,1) infinite}
+.bx-orb::before,.bx-orb::after{animation:bx-wave-slow 5.2s cubic-bezier(.25,.6,.35,1) infinite}
+.bx-orb::after{animation-delay:2.6s}
+@keyframes bx-thump-slow{0%,100%{scale:1}45%{scale:1.035}}
+@keyframes bx-wave-slow{0%{opacity:.55;transform:scale(1)}100%{opacity:0;transform:scale(1.38)}}
+
+/* Record button, idle: slow aurora ring and spark, gentle gloss, barely-floating mic */
+.bx-rec[data-idle="true"] .bx-rec-ring{animation-duration:12s}
+.bx-rec[data-idle="true"]:hover .bx-rec-ring{animation-duration:7s}
+.bx-rec[data-idle="true"] .bx-rec-spark{animation-duration:9s}
+.bx-rec-gloss{animation-duration:8s;animation-timing-function:cubic-bezier(.45,0,.55,1)}
+.bx-rec[data-idle="true"] .bx-rec-mic{animation-duration:5s}
+.bx-rec-label[data-idle="true"]{animation-duration:7s}
+.bx-rec-orb{animation:bx-rec-breathe-slow 3.6s cubic-bezier(.45,0,.55,1) infinite}
+.bx-rec-orb::before{animation-duration:14s}
+.bx-rec-halo{animation:bx-rec-halo-slow 3.6s cubic-bezier(.45,0,.55,1) infinite}
+.bx-rec::before,.bx-rec::after{animation:bx-rec-ring-slow 4.8s cubic-bezier(.25,.6,.35,1) infinite}
+.bx-rec::after{animation-delay:2.4s}
+@keyframes bx-rec-breathe-slow{0%,100%{scale:1}50%{scale:1.03}}
+@keyframes bx-rec-halo-slow{0%,100%{opacity:.5;scale:.97}50%{opacity:.9;scale:1.06}}
+@keyframes bx-rec-ring-slow{0%{opacity:.5;transform:scale(.92)}100%{opacity:0;transform:scale(1.4)}}
+
+/* Record button, while recording: calm steady pulse instead of a fast flicker */
+.bx-rec[data-stop="true"] .bx-rec-orb{animation:bx-rec-breathe-slow 1.8s cubic-bezier(.45,0,.55,1) infinite}
+.bx-rec[data-stop="true"] .bx-rec-halo{animation:bx-rec-halo-slow 1.8s cubic-bezier(.45,0,.55,1) infinite}
+.bx-rec[data-stop="true"]::before,.bx-rec[data-stop="true"]::after{animation-duration:3.2s}
+.bx-rec[data-stop="true"]::after{animation-delay:1.6s}
+.bx-stage .bx-rec-label i,.bx-rec-label i{animation-duration:1.8s}
+
+@media (prefers-reduced-motion:reduce){
+  .bx-orb,.bx-orb::before,.bx-orb::after,.bx-rec::before,.bx-rec::after,.bx-rec-halo,.bx-rec-orb,.bx-rec-orb::before,
+  .bx-rec-ring,.bx-rec-spark,.bx-rec-gloss,.bx-rec-mic,.bx-rec-label,.bx-rec-label i{animation:none!important}
+}
