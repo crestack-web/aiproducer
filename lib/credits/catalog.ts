@@ -32,7 +32,8 @@ export type CreditPackage = {
 
 function packageFromPlan(id: CreditPackageId): CreditPackage {
   const plan = PLANS.find((p) => p.id === id)!;
-  const credits = Math.round(plan.priceUsd * CREDITS_PER_USD);
+  // Bigger packs include bonus credits, so per-song cost falls with pack size.
+  const credits = plan.credits ?? Math.round(plan.priceUsd * CREDITS_PER_USD);
   return {
     id,
     name: plan.name,
@@ -44,7 +45,7 @@ function packageFromPlan(id: CreditPackageId): CreditPackage {
     features: [
       `${credits.toLocaleString()} AP Credits (never expire)`,
       `~${Math.floor(credits / SONG_PATH_CREDITS)} song paths at ${SONG_PATH_CREDITS} credits each`,
-      `Song path ~$${(SONG_PATH_CREDITS / CREDITS_PER_USD).toFixed(2)} vs $${SESSION_PRICE_USD.toFixed(2)} one-time download`,
+      `~$${(plan.priceUsd / Math.floor(credits / SONG_PATH_CREDITS)).toFixed(2)} per song vs $${SESSION_PRICE_USD.toFixed(2)} one-time download`,
       "WAV + MP3 export when unlocked",
       "Buy once — use whenever you create",
     ],
@@ -62,7 +63,7 @@ export function creditsForPackage(planId: string): number {
   const pack = CREDIT_PACKAGES.find((p) => p.id === id);
   if (pack) return pack.credits;
   const plan = PLANS.find((p) => p.id === planId);
-  if (plan && plan.id !== "session") return Math.round(plan.priceUsd * CREDITS_PER_USD);
+  if (plan && plan.id !== "session") return plan.credits ?? Math.round(plan.priceUsd * CREDITS_PER_USD);
   return 0;
 }
 

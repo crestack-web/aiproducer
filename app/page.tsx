@@ -152,7 +152,7 @@ export default function WelcomePage() {
               <h3>One finished song</h3>
               <p>Beat → plan → guided vocals → mix & master. Clear cost per release.</p>
               <div className="cost-total">From $4.99<span> / song</span></div>
-              <div className="cost-sub">Session: $4.99/song · Artist: ~$2.50 · Band: ~$2.36 · Label: ~$2.58</div>
+              <div className="cost-sub">Session: $4.99/song · Artist: $2.50 · Band: ~$2.27 · Label: ~$2.08</div>
               <ul className="cost-list">
                 <li>AI beat + structure plan <em>included</em></li>
                 <li>Guided recording (unlimited takes*) <em>included</em></li>
@@ -342,14 +342,14 @@ export default function WelcomePage() {
             <p className="section-kicker">Simple pricing</p>
             <h2>Start with one song. Grow when you’re ready.</h2>
             <p>
-              Try a single session or save with a monthly credit pack. Every finished song includes
+              Try a single session or save with a one-time credit pack. Every finished song includes
               guided recording, professional mixing and mastering.
             </p>
           </div>
           <div className="pricing-assurance" aria-label="Pricing benefits">
             <span>✓ Preview before you unlock</span>
             <span>✓ Mix & master included</span>
-            <span>✓ Cancel monthly plans anytime</span>
+            <span>✓ Credits never expire</span>
           </div>
           <div className="pricing">
             <div className="price-card">
@@ -366,10 +366,10 @@ export default function WelcomePage() {
             <div className="price-card featured">
               <div className="price-badge">Most popular</div>
               <div className="price-name">Artist</div>
-              <div className="price-amount">$25 <span>/ mo</span></div>
+              <div className="price-amount">$25 <span>one-time</span></div>
               <p className="price-desc">Best for releasing consistently.</p>
               <ul className="price-list">
-                <li>10 songs / mo · ~$2.50</li>
+                <li>10 songs · $2.50 each</li>
                 <li>Everything in Session</li>
                 <li>Commercial license</li>
               </ul>
@@ -377,10 +377,10 @@ export default function WelcomePage() {
             </div>
             <div className="price-card">
               <div className="price-name">Band</div>
-              <div className="price-amount">$59 <span>/ mo</span></div>
+              <div className="price-amount">$59 <span>one-time</span></div>
               <p className="price-desc">Best for EPs and groups.</p>
               <ul className="price-list">
-                <li>25 songs / mo · ~$2.36</li>
+                <li>26 songs · ~$2.27 each</li>
                 <li>Priority mastering</li>
                 <li>Stem export</li>
               </ul>
@@ -388,10 +388,10 @@ export default function WelcomePage() {
             </div>
             <div className="price-card">
               <div className="price-name">Label</div>
-              <div className="price-amount">$129 <span>/ mo</span></div>
+              <div className="price-amount">$129 <span>one-time</span></div>
               <p className="price-desc">Best for multi-artist catalogs.</p>
               <ul className="price-list">
-                <li>50 songs / mo · ~$2.58</li>
+                <li>62 songs · ~$2.08 each</li>
                 <li>Everything in Band</li>
                 <li>Multi-artist workflow</li>
               </ul>
@@ -400,7 +400,7 @@ export default function WelcomePage() {
           </div>
           <p className="price-note">
             Finished songs include guided recording plus professional mix & master.
-            Extra songs beyond your plan can be purchased as add-ons. Cancel anytime.
+            Packs are one-time purchases: credits never expire, and bigger packs include bonus credits.
           </p>
         </section>
 
@@ -442,8 +442,8 @@ export default function WelcomePage() {
             <details className="faq-item">
               <summary>How does pricing work?</summary>
               <p>
-                Pay per finished song with a single session, or use a monthly plan for more songs.
-                Monthly plans can be cancelled anytime.
+                Pay per finished song with a single session, or buy a one-time credit pack for more songs.
+                Credits never expire, and bigger packs cost less per song.
               </p>
             </details>
             <details className="faq-item">
@@ -464,7 +464,7 @@ export default function WelcomePage() {
           <aside className="faq-cta">
             <p className="section-kicker">Still deciding?</p>
             <h3>Start with just one song.</h3>
-            <p>See what AP Studio can do with your voice before choosing a monthly plan.</p>
+            <p>See what AP Studio can do with your voice before choosing a credit pack.</p>
             <Link href={START_HREF} className="primary block">Start for $4.99</Link>
             <span>No production experience needed.</span>
           </aside>

@@ -43,7 +43,7 @@ export function ApPaywall({
   creditBalance,
   colors: C,
 }: Props) {
-  const [interval, setInterval] = useState<BillingInterval>("year");
+  const [interval, setInterval] = useState<BillingInterval>("month");
   const [selected, setSelected] = useState<PlanId>(showSessionUnlock ? "session" : "creator");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -212,6 +212,7 @@ export function ApPaywall({
           </div>
         )}
 
+        {PLANS.some((p) => p.priceUsdYear) ? (
         <div
           role="tablist"
           style={{
@@ -252,6 +253,7 @@ export function ApPaywall({
             </button>
           ))}
         </div>
+        ) : null}
 
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           {plans.map((plan) => {

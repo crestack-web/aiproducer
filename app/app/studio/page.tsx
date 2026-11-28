@@ -2146,7 +2146,7 @@ function StudioPageInner() {
                 marginBottom: 8,
               }}
             >
-              Subscribe to monthly plans
+              See credit packs
             </button>
             <button
               type="button"
