@@ -15,7 +15,7 @@
 import "./producer-panels.css";
 import { GUIDE_DURATION_MS, isClipDoubleTap, isClipTap, type ClipTap } from "@/lib/console-guidance";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTheme } from "@/lib/theme";
 import { STUDIO_LOGO_URL } from "@/lib/brand";
 import { getConsoleTransport, getCaptureLatencyCompMs } from "@/lib/audio/console-transport";
@@ -1170,6 +1170,11 @@ export function ProducerView({
   }
 
   function onTimelineScroll() {
+    const tlEl = timelineScrollRef.current;
+    if (tlEl) {
+      // Keep at least two screens of grid beyond what's visible
+      extendTimelineReach((tlEl.scrollLeft + tlEl.clientWidth * 3) / Math.max(1e-6, pxPerSecRef.current));
+    }
     if (syncingScroll.current) return;
     const h = headerScrollRef.current;
     const tl = timelineScrollRef.current;
@@ -1239,6 +1244,16 @@ export function ProducerView({
   const heightDragRef = useRef<{ id: string; startY: number; startH: number } | null>(null);
 
   const [pxPerSec, setPxPerSec] = useState(ZOOM_DEFAULT);
+  /** How far right (in seconds) the timeline has been navigated; the canvas keeps growing past it
+   *  so the grid never runs out ("infinite" timeline like a DAW). */
+  const [tlReachSec, setTlReachSec] = useState(0);
+  const tlReachSecRef = useRef(0);
+  function extendTimelineReach(sec: number) {
+    if (sec > tlReachSecRef.current + 1) {
+      tlReachSecRef.current = sec;
+      setTlReachSec(sec);
+    }
+  }
   pxPerSecRef.current = pxPerSec;
   const [loopOn, setLoopOn] = useState(false);
   const loopOnRef = useRef(false);
@@ -4813,8 +4828,22 @@ export function ProducerView({
 
   // Explicit pixel width so iOS doesn't collapse absolute-positioned clip rows
   // +48px end gutter; no multi-minute dead zone beyond content
-  const timelineW = Math.max(320, Math.ceil((totalMs / 1000) * pxPerSec) + 48);
+  // Effectively infinite: song + at least two screens of grid past the furthest point navigated.
+  const timelineW = Math.max(
+    320,
+    Math.ceil((totalMs / 1000) * pxPerSec) + 48,
+    Math.ceil((tlReachSec || 0) * pxPerSec),
+    typeof window !== "undefined" ? Math.ceil(window.innerWidth * 3) : 0
+  );
   const grid = timelineGrid(pxPerSec, tempoBpm);
+  // Apply the zoom anchor scroll after the re-scaled timeline is in the DOM (no visible jump).
+  useLayoutEffect(() => {
+    const target = pendingZoomScrollRef.current;
+    if (target == null) return;
+    pendingZoomScrollRef.current = null;
+    const el = timelineScrollRef.current;
+    if (el) el.scrollLeft = target;
+  }, [pxPerSec, timelineW]);
   const peakBuckets = Math.min(2048, Math.max(64, Math.floor(timelineW)));
 
   const tracks = useMemo(() => {
@@ -5513,25 +5542,54 @@ export function ProducerView({
     el.scrollLeft = 0;
   }
 
-  /** Zoom timeline around the cursor. Continuous, no coarse rounding. */
-  function applyTimelineZoom(factor: number, clientX: number) {
+  /**
+   * Zoom engine. pxPerSecRef is the source of truth while a gesture runs, so rapid
+   * calls (pinch frames, repeated taps) chain correctly instead of each reading a
+   * stale zoom/scroll. The scroll target is applied in a layout effect after the
+   * new width is in the DOM, so grid, clips and ruler re-scale in the same frame
+   * with the anchor point (fingers, playhead or view centre) staying put.
+   */
+  const pendingZoomScrollRef = useRef<number | null>(null);
+  function setTimelineZoom(nextRaw: number, clientX: number) {
     const el = timelineScrollRef.current;
-    if (!el) return;
-    setPxPerSec((z) => {
-      const next = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z * factor));
-      if (Math.abs(next - z) < 0.05) return z;
+    const z = pxPerSecRef.current;
+    const next = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, nextRaw));
+    if (Math.abs(next - z) < 0.01) return;
+    if (el) {
       const rect = el.getBoundingClientRect();
-      const cursorX = clientX - rect.left;
-      const timeSec = (el.scrollLeft + cursorX) / Math.max(1e-6, z);
-      requestAnimationFrame(() => {
-        const sc = timelineScrollRef.current;
-        if (!sc) return;
-        sc.scrollLeft = Math.max(0, timeSec * next - cursorX);
-        const h = headerScrollRef.current;
-        if (h) h.scrollLeft = sc.scrollLeft;
-      });
-      return next;
-    });
+      const cursorX = Math.max(0, Math.min(el.clientWidth, clientX - rect.left));
+      const curScroll = pendingZoomScrollRef.current ?? el.scrollLeft;
+      const timeSec = (curScroll + cursorX) / Math.max(1e-6, z);
+      pendingZoomScrollRef.current = Math.max(0, timeSec * next - cursorX);
+      extendTimelineReach((pendingZoomScrollRef.current + el.clientWidth * 3) / next);
+    }
+    pxPerSecRef.current = next;
+    setPxPerSec(next);
+  }
+  /** Zoom timeline around a screen x position by a factor. */
+  function applyTimelineZoom(factor: number, clientX: number) {
+    setTimelineZoom(pxPerSecRef.current * factor, clientX);
+  }
+
+  /** -/+ buttons: zoom on press (no click delay on touch), keep zooming while held. */
+  const zoomHoldRef = useRef<{ t: number; i: number } | null>(null);
+  function stopZoomHold() {
+    const h = zoomHoldRef.current;
+    if (h) {
+      window.clearTimeout(h.t);
+      window.clearInterval(h.i);
+      zoomHoldRef.current = null;
+    }
+  }
+  function startZoomHold(factor: number, e: React.PointerEvent) {
+    e.preventDefault();
+    stopZoomHold();
+    applyTimelineZoom(factor, timelineZoomAnchorX());
+    const t = window.setTimeout(() => {
+      const i = window.setInterval(() => applyTimelineZoom(Math.pow(factor, 0.35), timelineZoomAnchorX()), 50);
+      if (zoomHoldRef.current) zoomHoldRef.current.i = i;
+    }, 320);
+    zoomHoldRef.current = { t, i: 0 };
   }
 
   /** Zoom anchor for the buttons: the playhead when it's on screen, else the middle of the view. */
@@ -5550,25 +5608,47 @@ export function ProducerView({
     const el = timelineScrollRef.current;
     if (!el) return;
     let lastDist = 0;
+    let pendingFactor = 1;
+    let pendingX = 0;
+    let raf = 0;
     const dist = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    const flush = () => {
+      raf = 0;
+      if (Math.abs(pendingFactor - 1) < 0.002) return;
+      const f = pendingFactor;
+      pendingFactor = 1;
+      applyTimelineZoom(f, pendingX);
+    };
     const onStart = (e: TouchEvent) => {
-      if (e.touches.length === 2) lastDist = dist(e.touches);
+      if (e.touches.length === 2) {
+        // Own the two-finger gesture from the start so the browser doesn't pan the canvas mid-pinch
+        e.preventDefault();
+        lastDist = dist(e.touches);
+        pendingFactor = 1;
+      }
     };
     const onMove = (e: TouchEvent) => {
       if (e.touches.length !== 2 || lastDist <= 0) return;
       e.preventDefault();
       const d = dist(e.touches);
-      const factor = d / lastDist;
-      if (Math.abs(factor - 1) < 0.01) return;
+      if (d <= 0) return;
+      pendingFactor *= d / lastDist;
       lastDist = d;
-      applyTimelineZoom(factor, (e.touches[0].clientX + e.touches[1].clientX) / 2);
+      pendingX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+      if (!raf) raf = requestAnimationFrame(flush);
     };
     const onEnd = (e: TouchEvent) => {
-      if (e.touches.length < 2) lastDist = 0;
+      if (e.touches.length < 2) {
+        lastDist = 0;
+        if (raf) {
+          cancelAnimationFrame(raf);
+          flush();
+        }
+      }
     };
     // iOS Safari: stop the page-level pinch gesture over the timeline
     const onGesture = (e: Event) => e.preventDefault();
-    el.addEventListener("touchstart", onStart, { passive: true });
+    el.addEventListener("touchstart", onStart, { passive: false });
     el.addEventListener("touchmove", onMove, { passive: false });
     el.addEventListener("touchend", onEnd, { passive: true });
     el.addEventListener("touchcancel", onEnd, { passive: true });
@@ -8208,7 +8288,7 @@ export function ProducerView({
             WebkitOverflowScrolling: "touch",
             borderRight: `1px solid ${border}`,
             background: bg,
-            overscrollBehavior: "contain",
+            overscrollBehavior: "none",
           }}
         >
           <div
@@ -8914,15 +8994,20 @@ export function ProducerView({
             overflowX: "auto",
             overflowY: "auto",
             WebkitOverflowScrolling: "touch",
-            overscrollBehavior: "contain",
+            // No rubber-band: the canvas never pulls away from the ruler / track headers,
+            // and no blank background is exposed at the left or top edge.
+            overscrollBehavior: "none",
             position: "relative",
             touchAction: "pan-x pan-y",
+            background: bg,
           }}
         >
           <div
             style={{
               width: timelineW,
               minWidth: timelineW,
+              // Fill the viewport vertically so the grid never stops above the bottom edge
+              minHeight: "100%",
               position: "relative",
               boxSizing: "border-box",
               // DAW-style grid behind the lanes; scales with pxPerSec so it zooms with the clips
@@ -8941,7 +9026,7 @@ export function ProducerView({
                 width: timelineW,
                 minWidth: timelineW,
                 borderBottom: `1px solid ${border}`,
-                background: surface,
+                background: `linear-gradient(${surface}, ${surface}), ${bg}`,
                 cursor: "ew-resize",
                 touchAction: "none",
               }}
@@ -8964,7 +9049,7 @@ export function ProducerView({
             >
               {/* Ruler: bar numbers + beat ticks when BPM is known, otherwise time */}
               {(() => {
-                const totalSec = totalMs / 1000;
+                const totalSec = timelineW / Math.max(1e-6, pxPerSec);
                 if (grid.mode === "bars") {
                   const barSec = (grid.barPx / pxPerSec);
                   const nBars = Math.ceil(totalSec / Math.max(1e-6, barSec)) + 1;
@@ -9732,10 +9817,15 @@ export function ProducerView({
             type="button"
             aria-label="Zoom out"
             title="Zoom out"
-            onClick={() => applyTimelineZoom(1 / 1.25, timelineZoomAnchorX())}
+            onClick={(e) => { if (e.detail === 0) applyTimelineZoom(1 / 1.25, timelineZoomAnchorX()); }}
+            onPointerDown={(e) => startZoomHold(1 / 1.25, e)}
+            onPointerUp={stopZoomHold}
+            onPointerLeave={stopZoomHold}
+            onPointerCancel={stopZoomHold}
             style={{
-              width: 28,
-              height: 28,
+              width: isNarrow ? 36 : 28,
+              height: isNarrow ? 36 : 28,
+              touchAction: "manipulation",
               borderRadius: 999,
               border: "none",
               background: "transparent",
@@ -9760,23 +9850,7 @@ export function ProducerView({
             aria-label="Timeline zoom"
             onChange={(e) => {
               const next = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Number(e.target.value) || ZOOM_DEFAULT));
-              const el = timelineScrollRef.current;
-              if (!el) {
-                setPxPerSec(next);
-                return;
-              }
-              const rect = el.getBoundingClientRect();
-              const centerX = rect.left + rect.width / 2;
-              const cursorX = centerX - rect.left;
-              const timeSec = (el.scrollLeft + cursorX) / Math.max(1e-6, pxPerSec);
-              setPxPerSec(next);
-              requestAnimationFrame(() => {
-                const sc = timelineScrollRef.current;
-                if (!sc) return;
-                sc.scrollLeft = Math.max(0, timeSec * next - cursorX);
-                const h = headerScrollRef.current;
-                if (h) h.scrollLeft = sc.scrollLeft;
-              });
+              setTimelineZoom(next, timelineZoomAnchorX());
             }}
             style={{
               width: isNarrow ? 88 : 120,
@@ -9805,10 +9879,15 @@ export function ProducerView({
             type="button"
             aria-label="Zoom in"
             title="Zoom in"
-            onClick={() => applyTimelineZoom(1.25, timelineZoomAnchorX())}
+            onClick={(e) => { if (e.detail === 0) applyTimelineZoom(1.25, timelineZoomAnchorX()); }}
+            onPointerDown={(e) => startZoomHold(1.25, e)}
+            onPointerUp={stopZoomHold}
+            onPointerLeave={stopZoomHold}
+            onPointerCancel={stopZoomHold}
             style={{
-              width: 28,
-              height: 28,
+              width: isNarrow ? 36 : 28,
+              height: isNarrow ? 36 : 28,
+              touchAction: "manipulation",
               borderRadius: 999,
               border: "none",
               background: "transparent",
