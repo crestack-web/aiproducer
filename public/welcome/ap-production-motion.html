@@ -1,0 +1,215 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AP Studio – AP produces your song</title><style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#07060a;overflow:hidden}
+body{display:flex;align-items:center;justify-content:center;font-family:"Inter","Segoe UI",system-ui,-apple-system,sans-serif;color:#f5ead8}
+#scene{position:relative;width:1280px;height:720px;flex:none;overflow:hidden;transform-origin:center;
+background:radial-gradient(700px 500px at 18% 85%,#3a2408 0%,transparent 70%),radial-gradient(800px 520px at 90% 0%,#1d1408 0%,transparent 70%),#0b0a0e}
+.grain{position:absolute;inset:0;background-image:radial-gradient(#fff1 1px,transparent 1px);background-size:3px 3px;opacity:.25;pointer-events:none}
+/* caption */
+#cap{position:absolute;left:560px;right:60px;top:64px;font-size:46px;font-weight:800;letter-spacing:-.02em;line-height:1.08}
+#cap.pop{animation:pop .5s ease-out}
+#sub{position:absolute;left:560px;right:60px;top:126px;font-size:21px;color:#c8b394;line-height:1.4}
+#sub.pop{animation:pop .5s .1s ease-out both}
+#cap em{font-style:normal;color:#F2B544}
+@keyframes pop{from{opacity:0;transform:translateY(12px)}}
+#dots{position:absolute;left:560px;bottom:40px;display:flex;gap:8px}
+#dots i{width:8px;height:8px;border-radius:9px;background:#3a3024;transition:.3s}
+#dots i.on{width:26px;background:#CD8921}
+/* AP */
+#ap{position:absolute;left:90px;top:170px;width:380px;height:380px;transition:left .9s cubic-bezier(.6,.05,.25,1),top .9s cubic-bezier(.6,.05,.25,1),width .9s,height .9s}
+#ap svg{width:100%;height:100%;overflow:visible}
+#ap .fl{animation:float 5s ease-in-out infinite;transform-box:fill-box;transform-origin:center}
+#ap .gl{animation:breathe 4s ease-in-out infinite;transform-box:fill-box;transform-origin:center}
+#ap .mo{transform-box:fill-box;transform-origin:center;animation:wave 2.4s ease-in-out infinite}
+#ap .ey{transform-box:fill-box;transform-origin:center;animation:blink 5s infinite}
+#ap .nt{transform-box:fill-box;transform-origin:center;animation:note 3.4s ease-in-out infinite}
+#ap .nt2{animation-delay:-1.7s}
+#ap .ring{opacity:0;transform-box:fill-box;transform-origin:center}
+#ap .e-open{display:inline}#ap .e-closed,#ap .e-happy{display:none}
+#ap .m-wave{display:inline}#ap .m-smile{display:none}
+#ap.listen .e-open{display:none}#ap.listen .e-closed{display:inline}#ap.listen .fl{animation:nod 1.2s ease-in-out infinite}
+#ap.rec .ring{animation:ring 1.6s ease-out infinite}
+#ap.rec .mo{animation:talk .32s ease-in-out infinite alternate}
+#ap.work .mo{animation-duration:.9s}#ap.work .nt{animation-duration:1.8s}
+#ap.happy .e-open,#ap.happy .e-closed{display:none}#ap.happy .e-happy{display:inline}
+#ap.happy .m-wave{display:none}#ap.happy .m-smile{display:inline}
+#ap.happy .fl{animation:bounce .9s cubic-bezier(.3,1.6,.5,1) 3}
+@keyframes float{50%{transform:translateY(-10px)}}
+@keyframes breathe{0%,100%{opacity:.45;transform:scale(.97)}50%{opacity:.85;transform:scale(1.05)}}
+@keyframes wave{50%{transform:scaleY(.5) scaleX(1.05)}}
+@keyframes talk{from{transform:scaleY(.35)}to{transform:scaleY(1.35)}}
+@keyframes blink{0%,93%,100%{transform:scaleY(1)}96%{transform:scaleY(.1)}}
+@keyframes note{50%{transform:translateY(-10px) rotate(-8deg)}}
+@keyframes nod{40%{transform:translateY(5px)}}
+@keyframes ring{0%{opacity:.8;transform:scale(.9)}100%{opacity:0;transform:scale(1.18)}}
+@keyframes bounce{40%{transform:translateY(-22px)}}
+/* stage panels */
+.panel{position:absolute;left:560px;top:200px;width:660px;height:440px;opacity:0;transform:translateY(24px);transition:opacity .5s,transform .5s;pointer-events:none}
+.panel.on{opacity:1;transform:none}
+.card{background:#141218;border:1px solid #2c2620;border-radius:22px;padding:24px;box-shadow:0 30px 60px #0008}
+.chips{display:flex;gap:10px;flex-wrap:wrap}
+.chip{font-size:19px;font-weight:700;padding:9px 18px;border-radius:99px;border:1.5px solid #3b3127;color:#c8b394;transition:.35s}
+.chip.on{background:#CD8921;border-color:#CD8921;color:#1a1208}
+.muted{color:#8f7d64;font-size:17px}
+/* beat */
+.wave{display:flex;align-items:center;gap:4px;height:110px;margin-top:22px}
+.wave i{flex:1;border-radius:3px;background:linear-gradient(#F2B544,#CD8921);transform:scaleY(.08);transition:transform .5s}
+.panel.on.live .wave i{animation:eq .7s ease-in-out infinite alternate;animation-delay:var(--d)}
+@keyframes eq{from{transform:scaleY(.15)}to{transform:scaleY(var(--h))}}
+/* plan */
+.part{display:flex;align-items:center;gap:14px;padding:13px 16px;border-radius:16px;border:1px solid #2c2620;margin-bottom:10px;font-size:20px;font-weight:700;transition:.4s}
+.part b{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;background:#211c17;color:#c8b394;font-size:16px;transition:.4s}
+.part.done b{background:#1f3a24;color:#7fdc8e}
+.part span{flex:1}.part small{color:#8f7d64;font-weight:600;font-size:15px}
+.layer{margin:-4px 0 10px 64px;display:inline-flex;gap:8px;opacity:0;transform:translateY(-6px);transition:.4s}
+.layer.on{opacity:1;transform:none}
+.layer .chip{font-size:15px;padding:6px 13px}
+/* booth */
+.booth{height:440px;display:flex;flex-direction:column;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 40%,#2a1d0c,#0d0b10 70%);border-radius:24px;border:1px solid #2c2620;position:relative}
+.count{font-size:120px;font-weight:900;color:#F2B544;height:140px;line-height:140px}
+.orb{width:120px;height:120px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#ff8a7a,#e0323c);box-shadow:0 0 0 10px #e0323c22,0 0 60px #e0323c88;display:none}
+.booth.recording .orb{display:block;animation:orb 1.2s ease-in-out infinite}
+.booth.recording .count{display:none}
+@keyframes orb{50%{box-shadow:0 0 0 18px #e0323c22,0 0 90px #e0323caa}}
+.lyric{margin-top:22px;font-size:22px;color:#f5ead8;font-style:italic}
+.tip{position:absolute;bottom:18px;left:24px;right:24px;font-size:16px;color:#c8b394}
+.tip b{color:#F2B544}
+/* console */
+.track{display:flex;align-items:center;gap:14px;margin-bottom:12px}
+.track .nm{width:110px;font-size:17px;font-weight:700;color:#c8b394}
+.track .ln{flex:1;height:42px;border-radius:10px;background:#1b1720;position:relative;overflow:hidden}
+.clip{position:absolute;top:6px;bottom:6px;border-radius:7px;background:var(--c);opacity:.85;transition:filter .5s,transform .5s}
+.chorus{position:absolute;top:0;bottom:0;left:46%;width:30%;background:#F2B54412;border-left:2px dashed #F2B54466;border-right:2px dashed #F2B54466;transition:.6s}
+.panel.boost .chorus{background:#F2B54430}
+.panel.boost .ch{filter:brightness(1.35) saturate(1.3);transform:scaleY(1.12)}
+.ask{margin-top:14px;display:flex;align-items:center;gap:12px;padding:14px 18px;border-radius:16px;background:#1b1720;border:1px solid #3b3127;font-size:19px}
+.ask .t{flex:1;color:#f5ead8;min-height:1.3em}
+.ask .t:after{content:"";display:inline-block;width:2px;height:20px;background:#F2B544;margin-left:3px;vertical-align:-3px;animation:caret 1s steps(1) infinite}
+@keyframes caret{50%{opacity:0}}
+.ask .go{background:#CD8921;color:#1a1208;font-weight:800;border-radius:12px;padding:8px 14px;font-size:16px}
+.vars{margin-top:14px;opacity:0;transition:.4s}.vars.on{opacity:1}
+/* produce */
+.stage{display:flex;align-items:center;gap:14px;font-size:22px;font-weight:700;padding:14px 4px;color:#5d5243;transition:.4s}
+.stage i{width:26px;height:26px;border-radius:50%;border:2px solid #3b3127;transition:.4s}
+.stage.on{color:#f5ead8}.stage.on i{border-color:#F2B544;box-shadow:0 0 18px #F2B544aa;background:#F2B54433}
+.stage.done{color:#c8b394}.stage.done i{background:#7fdc8e;border-color:#7fdc8e}
+.bar{height:12px;border-radius:9px;background:#1b1720;margin-top:18px;overflow:hidden}
+.bar span{display:block;height:100%;width:0;background:linear-gradient(90deg,#CD8921,#F2B544);transition:width .9s ease}
+/* results */
+.badge{display:inline-block;font-size:17px;font-weight:700;color:#F2B544;border:1.5px solid #CD8921;background:#CD892114;border-radius:99px;padding:8px 16px}
+.song{margin-top:18px;font-size:30px;font-weight:800}
+.switch{margin-top:18px;display:flex;background:#1b1720;border-radius:99px;padding:5px;width:440px}
+.switch b{flex:1;text-align:center;padding:11px;border-radius:99px;font-size:17px;color:#c8b394;transition:.35s}
+.switch b.on{background:#CD8921;color:#1a1208}
+.keep{margin-top:20px;display:flex;align-items:center;justify-content:space-between;border:1.5px solid #CD8921;border-radius:18px;padding:16px 20px}
+.keep strong{font-size:22px}.keep span{background:#CD8921;color:#1a1208;font-weight:800;border-radius:12px;padding:10px 16px;font-size:18px}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style></head><body><div id="scene"><div class="grain"></div>
+
+<div id="ap" aria-hidden="true"><svg viewBox="0 0 200 200"><defs>
+<radialGradient id="g" cx="40%" cy="35%" r="75%"><stop offset="0" stop-color="#F6C25A"/><stop offset=".55" stop-color="#CD8921"/><stop offset="1" stop-color="#A66A15"/></radialGradient>
+<filter id="b" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="10"/></filter></defs>
+<g class="fl">
+<rect class="gl" x="48" y="48" width="104" height="104" rx="36" transform="rotate(45 100 100)" fill="#CD8921" filter="url(#b)"/>
+<rect class="ring" x="40" y="40" width="120" height="120" rx="42" transform="rotate(45 100 100)" fill="none" stroke="#F6C25A" stroke-width="2"/>
+<rect x="48" y="48" width="104" height="104" rx="36" transform="rotate(45 100 100)" fill="url(#g)"/>
+<path d="M66 74 Q78 56 98 50" stroke="#fff" stroke-opacity=".4" stroke-width="4" fill="none" stroke-linecap="round"/>
+<g class="e-open"><g class="ey" fill="#111"><ellipse cx="82" cy="92" rx="6" ry="7.5"/><ellipse cx="118" cy="92" rx="6" ry="7.5"/></g></g>
+<g class="e-closed" stroke="#111" stroke-width="5" stroke-linecap="round" fill="none"><path d="M75 92 Q82 98 89 92"/><path d="M111 92 Q118 98 125 92"/></g>
+<g class="e-happy" stroke="#111" stroke-width="5" stroke-linecap="round" fill="none"><path d="M75 94 Q82 86 89 94"/><path d="M111 94 Q118 86 125 94"/></g>
+<g transform="translate(100 118)"><path class="mo m-wave" d="M-21 0 q5.25 -6 10.5 0 t10.5 0 t10.5 0 t10.5 0" stroke="#111" stroke-width="4.5" fill="none" stroke-linecap="round"/>
+<path class="m-smile" d="M-20 -2 Q0 16 20 -2" stroke="#111" stroke-width="4.5" fill="none" stroke-linecap="round"/></g>
+<g transform="translate(134 128) rotate(28)"><rect x="-4.5" y="0" width="9" height="30" rx="4.5" fill="#111"/><circle cx="0" cy="-3" r="9.5" fill="#111"/><path d="M-8 -6 L8 -6 M-8.5 -1 L8.5 -1" stroke="#CD8921" stroke-width="1.6"/></g>
+<g fill="#111"><g class="nt" transform="translate(138 44)"><ellipse cx="0" cy="12" rx="6" ry="4.6" transform="rotate(-20 0 12)"/><rect x="4.2" y="-10" width="2.6" height="22" rx="1.3"/><path d="M6.8 -10 Q16 -6 13 4" stroke="#111" stroke-width="2.6" fill="none" stroke-linecap="round"/></g>
+<g class="nt nt2" transform="translate(160 70) scale(.75)"><ellipse cx="0" cy="12" rx="6" ry="4.6" transform="rotate(-20 0 12)"/><rect x="4.2" y="-10" width="2.6" height="22" rx="1.3"/><path d="M6.8 -10 Q16 -6 13 4" stroke="#111" stroke-width="2.6" fill="none" stroke-linecap="round"/></g></g>
+</g></svg></div>
+
+<h2 id="cap"></h2><p id="sub"></p>
+
+<div class="panel" id="p-beat"><div class="card">
+<div class="chips"><b class="chip" data-k="0">Afrobeats</b><b class="chip" data-k="1">Chill</b><b class="chip" data-k="2">104 BPM</b></div>
+<div class="wave" id="wv"></div>
+<p class="muted" style="margin-top:14px">or upload a beat you already have</p></div></div>
+
+<div class="panel" id="p-plan"><div class="card">
+<div class="part" data-i="0"><b>1</b><span>Verse 1</span><small>0:16</small></div>
+<div class="part" data-i="1"><b>2</b><span>Chorus</span><small>0:20</small></div>
+<div class="layer" id="lyr"><b class="chip on">+ Double</b><b class="chip">+ Harmony</b><b class="chip">+ Ad-libs</b></div>
+<div class="part" data-i="2"><b>3</b><span>Verse 2</span><small>0:16</small></div>
+<div class="part" data-i="3"><b>4</b><span>Chorus</span><small>0:20</small></div></div></div>
+
+<div class="panel" id="p-booth"><div class="booth" id="bth">
+<div class="count" id="cnt">4</div><div class="orb"></div>
+<p class="lyric">"I'm on my way…"</p>
+<p class="tip"><b>AP's tip</b> · Hold your phone about a hand's width away. Headphones keep the beat out of your mic.</p></div></div>
+
+<div class="panel" id="p-console"><div class="card">
+<div class="track"><span class="nm">Beat</span><div class="ln"><div class="chorus"></div><div class="clip" style="left:2%;width:96%;--c:#5a4a35"></div></div></div>
+<div class="track"><span class="nm">Lead</span><div class="ln"><div class="chorus"></div><div class="clip" style="left:6%;width:36%;--c:#CD8921"></div><div class="clip ch" style="left:47%;width:28%;--c:#F2B544"></div></div></div>
+<div class="track"><span class="nm">Double</span><div class="ln"><div class="chorus"></div><div class="clip ch" style="left:47%;width:28%;--c:#b9822a"></div></div></div>
+<div class="track"><span class="nm">Ad-libs</span><div class="ln"><div class="chorus"></div><div class="clip ch" style="left:58%;width:6%;--c:#e9a23b"></div><div class="clip ch" style="left:70%;width:5%;--c:#e9a23b"></div></div></div>
+<div class="ask"><span class="t" id="ask"></span><span class="go">Ask AP</span></div>
+<div class="vars chips" id="vars"><b class="chip on">Punchy</b><b class="chip">Warm</b><b class="chip">Both</b></div></div></div>
+
+<div class="panel" id="p-produce"><div class="card">
+<div class="stage" data-s="0"><i></i>Cleaning your vocals</div>
+<div class="stage" data-s="1"><i></i>Tuning and timing</div>
+<div class="stage" data-s="2"><i></i>Mixing with the beat</div>
+<div class="stage" data-s="3"><i></i>Mastering for streaming</div>
+<div class="bar"><span id="bar"></span></div></div></div>
+
+<div class="panel" id="p-done"><div class="card">
+<span class="badge">Streaming ready · −10.4 LUFS · No clipping</span>
+<p class="song">On My Way</p>
+<div class="switch"><b id="sw0">Your take</b><b id="sw1" class="on">Produced by AP</b></div>
+<div class="keep"><strong>Keep this song</strong><span>$4.99</span></div></div></div>
+
+<div id="dots"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+</div>
+<script>
+(function(){
+var S=document.getElementById('scene');
+function fit(){var s=Math.min(innerWidth/1280,innerHeight/720);S.style.transform='scale('+s+')'}
+addEventListener('resize',fit);fit();
+var reduce=matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches;
+var ap=document.getElementById('ap'),cap=document.getElementById('cap'),sub=document.getElementById('sub');
+var dots=[].slice.call(document.querySelectorAll('#dots i'));
+var wv=document.getElementById('wv');
+for(var i=0;i<56;i++){var e=document.createElement('i');e.style.setProperty('--d',(i%9*-0.08)+'s');e.style.setProperty('--h',(0.3+0.7*Math.abs(Math.sin(i*0.7))).toFixed(2));wv.appendChild(e)}
+var paused=false;
+addEventListener('message',function(e){var d=e.data||{};if(d.action==='pause')paused=true;if(d.action==='play')paused=false});
+function sleep(ms){return new Promise(function(r){(function w(){if(paused){setTimeout(w,200);return}setTimeout(r,reduce?Math.min(ms,1200):ms)})()})}
+function say(t,s,k){cap.innerHTML=t;sub.textContent=s;cap.classList.remove('pop');sub.classList.remove('pop');void cap.offsetWidth;cap.classList.add('pop');sub.classList.add('pop');dots.forEach(function(d,j){d.classList.toggle('on',j===k)})}
+function pose(p){ap.className=p||''}
+function place(x,y,s){ap.style.left=x+'px';ap.style.top=y+'px';ap.style.width=ap.style.height=s+'px'}
+function show(id){[].forEach.call(document.querySelectorAll('.panel'),function(p){p.classList.toggle('on',p.id===id)})}
+function $(q){return document.querySelector(q)}function $$(q){return [].slice.call(document.querySelectorAll(q))}
+function reset(){$$('.chip[data-k]').forEach(function(c){c.classList.remove('on')});$$('.part').forEach(function(p){p.classList.remove('done')});
+$('#lyr').classList.remove('on');$('#bth').classList.remove('recording');$('#cnt').textContent='4';$('#ask').textContent='';$('#vars').classList.remove('on');
+$('#p-console').classList.remove('boost');$('#p-beat').classList.remove('live');$$('.stage').forEach(function(s){s.className='stage'});$('#bar').style.width='0';
+$('#sw0').classList.remove('on');$('#sw1').classList.add('on')}
+async function cycle(){
+reset();show(null);pose('');place(440,150,400);
+say('Meet <em>AP</em>.','The producer who runs AP Studio. Bring your voice. AP does the rest.',0);await sleep(3400);
+place(130,250,260);show('p-beat');say('Start with a beat.','Pick a genre, mood and tempo, and AP builds it. Or bring your own.',1);await sleep(700);
+for(var k=0;k<3;k++){$('.chip[data-k="'+k+'"]').classList.add('on');await sleep(380)}
+$('#p-beat').classList.add('live');pose('listen');await sleep(2600);
+pose('');show('p-plan');say('AP has a plan for your song.','Every part, in order. Tap a part to record it.',2);await sleep(900);
+for(var p=0;p<2;p++){$('.part[data-i="'+p+'"]').classList.add('done');await sleep(600)}
+$('#lyr').classList.add('on');await sleep(2200);
+show('p-booth');say('Record. AP listens.','A four-beat count-in, then just sing. Add a double, harmony or ad-libs whenever you like.',3);await sleep(700);
+for(var c=4;c>=1;c--){$('#cnt').textContent=c;pose('listen');await sleep(520)}
+$('#bth').classList.add('recording');pose('rec');await sleep(3000);
+pose('');show('p-console');say('Ask for changes.','Tell AP what you want. AP gives you options to choose from.',4);await sleep(800);
+var t='Make the chorus hit harder';for(var n=1;n<=t.length;n++){$('#ask').textContent=t.slice(0,n);await sleep(55)}
+await sleep(400);pose('work');$('#vars').classList.add('on');await sleep(900);$('#p-console').classList.add('boost');pose('happy');await sleep(2200);
+pose('work');show('p-produce');say('AP produces it.','Clean vocals, tight timing, a balanced mix and a master ready for streaming.',5);await sleep(600);
+var st=$$('.stage');for(var s=0;s<4;s++){if(s)st[s-1].className='stage done';st[s].className='stage on';$('#bar').style.width=((s+1)*25)+'%';await sleep(950)}
+st[3].className='stage done';await sleep(400);
+pose('happy');place(150,240,280);show('p-done');say('Your song, <em>produced</em>.','Hear your take next to AP\u2019s production, then keep it.',6);await sleep(1500);
+$('#sw1').classList.remove('on');$('#sw0').classList.add('on');await sleep(1100);$('#sw0').classList.remove('on');$('#sw1').classList.add('on');await sleep(2600);
+}
+var once=/once/.test(location.search);window.__done=false;
+(async function run(){do{await cycle()}while(!once);window.__done=true})();
+})();
+</script></body></html>
