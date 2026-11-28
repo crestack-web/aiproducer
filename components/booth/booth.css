@@ -311,3 +311,14 @@ button.bx-rec:focus-visible{outline:2px solid var(--bx-accent);outline-offset:10
 .bx-addlayer-chip{border:1px solid color-mix(in oklab,var(--bx-accent) 45%,transparent);cursor:pointer}
 .bx-addlayer-chip:disabled{opacity:.5;cursor:default}
 .bx-addlayer-cancel{background:transparent;border:0;color:var(--bx-muted);font:inherit;font-size:12px;cursor:pointer}
+
+/* Producer guidance in the record stage */
+.bx-guide{margin-top:16px;text-align:left}
+.bx-guide-tabs{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+.bx-guide-tab{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);color:#fff;border-radius:999px;padding:7px 14px;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
+.bx-guide-tab[aria-expanded="true"]{background:color-mix(in oklab,var(--bx-accent) 30%,transparent);border-color:color-mix(in oklab,var(--bx-accent) 60%,transparent)}
+.bx-guide-card{margin-top:12px;padding:14px 16px;border-radius:16px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);color:rgba(255,255,255,.88);font-size:14px;line-height:1.5}
+.bx-guide-what{margin:0 0 8px;font-weight:650;color:#fff}
+.bx-guide-steps{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:4px}
+.bx-guide-example{margin:10px 0 0;color:rgba(255,255,255,.75)}
+.bx-guide-hint{border-color:color-mix(in oklab,var(--bx-accent) 45%,transparent)}
