@@ -25,6 +25,8 @@ export function isUserUploadedBeat(beat: { source?: unknown; metadata?: unknown 
   return UPLOAD_SOURCES.has(metaSrc);
 }
 
+type BeatLite = { id?: string | null; source?: unknown; metadata?: unknown };
+
 /** Resolve the active beat (metadata.active_beat_id, else newest beat) for a project. */
 export async function getActiveBeatInfo(
   service: ServiceClient,
@@ -34,7 +36,7 @@ export async function getActiveBeatInfo(
   const activeId =
     projectMeta && typeof projectMeta.active_beat_id === "string" ? String(projectMeta.active_beat_id) : null;
 
-  let beat: { id?: string; source?: unknown; metadata?: unknown } | null = null;
+  let beat: BeatLite | null = null;
   if (activeId) {
     const { data } = await service
       .from("beats")
@@ -42,7 +44,7 @@ export async function getActiveBeatInfo(
       .eq("id", activeId)
       .eq("project_id", projectId)
       .maybeSingle();
-    beat = data as typeof beat;
+    beat = (data as BeatLite | null) ?? null;
   }
   if (!beat) {
     const { data } = await service
@@ -52,7 +54,7 @@ export async function getActiveBeatInfo(
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();
-    beat = data as typeof beat;
+    beat = (data as BeatLite | null) ?? null;
   }
   return { beatId: beat?.id ? String(beat.id) : null, isUserUpload: isUserUploadedBeat(beat) };
 }
