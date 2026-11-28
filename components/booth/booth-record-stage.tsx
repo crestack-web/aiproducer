@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from "react";
 import type { PartCoach, SetupHint } from "@/lib/booth/coach";
 import { IconClose, IconMore } from "./booth-icons";
+import { ApPartDemo, ApSetupDemo } from "./ap-demo";
 
 type Phase = "ready" | "countdown" | "recording" | "review";
 
@@ -126,6 +127,7 @@ export function BoothRecordStage({
                   </div>
                   {guide === "how" && coach ? (
                     <div className="bx-guide-card">
+                      <ApPartDemo coach={coach} />
                       <p className="bx-guide-what">{coach.what}</p>
                       <ol className="bx-guide-steps">
                         {coach.steps.map((t) => (
@@ -133,12 +135,14 @@ export function BoothRecordStage({
                         ))}
                       </ol>
                       <p className="bx-guide-example">
-                        <strong>Example:</strong> {coach.example}
+                        <strong>AP&apos;s tip:</strong> {coach.example}
                       </p>
                     </div>
                   ) : null}
                   {guide === "tips" && setupTips ? (
                     <div className="bx-guide-card">
+                      <ApSetupDemo tips={setupTips} />
+                      <p className="bx-guide-what">AP&apos;s setup tips</p>
                       <ul className="bx-guide-steps">
                         {setupTips.map((t) => (
                           <li key={t}>{t}</li>
