@@ -1798,11 +1798,13 @@ export function ProducerView({
 
       // Server path for offline take/master processing
       if (plan.needsServer) {
+        // Prefer the track this prompt names/tags. setSelectedTrackId() above has not
+        // re-rendered yet, so `selectedTrackId` here can still be the previous track.
         const trackScope =
-          selectedTrackId && selectedTrackId !== "beat"
-            ? selectedTrackId
-            : plan.matchedTrackIds[0] && plan.matchedTrackIds[0] !== "beat"
-              ? plan.matchedTrackIds[0]
+          plan.matchedTrackIds[0] && plan.matchedTrackIds[0] !== "beat"
+            ? plan.matchedTrackIds[0]
+            : selectedTrackId && selectedTrackId !== "beat"
+              ? selectedTrackId
               : null;
 
         if (trackScope) {
@@ -9546,7 +9548,12 @@ export function ProducerView({
             backdropFilter: "blur(12px)",
             WebkitBackdropFilter: "blur(12px)",
             pointerEvents: "auto",
-            maxWidth: "calc(100% - 24px)",
+            // Keep the zoom control full size when the tracks panel narrows the timeline
+            flexShrink: 0,
+            flexWrap: "nowrap",
+            whiteSpace: "nowrap",
+            width: "max-content",
+            maxWidth: "none",
           }}
           onPointerDown={(e) => e.stopPropagation()}
         >
@@ -10150,17 +10157,28 @@ export function ProducerView({
             width: 48,
             height: 48,
             borderRadius: 999,
-            border: `1px solid ${border}`,
-            background: `${brass}`,
+            border: `1px solid ${brass}66`,
+            background: "radial-gradient(circle at 50% 40%, #2a1d0c, #0B0A0F 75%)",
             color: "#0B0A0F",
             fontWeight: 800,
             fontSize: 13,
             cursor: "pointer",
             boxShadow: "0 8px 24px rgba(0,0,0,0.45)",
             fontFamily: "inherit",
+            padding: 0,
+            display: "grid",
+            placeItems: "center",
+            overflow: "visible",
           }}
+          aria-label="Ask AP"
         >
-          AP
+          <svg width="46" height="46" viewBox="0 0 200 200" aria-hidden="true" style={{ overflow: "visible" }}>
+            <rect x="48" y="48" width="104" height="104" rx="36" transform="rotate(45 100 100)" fill="#CD8921" />
+            <path d="M66 74 Q78 56 98 50" stroke="#fff" strokeOpacity="0.4" strokeWidth="5" fill="none" strokeLinecap="round" />
+            <ellipse cx="82" cy="92" rx="7" ry="8.5" fill="#111" />
+            <ellipse cx="118" cy="92" rx="7" ry="8.5" fill="#111" />
+            <path d="M79 118 q5.25 -6 10.5 0 t10.5 0 t10.5 0 t10.5 0" stroke="#111" strokeWidth="5.5" fill="none" strokeLinecap="round" />
+          </svg>
         </button>
       ) : (
         <div
@@ -10443,7 +10461,8 @@ placeholder="Ask AP anything…"
                   borderRadius: 10,
                   color: "#F4F1EC",
                   padding: "10px 12px",
-                  fontSize: 14,
+                  touchAction: "manipulation",
+                  fontSize: 16, // ≥16px: prevents iOS focus zoom
                   fontFamily: "inherit",
                 }}
               />
