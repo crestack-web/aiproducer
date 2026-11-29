@@ -11561,29 +11561,180 @@ placeholder="Ask AP anything…"
         const tr = tracks.find((x) => x.id === trackMenu.trackId);
         if (!tr) return null;
         const close = () => setTrackMenu(null);
-        const item = (
+        const isVocal = tr.kind === "vocal";
+        const canDelete = isVocal && tr.id !== "beat";
+        const panVal = fxById[tr.id]?.pan ?? 0;
+        const panLabel =
+          Math.abs(panVal) < 0.02 ? "Center" : `${panVal < 0 ? "L" : "R"} ${Math.round(Math.abs(panVal) * 100)}`;
+        const accent = tr.color || brass;
+        const ICONS: Record<string, string> = {
+          edit: "M4 20h4L19 9l-4-4L4 16v4z",
+          split: "M6 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12",
+          snap: "M4 4h16v16H4zM4 12h16M12 4v16",
+          dup: "M8 8h12v12H8zM4 16V4h12",
+          fx: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4",
+          stack: "M12 3 2 8l10 5 10-5-10-5zM2 13l10 5 10-5",
+          rename: "M5 7V5h14v2M12 5v14M9 19h6",
+          trash: "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3",
+          cut: "M5 5l14 14M19 5 5 19",
+          close: "M6 6l12 12M18 6 6 18",
+        };
+        const Icon = ({ d, size = 18 }: { d: string; size?: number }) => (
+          <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d={d} />
+          </svg>
+        );
+        const tile = (
           label: string,
+          icon: string,
           onClick: () => void,
-          opts?: { danger?: boolean; disabled?: boolean }
+          opts?: { disabled?: boolean }
         ) => (
           <button
             key={label}
             type="button"
+            role="menuitem"
             disabled={opts?.disabled}
             onClick={() => {
               if (opts?.disabled) return;
               onClick();
               close();
             }}
-            style={menuItemStyle(opts?.danger ? "#F87171" : text, opts?.disabled)}
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 6,
+              minHeight: 68,
+              padding: "10px 4px",
+              borderRadius: 14,
+              border: "1px solid rgba(255,255,255,0.06)",
+              background: "rgba(255,255,255,0.04)",
+              color: opts?.disabled ? "rgba(244,241,236,0.3)" : text,
+              fontSize: 11.5,
+              fontWeight: 600,
+              fontFamily: "inherit",
+              cursor: opts?.disabled ? "not-allowed" : "pointer",
+              lineHeight: 1.15,
+              textAlign: "center",
+            }}
+          >
+            <span style={{ color: opts?.disabled ? "inherit" : brass, display: "flex" }}>
+              <Icon d={ICONS[icon]} />
+            </span>
+            {label}
+          </button>
+        );
+        const sectionLabel = (t: string, right?: React.ReactNode) => (
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", margin: "0 0 10px" }}>
+            <span style={{ fontSize: 11, fontWeight: 650, color: mutedText, letterSpacing: "0.02em" }}>{t}</span>
+            {right}
+          </div>
+        );
+        const sizeBtn = (label: string, onClick: () => void, active?: boolean) => (
+          <button
+            type="button"
+            onClick={() => {
+              onClick();
+              close();
+            }}
+            style={{
+              flex: 1,
+              padding: "9px 6px",
+              borderRadius: 10,
+              border: "none",
+              background: active ? "rgba(255,255,255,0.1)" : "transparent",
+              color: active ? text : mutedText,
+              fontSize: 12,
+              fontWeight: 600,
+              fontFamily: "inherit",
+              cursor: "pointer",
+            }}
           >
             {label}
           </button>
         );
+        const dangerBtn = (label: string, onClick: () => void) => (
+          <button
+            type="button"
+            onClick={() => {
+              onClick();
+              close();
+            }}
+            style={{
+              flex: 1,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 6,
+              padding: "11px 8px",
+              borderRadius: 12,
+              border: "1px solid rgba(248,113,113,0.22)",
+              background: "rgba(248,113,113,0.08)",
+              color: "#F87171",
+              fontSize: 12.5,
+              fontWeight: 650,
+              fontFamily: "inherit",
+              cursor: "pointer",
+            }}
+          >
+            <Icon d={ICONS.trash} size={15} />
+            {label}
+          </button>
+        );
+        const growTrack = () => {
+          setExpandedId(tr.id);
+          setTrackHeightPx((prev) => ({
+            ...prev,
+            [tr.id]: Math.min(
+              560,
+              (prev[tr.id] || trackRowHeight({
+                expanded: true,
+                stackOpen: false,
+                colorOpen: false,
+                takeEditing: false,
+                isNarrow,
+              })) + 48
+            ),
+          }));
+        };
+        const shrinkTrack = () => {
+          setTrackHeightPx((prev) => {
+            const base =
+              prev[tr.id] ||
+              trackRowHeight({
+                expanded: expandedId === tr.id,
+                stackOpen: false,
+                colorOpen: false,
+                takeEditing: false,
+                isNarrow,
+              });
+            const next = Math.max(64, base - 48);
+            return { ...prev, [tr.id]: next };
+          });
+        };
+        const toggleExpand = () => {
+          // Clear forced height so the default size applies either way
+          setTrackHeightPx((prev) => {
+            const n = { ...prev };
+            delete n[tr.id];
+            return n;
+          });
+          setExpandedId(expandedId === tr.id ? null : tr.id);
+        };
+        const section: React.CSSProperties = { padding: "14px 16px 0" };
         return (
           <>
             <div
-              style={{ position: "fixed", inset: 0, zIndex: 210 }}
+              style={{
+                position: "fixed",
+                inset: 0,
+                zIndex: 210,
+                background: isNarrow ? "rgba(0,0,0,0.45)" : "transparent",
+                backdropFilter: isNarrow ? "blur(3px)" : undefined,
+                WebkitBackdropFilter: isNarrow ? "blur(3px)" : undefined,
+              }}
               onClick={close}
               onContextMenu={(e) => {
                 e.preventDefault();
@@ -11592,219 +11743,200 @@ placeholder="Ask AP anything…"
             />
             <div
               role="menu"
-              style={
-                isNarrow
+              aria-label={`${tr.sub || tr.label || "Track"} options`}
+              style={{
+                ...(isNarrow
                   ? {
                       position: "fixed",
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      zIndex: 211,
-                      width: "100%",
-                      maxHeight: "min(78dvh, 560px)",
-                      overflowY: "auto",
-                      WebkitOverflowScrolling: "touch",
-                      overscrollBehavior: "contain",
-                      touchAction: "pan-y",
-                      borderRadius: "16px 16px 0 0",
-                      border: `1px solid ${border}`,
-                      borderBottom: "none",
-                      background: "rgba(18,16,14,0.98)",
-                      boxShadow: "0 -12px 48px rgba(0,0,0,0.55)",
-                      padding: "8px 0 max(16px, env(safe-area-inset-bottom))",
+                      left: 8,
+                      right: 8,
+                      bottom: "max(8px, env(safe-area-inset-bottom))",
+                      maxHeight: "min(80dvh, 620px)",
+                      borderRadius: 24,
                     }
                   : {
                       position: "fixed",
-                      left: trackMenu.x,
+                      left: Math.min(trackMenu.x, (typeof window !== "undefined" ? window.innerWidth : 1200) - 320),
                       top: trackMenu.y,
-                      zIndex: 211,
-                      minWidth: 196,
-                      maxWidth: 240,
-                      maxHeight: "min(70vh, 420px)",
-                      overflowY: "auto",
-                      WebkitOverflowScrolling: "touch",
-                      overscrollBehavior: "contain",
-                      borderRadius: 12,
-                      border: `1px solid ${border}`,
-                      background: "rgba(18,16,14,0.98)",
-                      boxShadow: "0 16px 48px rgba(0,0,0,0.55)",
-                      padding: "6px 0",
-                    }
-              }
+                      width: 304,
+                      maxHeight: "min(76vh, 560px)",
+                      borderRadius: 18,
+                    }),
+                zIndex: 211,
+                overflowY: "auto",
+                WebkitOverflowScrolling: "touch",
+                overscrollBehavior: "contain",
+                touchAction: "pan-y",
+                border: "1px solid rgba(255,255,255,0.08)",
+                background: "linear-gradient(180deg, rgba(28,26,24,0.97), rgba(16,15,14,0.98))",
+                backdropFilter: "blur(24px) saturate(160%)",
+                WebkitBackdropFilter: "blur(24px) saturate(160%)",
+                boxShadow: "0 24px 64px rgba(0,0,0,0.6), inset 0 1px 0 rgba(255,255,255,0.06)",
+                paddingBottom: 16,
+              }}
               onClick={(e) => e.stopPropagation()}
               onPointerDown={(e) => e.stopPropagation()}
             >
               {isNarrow ? (
-                <div
+                <div style={{ width: 36, height: 4, borderRadius: 999, background: "rgba(255,255,255,0.18)", margin: "8px auto 0" }} />
+              ) : null}
+              <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 16px 4px" }}>
+                <span
                   style={{
                     width: 36,
-                    height: 4,
-                    borderRadius: 999,
-                    background: "rgba(255,255,255,0.2)",
-                    margin: "4px auto 10px",
-                  }}
-                />
-              ) : null}
-              <div
-                style={{
-                  padding: "6px 12px 8px",
-                  fontSize: 11,
-                  fontWeight: 700,
-                  color: mutedText,
-                  textTransform: "uppercase",
-                  letterSpacing: "0.04em",
-                }}
-              >
-                {(tr.sub || tr.label || "Track").toString().slice(0, 24)}
-              </div>
-              {tr.kind === "vocal" && tr.url
-                ? item("Edit take", () => void beginTakeEdit(tr.id, tr.url))
-                : null}
-              {item(expandedId === tr.id ? "Collapse track" : "Expand track", () => {
-                if (expandedId === tr.id) {
-                  setExpandedId(null);
-                  setTrackHeightPx((prev) => {
-                    const n = { ...prev };
-                    delete n[tr.id];
-                    return n;
-                  });
-                } else {
-                  setExpandedId(tr.id);
-                  // Clear forced height so default expanded size applies to both lanes
-                  setTrackHeightPx((prev) => {
-                    const n = { ...prev };
-                    delete n[tr.id];
-                    return n;
-                  });
-                }
-              })}
-              {item("Taller track", () => {
-                setExpandedId(tr.id);
-                setTrackHeightPx((prev) => ({
-                  ...prev,
-                  [tr.id]: Math.min(
-                    560,
-                    (prev[tr.id] || trackRowHeight({
-                      expanded: true,
-                      stackOpen: false,
-                      colorOpen: false,
-                      takeEditing: false,
-                      isNarrow,
-                    })) + 48
-                  ),
-                }));
-              })}
-              {item("Shorter track", () => {
-                setTrackHeightPx((prev) => {
-                  const base =
-                    prev[tr.id] ||
-                    trackRowHeight({
-                      expanded: expandedId === tr.id,
-                      stackOpen: false,
-                      colorOpen: false,
-                      takeEditing: false,
-                      isNarrow,
-                    });
-                  const next = Math.max(64, base - 48);
-                  return { ...prev, [tr.id]: next };
-                });
-              })}
-              {tr.kind === "vocal"
-                ? item("Split at playhead", () => {
-                    setSelectedTrackId(tr.id);
-                    void splitSelectedAtPlayhead();
-                  }, { disabled: takeEditBusy })
-                : null}
-              {tr.kind === "vocal"
-                ? item("Snap to beat", () => {
-                    setSelectedTrackId(tr.id);
-                    void quantizeSelectedToBeat(1);
-                  }, { disabled: takeEditBusy || tempoBpm == null })
-                : null}
-              {tr.kind === "vocal"
-                ? item("Duplicate track", () => void duplicateLayer(tr.id))
-                : null}
-              {item("Track FX", () => {
-                setSelectedTrackId(tr.id);
-                setFxOpenId(tr.id);
-              })}
-              {tr.kind === "vocal"
-                ? item("Stack / Choir", () => {
-                    setExpandedId(tr.id);
-                    setStackMenuId(tr.id);
-                  })
-                : null}
-              {tr.kind === "vocal"
-                ? item("Rename", () => beginRenameTrack(tr))
-                : null}
-              {tr.kind === "vocal" ? (
-                <div
-                  style={{
-                    padding: "8px 12px",
-                    borderTop: `1px solid ${border}`,
-                    marginTop: 4,
+                    height: 36,
+                    borderRadius: 11,
+                    flexShrink: 0,
+                    background: `${accent}26`,
+                    border: `1px solid ${accent}55`,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
                   }}
                 >
-                  <div style={{ fontSize: 10, fontWeight: 700, color: faint, marginBottom: 6 }}>
-                    Color
+                  <span style={{ width: 10, height: 10, borderRadius: 999, background: accent, boxShadow: `0 0 10px ${accent}` }} />
+                </span>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 15, fontWeight: 700, color: text, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {(tr.sub || tr.label || "Track").toString()}
                   </div>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                    {TRACK_COLOR_PRESETS.map((c) => (
-                      <button
-                        key={c}
-                        type="button"
-                        title="Set color"
-                        onClick={() => {
-                          void persistColor(tr.id, c);
-                          close();
-                        }}
-                        style={{
-                          width: 20,
-                          height: 20,
-                          borderRadius: 5,
-                          border:
-                            tr.color === c ? `2px solid ${text}` : `1px solid ${border}`,
-                          background: c,
-                          cursor: "pointer",
-                          padding: 0,
-                        }}
-                      />
-                    ))}
+                  <div style={{ fontSize: 11.5, color: mutedText, marginTop: 1 }}>
+                    {isVocal ? "Vocal track" : "Beat"}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close"
+                  onClick={close}
+                  style={{
+                    width: 32,
+                    height: 32,
+                    borderRadius: 999,
+                    border: "none",
+                    background: "rgba(255,255,255,0.07)",
+                    color: mutedText,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    cursor: "pointer",
+                    flexShrink: 0,
+                  }}
+                >
+                  <Icon d={ICONS.close} size={15} />
+                </button>
+              </div>
+
+              <div style={{ ...section, display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 8 }}>
+                {isVocal && tr.url ? tile("Edit take", "edit", () => void beginTakeEdit(tr.id, tr.url)) : null}
+                {isVocal
+                  ? tile("Split", "split", () => {
+                      setSelectedTrackId(tr.id);
+                      void splitSelectedAtPlayhead();
+                    }, { disabled: takeEditBusy })
+                  : null}
+                {isVocal
+                  ? tile("Snap to beat", "snap", () => {
+                      setSelectedTrackId(tr.id);
+                      void quantizeSelectedToBeat(1);
+                    }, { disabled: takeEditBusy || tempoBpm == null })
+                  : null}
+                {isVocal ? tile("Duplicate", "dup", () => void duplicateLayer(tr.id)) : null}
+                {tile("Track FX", "fx", () => {
+                  setSelectedTrackId(tr.id);
+                  setFxOpenId(tr.id);
+                })}
+                {isVocal
+                  ? tile("Stack / Choir", "stack", () => {
+                      setExpandedId(tr.id);
+                      setStackMenuId(tr.id);
+                    })
+                  : null}
+                {isVocal ? tile("Rename", "rename", () => beginRenameTrack(tr)) : null}
+              </div>
+
+              <div style={section}>
+                {sectionLabel("Track height")}
+                <div style={{ display: "flex", gap: 4, padding: 4, borderRadius: 13, background: "rgba(255,255,255,0.05)" }}>
+                  {sizeBtn("Shorter", shrinkTrack)}
+                  {sizeBtn(expandedId === tr.id ? "Collapse" : "Expand", toggleExpand, expandedId === tr.id)}
+                  {sizeBtn("Taller", growTrack)}
+                </div>
+              </div>
+
+              {isVocal ? (
+                <div style={section}>
+                  {sectionLabel("Color")}
+                  <div style={{ display: "flex", gap: 10, overflowX: "auto", padding: "3px 2px 4px", scrollbarWidth: "none" }}>
+                    {TRACK_COLOR_PRESETS.map((c) => {
+                      const on = tr.color === c;
+                      return (
+                        <button
+                          key={c}
+                          type="button"
+                          aria-label={`Set color ${c}`}
+                          aria-pressed={on}
+                          onClick={() => {
+                            void persistColor(tr.id, c);
+                            close();
+                          }}
+                          style={{
+                            width: 28,
+                            height: 28,
+                            flexShrink: 0,
+                            borderRadius: 999,
+                            border: "none",
+                            background: c,
+                            cursor: "pointer",
+                            padding: 0,
+                            boxShadow: on ? `0 0 0 2px rgba(16,15,14,1), 0 0 0 4px ${c}` : "inset 0 0 0 1px rgba(0,0,0,0.15)",
+                          }}
+                        />
+                      );
+                    })}
                   </div>
                 </div>
               ) : null}
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 6,
-                  padding: "8px 12px",
-                  borderTop: `1px solid ${border}`,
-                }}
-              >
-                <span style={{ fontSize: 10, color: faint, fontWeight: 700 }}>Pan</span>
-                <input
-                  type="range"
-                  min={-1}
-                  max={1}
-                  step={0.01}
-                  value={fxById[tr.id]?.pan ?? 0}
-                  onChange={(e) => setPan(tr.id, parseFloat(e.target.value), false)}
-                  onPointerUp={(e) =>
-                    setPan(tr.id, parseFloat((e.target as HTMLInputElement).value), true)
-                  }
-                  style={{ flex: 1, height: 16, accentColor: brass }}
-                />
+
+              <div style={section}>
+                {sectionLabel(
+                  "Pan",
+                  <button
+                    type="button"
+                    onClick={() => setPan(tr.id, 0, true)}
+                    title="Reset to center"
+                    style={{ border: "none", background: "transparent", color: Math.abs(panVal) < 0.02 ? mutedText : brass, fontSize: 11.5, fontWeight: 650, fontFamily: "inherit", cursor: "pointer", padding: 0 }}
+                  >
+                    {panLabel}
+                  </button>
+                )}
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <span style={{ fontSize: 11, fontWeight: 700, color: faint, width: 10 }}>L</span>
+                  <input
+                    type="range"
+                    min={-1}
+                    max={1}
+                    step={0.01}
+                    value={panVal}
+                    aria-label="Pan"
+                    onChange={(e) => setPan(tr.id, parseFloat(e.target.value), false)}
+                    onPointerUp={(e) =>
+                      setPan(tr.id, parseFloat((e.target as HTMLInputElement).value), true)
+                    }
+                    style={{ flex: 1, height: 20, accentColor: brass }}
+                  />
+                  <span style={{ fontSize: 11, fontWeight: 700, color: faint, width: 10, textAlign: "right" }}>R</span>
+                </div>
               </div>
-              {tr.kind === "vocal" && tr.id !== "beat"
-                ? item("Delete clip / recording", () => {
+
+              {canDelete ? (
+                <div style={{ ...section, display: "flex", gap: 8, paddingTop: 18 }}>
+                  {dangerBtn("Delete clip", () => {
                     setSelectedTrackId(tr.id);
                     void deleteSelectedClipOrRecording();
-                  }, { danger: true })
-                : null}
-              {tr.kind === "vocal" && tr.id !== "beat"
-                ? item("Remove track", () => void deleteLayer(tr.id), { danger: true })
-                : null}
+                  })}
+                  {dangerBtn("Remove track", () => void deleteLayer(tr.id))}
+                </div>
+              ) : null}
             </div>
           </>
         );
