@@ -24,6 +24,9 @@ import { masterMix, masterMixWithReference } from "./master/engine";
 import { runQc } from "./qc/checks";
 import { runTranslationQc, applyTranslationFix } from "./qc/translation";
 import { shouldRetry, retryCodes } from "./qc/retry";
+import { measureStyleFeatures, scoreAgainstProfile, type ProfileScore } from "./profiles/style-profile";
+import { loadStyleProfile, profileRefineEnabled } from "./profiles/style-loader";
+import { refineFromProfile } from "./production/profile-refine";
 import { exportMp3, exportWav } from "./render/export-wav-mp3";
 import { resolveVocalRole, resolveSectionKind, type VocalRole } from "./roles";
 import {
@@ -836,6 +839,51 @@ export async function runApArrangement(
     }
     logAp("qc_attempts", { jobId: input.jobId, attempts: qcAttempts });
 
+    // Style profile: always score + log in the background when a profile exists for this genre.
+    // Refinement (re-render) only when AP_PROFILE_REFINE is on, until blind listening confirms it helps.
+    let profileLog: Record<string, unknown> | null = null;
+    try {
+      const profile = loadStyleProfile(input.genre);
+      if (profile && qc.passed) {
+        const scoreNow = (): ProfileScore =>
+          scoreAgainstProfile(
+            measureStyleFeatures(rendered.master, { vocal: rendered.vocalStem, beat: rendered.beatStem }),
+            profile
+          );
+        let score = scoreNow();
+        const rounds: Record<string, unknown>[] = [{ round: 0, distance: score.distance, deviations: score.deviations }];
+        if (profileRefineEnabled() && score.distance > 0) {
+          let best = { rendered, qc, score, arrMix };
+          for (let round = 1; round <= 3 && best.score.distance > 0; round++) {
+            const r = refineFromProfile(best.arrMix, best.score);
+            if (!r.applied.length) break;
+            arrMix = { mix: r.mix, master: r.master, notes: [...best.arrMix.notes, `profile_round${round}`] };
+            await stage("mixing", { refine: round });
+            rendered = await renderStack();
+            rendered = { ...rendered, master: safetyLimitMaster(rendered.master, -1) };
+            const qcR = runQc(rendered.master, rendered.mix, qcStems());
+            score = scoreNow();
+            const keep =
+              qcR.passed &&
+              score.distance < best.score.distance &&
+              (qcR.radioReady || !best.qc.radioReady);
+            rounds.push({ round, applied: r.applied, distance: score.distance, radioReady: Boolean(qcR.radioReady), kept: keep });
+            if (keep) best = { rendered, qc: qcR, score, arrMix };
+            else break; // a round that doesn't help ends the loop
+          }
+          // Always ship the best-scoring safe version
+          rendered = best.rendered;
+          qc = best.qc;
+          score = best.score;
+          arrMix = best.arrMix;
+        }
+        profileLog = { profileId: profile.id, sources: profile.sources, refine: profileRefineEnabled(), finalDistance: score.distance, rounds };
+        logAp("style_profile", { jobId: input.jobId, ...profileLog });
+      }
+    } catch (e) {
+      logAp("style_profile_error", { jobId: input.jobId, error: e instanceof Error ? e.message : String(e) });
+    }
+
     // Fatal QC still fails the job. Soft level issues remain warnings (commercial polish
     // is pursued via retries above when full-quality / worker path).
     if (!qc.passed) {
@@ -978,6 +1026,7 @@ export async function runApArrangement(
         finalRadioReady: Boolean(qc.radioReady),
         finalWarnings: qc.warnings,
         translation: translationLog,
+        styleProfile: profileLog,
         durationMs,
       },
       durationMs,
