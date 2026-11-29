@@ -57,6 +57,7 @@ import {
   type LiveFxHandles,
 } from "@/lib/audio/live-track-fx";
 import ApSessionsPanel from "@/components/ap-sessions-panel";
+import EffectEditor from "@/components/fx/effect-editor";
 import {
   parseFxAutomation,
   sampleTrackAutomation,
@@ -168,7 +169,24 @@ export type TrackFx = {
   /** -1 = detect from instrumental, 0–11 = C…B */
   autoTuneKey: number;
   /** 0 major, 1 minor, 2 chromatic */
-  autoTuneScale: number;
+  autoTuneScale: number;  // —— Detailed effect-editor params (0 = use the simple amount mapping) ——
+  compThreshDb: number;
+  compRatio: number;
+  compKneeDb: number;
+  compAttackMs: number;
+  compReleaseMs: number;
+  compMakeupDb: number;
+  revDecay: number;
+  revDamping: number;
+  revPreDelayMs: number;
+  revLowCutHz: number;
+  revHighCutHz: number;
+  delayTimeMs: number;
+  delayFeedback: number;
+  eqLowFreq: number;
+  eqMidFreq: number;
+  eqMidQ: number;
+  eqHighFreq: number;
 };
 
 export const DEFAULT_TRACK_FX: TrackFx = {
@@ -219,6 +237,23 @@ export const DEFAULT_TRACK_FX: TrackFx = {
   autoTuneMode: 0,
   autoTuneKey: -1,
   autoTuneScale: 1,
+  compThreshDb: 0,
+  compRatio: 0,
+  compKneeDb: 0,
+  compAttackMs: 0,
+  compReleaseMs: 0,
+  compMakeupDb: 0,
+  revDecay: 0,
+  revDamping: 0,
+  revPreDelayMs: 0,
+  revLowCutHz: 0,
+  revHighCutHz: 0,
+  delayTimeMs: 0,
+  delayFeedback: 0,
+  eqLowFreq: 0,
+  eqMidFreq: 0,
+  eqMidQ: 0,
+  eqHighFreq: 0,
 };
 
 /** Rebuild plugin rack chips from non-zero TrackFx values (after reload / presets). */
@@ -11398,6 +11433,7 @@ placeholder="Ask AP anything…"
               playheadMs={playheadMs}
               totalMs={totalMs || durationMs || 60000}
               automationDoc={automationDoc}
+              bpm={tempoBpm ?? null}
               onAutomationChange={(doc) => void persistAutomation(doc)}
               onChange={(fx) => {
                 fxByIdRef.current = { ...fxByIdRef.current, [fxOpenId]: fx };
@@ -12152,6 +12188,7 @@ function TrackFxPanel({
   onCommit,
   rack,
   onRackChange,
+  bpm,
 }: {
   fx: TrackFx;
   trackId: string;
@@ -12168,6 +12205,7 @@ function TrackFxPanel({
   onCommit: (fx: TrackFx) => void;
   rack: string[];
   onRackChange: (rack: string[]) => void;
+  bpm?: number | null;
 }) {
   const [addOpen, setAddOpen] = useState(false);
   const [modalId, setModalId] = useState<string | null>(null);
@@ -13342,192 +13380,62 @@ function TrackFxPanel({
         </div>
       </div>
 
-      {/* Effect inspector modal */}
+      {/* Effect inspector — Suno-style panel per effect */}
       {modalDef && (
         <div
           role="dialog"
           aria-modal="true"
+          aria-label={`${modalDef.label} settings`}
           style={{
             position: "fixed",
             inset: 0,
             zIndex: 10100,
             background: "rgba(0,0,0,0.55)",
+            backdropFilter: "blur(4px)",
             display: "flex",
             alignItems: "flex-end",
             justifyContent: "center",
-            padding: 12,
+            padding: "12px 8px max(8px, env(safe-area-inset-bottom))",
           }}
           onClick={() => setModalId(null)}
         >
-          <div className="ap-compact-sheet"
+          <div
+            className="ap-compact-sheet"
             onClick={(e) => e.stopPropagation()}
             style={{
-              width: "min(460px, 100%)",
-              maxHeight: "min(85dvh, 100%)",
+              width: "min(720px, 100%)",
+              maxHeight: "min(88dvh, 100%)",
               overflowY: "auto",
               borderRadius: 18,
-              background: "linear-gradient(180deg, #1a1a22 0%, #121218 100%)",
-              border: `1px solid ${modalDef.accent}55`,
-              boxShadow: `0 24px 80px rgba(0,0,0,0.65), 0 0 40px ${modalDef.accent}18`,
-              padding: "14px 16px max(16px, env(safe-area-inset-bottom))",
+              boxShadow: `0 24px 80px rgba(0,0,0,0.65), 0 0 40px ${modalDef.accent}14`,
             }}
           >
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                <span
-                  style={{
-                    width: 10,
-                    height: 10,
-                    borderRadius: "50%",
-                    background: modalDef.accent,
-                    boxShadow: `0 0 10px ${modalDef.accent}`,
-                  }}
-                />
-                <div>
-                  <div style={{ fontWeight: 800, fontSize: 16, color: "#F4F1EC" }}>{modalDef.label}</div>
-                  <div style={{ fontSize: 11, color: muted }}>Custom · live on this track</div>
-                </div>
-              </div>
-              <div style={{ display: "flex", gap: 8 }}>
-                <button
-                  type="button"
-                  onClick={() => removePlugin(modalDef.id)}
-                  style={{
-                    padding: "6px 10px",
-                    borderRadius: 8,
-                    border: `1px solid ${border}`,
-                    background: "transparent",
-                    color: "#F87171",
-                    fontSize: 11,
-                    fontWeight: 700,
-                    cursor: "pointer",
-                  }}
-                >
-                  Remove
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setModalId(null)}
-                  style={{
-                    width: 32,
-                    height: 32,
-                    borderRadius: 8,
-                    border: `1px solid ${border}`,
-                    background: "rgba(0,0,0,0.35)",
-                    color: "#F4F1EC",
-                    cursor: "pointer",
-                    fontSize: 16,
-                  }}
-                >
-                  ×
-                </button>
-              </div>
-            </div>
-
-            <div className="ap-effect-preview" style={{ marginBottom: 14 }}>
-              <MiniPreview id={modalDef.id} accent={modalDef.accent} />
-            </div>
-
-            {/* Per-effect: Presets | Custom */}
-            <div
-              style={{
-                display: "flex",
-                gap: 4,
-                padding: 3,
-                borderRadius: 12,
-                background: "rgba(0,0,0,0.35)",
-                marginBottom: 14,
+            <EffectEditor
+              id={modalDef.id}
+              label={modalDef.label}
+              accent={modalDef.accent}
+              fx={fx as unknown as Record<string, number>}
+              bpm={bpm ?? null}
+              capability={LIVE_FX_CAPABILITY[String(modalDef.keys[0])] as never}
+              presets={(EFFECT_PLUGIN_PRESETS[modalDef.id] || []).map((pr) => ({
+                id: pr.id,
+                label: pr.label,
+                fx: pr.fx as unknown as Record<string, number>,
+              }))}
+              setKey={(key, value, commit) => setKey(key as keyof TrackFx, value, commit)}
+              applyPatch={(patch) => {
+                const next = { ...fx, ...patch } as TrackFx;
+                onChange(next);
+                onCommit(next);
               }}
-            >
-              {([
-                ["presets", "Presets"],
-                ["custom", "Custom"],
-              ] as const).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setFxEditMode(id)}
-                  style={{
-                    flex: 1,
-                    padding: "8px 6px",
-                    borderRadius: 10,
-                    border: "none",
-                    background: fxEditMode === id ? modalDef.accent : "transparent",
-                    color: fxEditMode === id ? "#111" : muted,
-                    fontSize: 12,
-                    fontWeight: 700,
-                    cursor: "pointer",
-                    fontFamily: "inherit",
-                  }}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            {fxEditMode === "presets" ? (
-              <div>
-                <p style={{ margin: "0 0 10px", fontSize: 12, color: muted, lineHeight: 1.4 }}>
-                  Starting points for this effect. Switch to Custom to fine-tune knobs.
-                </p>
-                {(EFFECT_PLUGIN_PRESETS[modalDef.id] || []).length === 0 ? (
-                  <p style={{ margin: 0, fontSize: 13, color: muted }}>No presets for this effect yet.</p>
-                ) : (
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                    {(EFFECT_PLUGIN_PRESETS[modalDef.id] || []).map((pr) => (
-                      <button
-                        key={pr.id}
-                        type="button"
-                        onClick={() => {
-                          const next = applyEffectPluginPreset(
-                            fx as never,
-                            modalDef.id,
-                            pr.id
-                          ) as TrackFx;
-                          onChange(next);
-                          onCommit(next);
-                        }}
-                        style={{
-                          padding: "8px 12px",
-                          borderRadius: 10,
-                          border: `1px solid ${modalDef.accent}66`,
-                          background: "rgba(0,0,0,0.35)",
-                          color: "#F4F1EC",
-                          fontSize: 12,
-                          fontWeight: 700,
-                          cursor: "pointer",
-                          fontFamily: "inherit",
-                        }}
-                      >
-                        {pr.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setFxEditMode("custom")}
-                  style={{
-                    marginTop: 14,
-                    padding: "8px 12px",
-                    borderRadius: 10,
-                    border: `1px solid ${border}`,
-                    background: "transparent",
-                    color: brass,
-                    fontSize: 12,
-                    fontWeight: 700,
-                    cursor: "pointer",
-                    fontFamily: "inherit",
-                  }}
-                >
-                  Edit custom knobs →
-                </button>
-              </div>
-            ) : (
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "center" }}>
-                {renderModalKnobs(modalDef.id, modalDef.accent)}
-              </div>
-            )}
+              onRemove={() => removePlugin(modalDef.id)}
+              onClose={() => setModalId(null)}
+              fallback={
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "center" }}>
+                  {renderModalKnobs(modalDef.id, modalDef.accent)}
+                </div>
+              }
+            />
           </div>
         </div>
       )}

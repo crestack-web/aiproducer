@@ -46,6 +46,31 @@ export type LiveFxParams = {
   voiceChanger: number;
   voicePitchSemis: number;
   voiceCharacter: number;
+  // —— Detailed editor params (0 / unset = use the simple amount mapping) ——
+  /** Compressor threshold dB (-60…0); 0 = derive from `compress` */
+  compThreshDb: number;
+  /** Compressor ratio (1…20); 0 = derive from `compress` */
+  compRatio: number;
+  compKneeDb: number;
+  compAttackMs: number;
+  compReleaseMs: number;
+  compMakeupDb: number;
+  /** Reverb decay 0–1 (tail length); 0 = default */
+  revDecay: number;
+  /** Reverb damping 0–1 (darker tail) */
+  revDamping: number;
+  revPreDelayMs: number;
+  revLowCutHz: number;
+  revHighCutHz: number;
+  /** Delay time ms (20…1200); 0 = default 280 ms */
+  delayTimeMs: number;
+  /** Delay feedback 0–0.9; 0 = default */
+  delayFeedback: number;
+  /** EQ band frequencies / Q; 0 = defaults (200 Hz, 1.2 kHz Q 0.9, 5 kHz) */
+  eqLowFreq: number;
+  eqMidFreq: number;
+  eqMidQ: number;
+  eqHighFreq: number;
 };
 
 export type LiveFxCapability =
@@ -218,6 +243,9 @@ export function createLiveTrackFxGraph(
   comp.knee.value = 10;
   comp.attack.value = 0.012;
   comp.release.value = 0.18;
+  // Make-up gain after the compressor; feeds the dry path and every send
+  const compOut = ctx.createGain();
+  compOut.gain.value = 1;
 
   // Soft peak control (not look-ahead brickwall)
   const softLim = ctx.createWaveShaper();
@@ -247,6 +275,17 @@ export function createLiveTrackFxGraph(
 
   const revGain = ctx.createGain();
   revGain.gain.value = 0;
+  // Reverb send shaping: pre-delay, low cut, high cut (damping), tail feedback
+  const revPre = ctx.createDelay(0.25);
+  revPre.delayTime.value = 0;
+  const revHp = ctx.createBiquadFilter();
+  revHp.type = "highpass";
+  revHp.frequency.value = 120;
+  const revLp = ctx.createBiquadFilter();
+  revLp.type = "lowpass";
+  revLp.frequency.value = 9000;
+  const revFb = ctx.createGain();
+  revFb.gain.value = 0;
   const rev1 = ctx.createDelay(1.0);
   rev1.delayTime.value = 0.048;
   const rev2 = ctx.createDelay(1.0);
@@ -297,36 +336,42 @@ export function createLiveTrackFxGraph(
   satDrive.connect(shaper);
   shaper.connect(satPost);
   satPost.connect(comp);
-  comp.connect(dry);
+  comp.connect(compOut);
+  compOut.connect(dry);
 
   // Parallel sends
-  comp.connect(delay);
+  compOut.connect(delay);
   delay.connect(delayGain);
   delay.connect(delayFb);
   delayFb.connect(delay);
   delayGain.connect(merge, 0, 0);
   delayGain.connect(merge, 0, 1);
 
-  comp.connect(slap);
+  compOut.connect(slap);
   slap.connect(slapGain);
   slapGain.connect(merge, 0, 0);
   slapGain.connect(merge, 0, 1);
 
-  comp.connect(rev1);
+  compOut.connect(revPre);
+  revPre.connect(revHp);
+  revHp.connect(revLp);
+  revLp.connect(rev1);
   rev1.connect(rev2);
   rev2.connect(rev3);
+  rev3.connect(revFb);
+  revFb.connect(rev1);
   rev1.connect(revGain);
   rev2.connect(revGain);
   rev3.connect(revGain);
   revGain.connect(merge, 0, 0);
   revGain.connect(merge, 0, 1);
 
-  comp.connect(plate);
+  compOut.connect(plate);
   plate.connect(plateGain);
   plateGain.connect(merge, 0, 0);
   plateGain.connect(merge, 0, 1);
 
-  comp.connect(chDelay);
+  compOut.connect(chDelay);
   chDelay.connect(chGain);
   chGain.connect(merge, 0, 0);
   chGain.connect(merge, 0, 1);
@@ -355,6 +400,11 @@ export function createLiveTrackFxGraph(
     shaper,
     satPost,
     comp,
+    compOut,
+    revPre,
+    revHp,
+    revLp,
+    revFb,
     dry,
     delay,
     delayGain,
@@ -426,6 +476,10 @@ export function createLiveTrackFxGraph(
     setP(low.gain, clamp(safe(fx.eqLowDb), -12, 12), now);
     setP(mid.gain, clamp(safe(fx.eqMidDb), -12, 12), now);
     setP(high.gain, clamp(safe(fx.eqHighDb), -12, 12), now);
+    setP(low.frequency, safe(fx.eqLowFreq) > 0 ? clamp(safe(fx.eqLowFreq), 30, 800) : 200, now);
+    setP(mid.frequency, safe(fx.eqMidFreq) > 0 ? clamp(safe(fx.eqMidFreq), 150, 8000) : 1200, now);
+    setP(mid.Q, safe(fx.eqMidQ) > 0 ? clamp(safe(fx.eqMidQ), 0.2, 8) : 0.9, now);
+    setP(high.frequency, safe(fx.eqHighFreq) > 0 ? clamp(safe(fx.eqHighFreq), 1500, 16000) : 5000, now);
     setP(airF.gain, clamp(safe(fx.air) * 5.5, 0, 6), now);
 
     // Static HF cut — not dynamic de-ess
@@ -445,27 +499,51 @@ export function createLiveTrackFxGraph(
     } catch {
       /* */
     }
-    // Drive into shaper + wet/dry-ish makeup via satPost * satMix * satOut
-    setP(satDrive.gain, 1 + satAmt * 0.9, now);
-    setP(satPost.gain, (satMix * satOut) / (1 + satAmt * 0.45), now);
+    // Drive into shaper + wet/dry-ish makeup via satPost * satMix * satOut.
+    // Off = unity pass-through. (satMix is 0 when saturation is off; multiplying the
+    // serial path by it muted the whole track whenever distortion wasn't engaged.)
+    if (satAmt < 0.02) {
+      setP(satDrive.gain, 1, now);
+      setP(satPost.gain, 1, now);
+    } else {
+      setP(satDrive.gain, 1 + satAmt * 0.9, now);
+      setP(satPost.gain, (satMix * satOut) / (1 + satAmt * 0.45), now);
+    }
 
     const cAmt = clamp(safe(fx.compress), 0, 1);
     if (cAmt > 0.02) {
-      setP(comp.threshold, -12 - cAmt * 28, now);
-      setP(comp.ratio, 1 + cAmt * 10, now);
-      setP(comp.knee, 10, now);
+      const th = safe(fx.compThreshDb) < 0 ? clamp(safe(fx.compThreshDb), -60, 0) : -12 - cAmt * 28;
+      const ra = safe(fx.compRatio) >= 1 ? clamp(safe(fx.compRatio), 1, 20) : 1 + cAmt * 10;
+      setP(comp.threshold, th, now);
+      setP(comp.ratio, ra, now);
+      setP(comp.knee, safe(fx.compKneeDb) > 0 ? clamp(safe(fx.compKneeDb), 0, 40) : 10, now);
+      setP(comp.attack, safe(fx.compAttackMs) > 0 ? clamp(safe(fx.compAttackMs), 0.1, 200) / 1000 : 0.012, now);
+      setP(comp.release, safe(fx.compReleaseMs) > 0 ? clamp(safe(fx.compReleaseMs), 10, 1000) / 1000 : 0.18, now);
+      setP(compOut.gain, Math.pow(10, clamp(safe(fx.compMakeupDb), 0, 18) / 20), now);
     } else {
       setP(comp.threshold, 0, now);
       setP(comp.ratio, 1, now);
       setP(comp.knee, 0, now);
+      setP(compOut.gain, 1, now);
     }
 
     const del = clamp(safe(fx.delay), 0, 1);
     setP(delayGain.gain, del * 0.42, now);
+    setP(delay.delayTime, safe(fx.delayTimeMs) > 0 ? clamp(safe(fx.delayTimeMs), 20, 1200) / 1000 : 0.28, now);
     // Kill feedback hard when delay is off so tails don't stick across plays
-    setP(delayFb.gain, del > 0.02 ? 0.2 : 0, now);
+    const fbAmt = safe(fx.delayFeedback) > 0 ? clamp(safe(fx.delayFeedback), 0, 0.9) : 0.2;
+    setP(delayFb.gain, del > 0.02 ? fbAmt : 0, now);
     setP(slapGain.gain, clamp(safe(fx.slapDelay), 0, 1) * 0.32, now);
-    setP(revGain.gain, clamp(safe(fx.reverb), 0, 1) * 0.32, now);
+    const revAmt = clamp(safe(fx.reverb), 0, 1);
+    setP(revGain.gain, revAmt * 0.32, now);
+    // Tail: decay drives feedback round the taps (capped well below runaway)
+    const decay = safe(fx.revDecay) > 0 ? clamp(safe(fx.revDecay), 0, 1) : 0.35;
+    setP(revFb.gain, revAmt > 0.02 ? decay * 0.62 : 0, now);
+    setP(revPre.delayTime, clamp(safe(fx.revPreDelayMs), 0, 250) / 1000, now);
+    setP(revHp.frequency, safe(fx.revLowCutHz) > 0 ? clamp(safe(fx.revLowCutHz), 20, 1000) : 120, now);
+    const hiCut = safe(fx.revHighCutHz) > 0 ? clamp(safe(fx.revHighCutHz), 1500, 18000) : 9000;
+    const damp = clamp(safe(fx.revDamping), 0, 1);
+    setP(revLp.frequency, hiCut * (1 - damp * 0.7), now);
     setP(plateGain.gain, clamp(safe(fx.plateReverb), 0, 1) * 0.38, now);
 
     const chAmt = Math.max(safe(fx.chorus), safe(fx.doubler) * 0.75);
@@ -517,6 +595,7 @@ export function createLiveTrackFxGraph(
         delayFb.gain.setValueAtTime(0, t0);
         delayGain.gain.setValueAtTime(0, t0);
         revGain.gain.setValueAtTime(0, t0);
+        revFb.gain.setValueAtTime(0, t0);
         plateGain.gain.setValueAtTime(0, t0);
         slapGain.gain.setValueAtTime(0, t0);
         chGain.gain.setValueAtTime(0, t0);
@@ -578,6 +657,23 @@ export function trackFxToLiveParams(fx: Record<string, number>): LiveFxParams {
     voiceChanger: n("voiceChanger"),
     voicePitchSemis: n("voicePitchSemis"),
     voiceCharacter: n("voiceCharacter"),
+    compThreshDb: n("compThreshDb"),
+    compRatio: n("compRatio"),
+    compKneeDb: n("compKneeDb"),
+    compAttackMs: n("compAttackMs"),
+    compReleaseMs: n("compReleaseMs"),
+    compMakeupDb: n("compMakeupDb"),
+    revDecay: n("revDecay"),
+    revDamping: n("revDamping"),
+    revPreDelayMs: n("revPreDelayMs"),
+    revLowCutHz: n("revLowCutHz"),
+    revHighCutHz: n("revHighCutHz"),
+    delayTimeMs: n("delayTimeMs"),
+    delayFeedback: n("delayFeedback"),
+    eqLowFreq: n("eqLowFreq"),
+    eqMidFreq: n("eqMidFreq"),
+    eqMidQ: n("eqMidQ"),
+    eqHighFreq: n("eqHighFreq"),
   };
 }
 
