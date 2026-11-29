@@ -493,7 +493,7 @@ function GateViz({ thresh, floor, accent }: { thresh: number; floor: number; acc
 /* Simple effects: param tables                                        */
 /* ------------------------------------------------------------------ */
 
-type P = { key: string; label: string; min: number; max: number; step?: number; def: number; log?: boolean; fmt?: (n: number) => string; size?: "sm" | "md" | "lg"; main?: string; minOn?: number; auto?: (fx: FxValues) => number };
+type P = { key: string; label: string; min: number; max: number; step?: number; def: number; log?: boolean; fmt?: (n: number) => string; size?: "sm" | "md" | "lg"; main?: string; minOn?: number; auto?: (fx: FxValues) => number; toggle?: [number, string][] };
 
 const ms = (n: number) => `${n < 10 ? n.toFixed(1) : Math.round(n)}ms`;
 const hz = (n: number) => `${fmtHz(n)}Hz`;
@@ -505,12 +505,12 @@ const SIMPLE: Record<string, { blurb: string; params: P[] }> = {
   hpf: { blurb: "Removes rumble and low mud below the cutoff. 24 dB is steeper; Reso adds a bump at the cutoff.", params: [
     { key: "highPassHz", label: "Freq", min: 20, max: 400, step: 1, def: 80, log: true, fmt: hz, size: "lg" },
     { key: "hpfQ", label: "Reso", min: 0.3, max: 6, step: 0.01, def: 0.707, log: true, fmt: (n) => n.toFixed(2), main: "highPassHz", minOn: 80, auto: () => 0.707 },
-    { key: "hpfSlope", label: "Slope", min: 12, max: 24, step: 12, def: 12, fmt: (n) => `${n >= 24 ? 24 : 12}dB`, main: "highPassHz", minOn: 80, auto: () => 12 },
+    { key: "hpfSlope", label: "Slope", min: 12, max: 24, step: 12, def: 12, main: "highPassHz", minOn: 80, toggle: [[12, "12 dB"], [24, "24 dB"]] },
   ] },
   lpf: { blurb: "Rolls off harsh top end above the cutoff.", params: [
     { key: "lowPassHz", label: "Freq", min: 2000, max: 18000, step: 10, def: 12000, log: true, fmt: hz, size: "lg" },
     { key: "lpfQ", label: "Reso", min: 0.3, max: 6, step: 0.01, def: 0.707, log: true, fmt: (n) => n.toFixed(2), main: "lowPassHz", minOn: 12000, auto: () => 0.707 },
-    { key: "lpfSlope", label: "Slope", min: 12, max: 24, step: 12, def: 12, fmt: (n) => `${n >= 24 ? 24 : 12}dB`, main: "lowPassHz", minOn: 12000, auto: () => 12 },
+    { key: "lpfSlope", label: "Slope", min: 12, max: 24, step: 12, def: 12, main: "lowPassHz", minOn: 12000, toggle: [[12, "12 dB"], [24, "24 dB"]] },
   ] },
   air: { blurb: "A high shelf for breath and sparkle.", params: [
     { key: "air", label: "Air", min: 0, max: 1, def: 0.3, fmt: (n) => `+${(n * 5.5).toFixed(1)}dB`, size: "lg" },
@@ -797,7 +797,22 @@ export default function EffectEditor(props: EffectEditorProps) {
           {s.params.map((p, i) => {
             const raw = v(p.key, 0);
             const value = p.auto && (raw === 0 || (p.key.endsWith("Db") && raw >= 0)) ? p.auto(fx) : raw;
-            return K({ k: p.key, main: p.main, minOn: p.minOn, label: p.label, value: clamp(value, p.min, p.max), min: p.min, max: p.max, step: p.step, def: p.def, log: p.log, size: p.size ?? (i === 0 ? "lg" : "md"), showValue: true, format: p.fmt });
+            if (p.toggle) {
+              const cur = raw >= 24 ? 24 : 12;
+              return (
+                <div key={p.key} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}>
+                  <div style={{ display: "flex", gap: 4, padding: 3, borderRadius: 10, background: WELL }}>
+                    {p.toggle.map(([val, lab]) => (
+                      <button key={val} type="button" aria-pressed={cur === val} onClick={() => (p.main ? engage(p.main, p.minOn ?? 0.5, p.key, val, true) : setKey(p.key, val, true))} style={{ padding: "6px 10px", borderRadius: 8, border: "none", background: cur === val ? accent : "transparent", color: cur === val ? "#111" : MUTED, fontSize: 12, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>
+                        {lab}
+                      </button>
+                    ))}
+                  </div>
+                  <span style={{ fontSize: 11, color: MUTED }}>{p.label}</span>
+                </div>
+              );
+            }
+            return <React.Fragment key={p.key}>{K({ k: p.key, main: p.main, minOn: p.minOn, label: p.label, value: clamp(value, p.min, p.max), min: p.min, max: p.max, step: p.step, def: p.def, log: p.log, size: p.size ?? (i === 0 ? "lg" : "md"), showValue: true, format: p.fmt })}</React.Fragment>;
           })}
         </div>
         <p style={{ margin: 0, fontSize: 12, color: MUTED, textAlign: "center", maxWidth: 320, lineHeight: 1.45 }}>{s.blurb}</p>

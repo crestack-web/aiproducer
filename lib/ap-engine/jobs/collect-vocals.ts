@@ -356,6 +356,14 @@ export async function collectVocalsForProduce(
       taskId: task.id,
       trackFx: fxRaw
         ? {
+            // Keep every numeric Track FX value (detailed editor knobs: compressor attack,
+            // reverb decay, delay time, limiter ceiling, gate hold, …). The explicit list
+            // below used to be the whole object, so Produce never saw those settings.
+            ...Object.fromEntries(
+              Object.entries(fxRaw as Record<string, unknown>)
+                .map(([k, v]) => [k, Number(v)] as const)
+                .filter(([, v]) => Number.isFinite(v))
+            ),
             gainDb: Number(fxRaw.gainDb) || 0,
             pan: Number(fxRaw.pan) || 0,
             eqLowDb: Number(fxRaw.eqLowDb) || 0,
