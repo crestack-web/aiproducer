@@ -1,4 +1,5 @@
 import { closePhraseGapsMono, closePhraseGapsStereo } from "@/lib/audio/phrase-cleanup";
+import { spectralNoiseReduceInPlace } from "@/lib/ap-engine/dsp";
 /**
  * Client-safe vocal cleanup for Console preview + Export.
  * Closer parity with Produce: spectral denoise, de-click, de-ess, HPF, gate.
@@ -345,6 +346,12 @@ export function processPreviewBuffer(
     deEss?: number;
     deClick?: number;
     phraseCleanup?: number;
+    /**
+     * Console playback: run exactly Produce's cleanup stage (console-fx-offline):
+     * the same spectral denoise per channel, no extra auto de-ess / de-click / HPF /
+     * gate, so what you hear while mixing matches the produced song.
+     */
+    matchProduce?: boolean;
   }
 ): AudioBuffer {
   const gate = opts.gate || 0;
@@ -363,6 +370,11 @@ export function processPreviewBuffer(
   );
   for (let c = 0; c < source.numberOfChannels; c++) {
     const data = new Float32Array(source.getChannelData(c));
+    if (opts.matchProduce) {
+      if (nr > 0.02) spectralNoiseReduceInPlace(data, source.sampleRate, nr);
+      out.copyToChannel(data as unknown as Float32Array<ArrayBuffer>, c);
+      continue;
+    }
     cleanVocalChannelInPlace(data, source.sampleRate, {
       gate,
       noiseReduce: nr,

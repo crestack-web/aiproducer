@@ -21,6 +21,42 @@ export function centsBetween(aHz: number, bHz: number): number {
   return 1200 * Math.log2(aHz / bHz);
 }
 
+function fftInPlace(re: Float64Array, im: Float64Array, inverse: boolean): void {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) {
+      let t = re[i]; re[i] = re[j]; re[j] = t;
+      t = im[i]; im[i] = im[j]; im[j] = t;
+    }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = ((inverse ? 2 : -2) * Math.PI) / len;
+    const wr = Math.cos(ang);
+    const wi = Math.sin(ang);
+    const half = len >> 1;
+    for (let i = 0; i < n; i += len) {
+      let cr = 1;
+      let ci = 0;
+      for (let j = 0; j < half; j++) {
+        const a = i + j;
+        const b = a + half;
+        const vr = re[b] * cr - im[b] * ci;
+        const vi = re[b] * ci + im[b] * cr;
+        re[b] = re[a] - vr;
+        im[b] = im[a] - vi;
+        re[a] += vr;
+        im[a] += vi;
+        const nr = cr * wr - ci * wi;
+        ci = cr * wi + ci * wr;
+        cr = nr;
+      }
+    }
+  }
+}
+
 export function detectPitchYin(
   mono: Float32Array,
   sampleRate: number,
@@ -35,6 +71,11 @@ export function detectPitchYin(
   const tauMin = Math.max(2, Math.floor(sampleRate / MAX_HZ));
   const frames: PitchFrame[] = [];
   const yinBuffer = new Float32Array(tauMax + 1);
+  let fftN = 1;
+  while (fftN < frameSize * 2) fftN <<= 1;
+  const fre = new Float64Array(fftN);
+  const fim = new Float64Array(fftN);
+  const sq = new Float64Array(frameSize + 1);
 
   for (let start = 0; start + frameSize < mono.length; start += hop) {
     const time = start / sampleRate;
@@ -49,14 +90,31 @@ export function detectPitchYin(
       continue;
     }
 
+    // Difference function d(tau) = E0(tau) + E1(tau) - 2 r(tau), with the
+    // autocorrelation r computed by FFT (same values as the direct double loop,
+    // roughly 10x faster so Auto-Tune can also run during playback).
+    for (let i = 0; i < fftN; i++) {
+      fre[i] = i < frameSize ? mono[start + i] || 0 : 0;
+      fim[i] = 0;
+    }
+    fftInPlace(fre, fim, false);
+    for (let i = 0; i < fftN; i++) {
+      fre[i] = fre[i] * fre[i] + fim[i] * fim[i];
+      fim[i] = 0;
+    }
+    fftInPlace(fre, fim, true);
+    // prefix sums of squares for the two partial energies
+    sq[0] = 0;
+    for (let i = 0; i < frameSize; i++) {
+      const v = mono[start + i] || 0;
+      sq[i + 1] = sq[i] + v * v;
+    }
     yinBuffer[0] = 1;
     for (let tau = 1; tau <= tauMax; tau++) {
-      let sum = 0;
-      for (let i = 0; i < frameSize - tau; i++) {
-        const d = (mono[start + i] || 0) - (mono[start + i + tau] || 0);
-        sum += d * d;
-      }
-      yinBuffer[tau] = sum;
+      const e0 = sq[frameSize - tau];
+      const e1 = sq[frameSize] - sq[tau];
+      const d = e0 + e1 - 2 * (fre[tau] / fftN);
+      yinBuffer[tau] = d > 0 ? d : 0;
     }
 
     let running = 0;

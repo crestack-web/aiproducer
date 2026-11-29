@@ -58,6 +58,7 @@ import {
 } from "@/lib/ap-engine/roles";
 import { applyWidth } from "@/lib/ap-engine/mix/width";
 import { polishVocalLayer } from "@/lib/ap-engine/pitch";
+import { autoTunePolishOptions } from "@/lib/ap-engine/pitch/autotune-params";
 import type { FxAutomationDoc } from "@/lib/ap-engine/fx-automation";
 
 export type FastTrackFx = {
@@ -561,38 +562,13 @@ export async function runFastArrangement(opts: {
       ) {
         try {
           const fxAt = (v as { trackFx?: Record<string, number> }).trackFx || {};
-          const atOn = Number(fxAt.autoTuneEnabled) > 0;
-          const atAmt = Number(fxAt.autoTuneAmount);
-          const atMode = Number(fxAt.autoTuneMode) || 0;
-          let bias =
-            role === "lead"
-              ? 0.72
-              : role === "adlib"
-                ? 0.45
-                : 0.32;
-          if (atOn && Number.isFinite(atAmt) && atAmt > 0) {
-            bias = Math.max(0.05, Math.min(0.95, atAmt));
-          }
-          const forceProfile =
-            atOn && atMode >= 2
-              ? ("tight" as const)
-              : atOn && atMode === 1
-                ? ("polished" as const)
-                : atOn
-                  ? ("natural" as const)
-                  : undefined;
+          // Same mapping Console playback uses (lib/ap-engine/pitch/autotune-params.ts)
+          const atOpts = autoTunePolishOptions(fxAt, role);
           const polished = polishVocalLayer({
             pcm,
             role,
             genre: opts.genre ?? null,
-            correctionStrengthBias: bias,
-            forcePreserveVibrato: !atOn || atMode < 2,
-            forceProfile,
-            // Auto-Tune panel: Key (-1 = detect, 0–11 = C…B), Scale (0 major, 1 minor, 2 chromatic)
-            keyRoot: atOn ? Number(fxAt.autoTuneKey ?? -1) : null,
-            scale: atOn && Number.isFinite(Number(fxAt.autoTuneScale))
-              ? (["major", "minor", "chromatic"] as const)[Math.max(0, Math.min(2, Math.round(Number(fxAt.autoTuneScale))))]
-              : null,
+            ...atOpts,
           });
           if (polished.applied && polished.pcm) {
             pcm.left = polished.pcm.left;

@@ -18,6 +18,7 @@ import { waitForBeatReady } from "@/lib/studio/poll-beat-ready";
 import { useTheme } from "@/lib/theme";
 import { grantedPlanForEmail, planDisplayName, resolveSubscriptionPlan } from "@/lib/subscription-grants";
 import { ApPaywall } from "@/components/ap-paywall";
+import { ApLoader } from "@/components/loading-states";
 
 const GENRES = [
   "R&B",
@@ -2266,20 +2267,7 @@ function StudioPageInner() {
 export default function StudioPage() {
   return (
     <Suspense
-      fallback={
-        <div
-          style={{
-            minHeight: "100dvh",
-            display: "grid",
-            placeItems: "center",
-            background: "#0B0A0F",
-            color: "#9B96A3",
-            fontFamily: "system-ui, sans-serif",
-          }}
-        >
-          Loading Studio…
-        </div>
-      }
+      fallback={<ApLoader label="Loading Studio" />}
     >
       <StudioPageInner />
     </Suspense>

@@ -75,6 +75,9 @@ import {
 import { forceDownloadFromApi } from "@/lib/download-audio";
 import { bounceSessionToWavDetailed, downloadBlob } from "@/lib/client/session-bounce";
 import { processPreviewBuffer } from "@/lib/audio/preview-clean";
+import { ensureTunedBuffer, getTunedBuffer } from "@/lib/audio/live-autotune";
+import { isAutoTuneOn } from "@/lib/ap-engine/pitch/autotune-params";
+import { resolveVocalRole, type VocalRole } from "@/lib/ap-engine/roles";
 import { DEFAULT_DETAIL_FX, resolveFx, type DetailFxParams } from "@/lib/audio/fx-resolve";
 import { gateLinked } from "@/lib/audio/fx-offline-mirror";
 import { ApPaywall } from "@/components/ap-paywall";
@@ -1275,6 +1278,8 @@ export function ProducerView({
   const [transportPhase, setTransportPhase] = useState<
     "idle" | "preparing" | "ready" | "playing" | "paused" | "error"
   >("idle");
+  /** Takes currently being Auto-Tuned for playback (worker jobs in flight). */
+  const [autoTunePreparing, setAutoTunePreparing] = useState(0);
   const [muteArmedWhileRecord, setMuteArmedWhileRecord] = useState(true);
   const [expandedId, setExpandedId] = useState<string | null>("beat");
   /** User-dragged track lane height (px). Unbounded growth up to a soft max for usability. */
@@ -3519,6 +3524,8 @@ export function ProducerView({
       ((Number(fx.gate) || 0) > 0.02 ||
         (Number(fx.noiseReduce) || 0) > 0.02 ||
         (Number(fx.phraseCleanup) || 0) > 0.02 ||
+        (Number(fx.autoTuneEnabled) || 0) > 0 ||
+        (Number((fxByIdRef.current[id] || {}).autoTuneEnabled) || 0) > 0 ||
         (Number((fxByIdRef.current[id] || {}).gate) || 0) > 0.02 ||
         (Number((fxByIdRef.current[id] || {}).noiseReduce) || 0) > 0.02 ||
         (Number((fxByIdRef.current[id] || {}).phraseCleanup) || 0) > 0.02)
@@ -5394,6 +5401,15 @@ export function ProducerView({
     rafRef.current = requestAnimationFrame(tickPlayhead);
   }
 
+  /** Same role mapping Produce uses for a layer (task type + section label). */
+  function vocalRoleForTrack(trackId: string): VocalRole {
+    const l = layers.find((x) => x.id === trackId);
+    if (!l) return "lead";
+    const blob = `${l.role || ""} ${l.sectionLabel || ""} ${l.label || ""}`.toLowerCase();
+    if (/choir|ooh|ahh|bgv|backing|stack|pad/.test(blob) && !/lead|main|melody/.test(blob)) return "background";
+    return resolveVocalRole(l.role || l.label, l.sectionLabel || null);
+  }
+
   async function startPlayback(fromMs: number) {
     const ctx = getCtx();
     if (!ctx) return;
@@ -5510,6 +5526,26 @@ export function ProducerView({
       if (gen !== playbackGenRef.current) return;
       const graph = graphs.get(spec.trackId);
       if (!graph) return;
+      // Auto-Tune: play the same tuned take Produce makes (computed off-thread,
+      // cached per take + settings). Until it is ready the raw take plays, then
+      // playback re-cues on the tuned version.
+      if (spec.kind === "vocal" && isAutoTuneOn(spec.fx as unknown as Record<string, unknown>)) {
+        const fxRec = spec.fx as unknown as Record<string, unknown>;
+        const role = vocalRoleForTrack(spec.trackId);
+        const got = getTunedBuffer(spec.loadUrl, fxRec, role);
+        if (got) {
+          sourceBuf = got;
+        } else {
+          setAutoTunePreparing((n) => n + 1);
+          void ensureTunedBuffer(ctx, spec.loadUrl, sourceBuf, fxRec, role).then((b) => {
+            setAutoTunePreparing((n) => Math.max(0, n - 1));
+            if (b && playingRef.current && gen === playbackGenRef.current) {
+              const t = playheadMsRef.current;
+              void startPlayback(t);
+            }
+          });
+        }
+      }
       let playBuf = sourceBuf;
       try {
         if ((Number(spec.fx.gate) || 0) > 0.02 || (Number(spec.fx.noiseReduce) || 0) > 0.02 || (Number(spec.fx.phraseCleanup) || 0) > 0.02) {
@@ -5520,6 +5556,7 @@ export function ProducerView({
             noiseReduce: Number(spec.fx.noiseReduce) || 0,
             deEss: 0,
             phraseCleanup: Number(spec.fx.phraseCleanup) || 0,
+            matchProduce: true,
           });
           const rg = resolveFx(spec.fx as unknown as Record<string, unknown>);
           if (rg.gateOn) {
@@ -7559,6 +7596,20 @@ export function ProducerView({
             }}
           >
             Preparing…
+          </span>
+        ) : autoTunePreparing > 0 ? (
+          <span
+            role="status"
+            title="Auto-Tune is being applied to this take; playback switches to the tuned version as soon as it is ready."
+            style={{
+              fontSize: 11,
+              fontWeight: 600,
+              color: brass,
+              flexShrink: 0,
+              whiteSpace: "nowrap",
+            }}
+          >
+            Tuning vocals…
           </span>
         ) : null}
 

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { STUDIO_LOGO_URL } from "@/lib/brand";
+import { ApLoader } from "@/components/loading-states";
 
 const ROLES = [
   { value: "singer", label: "Singer / songwriter", desc: "Melodies, hooks, full vocal performances" },
@@ -185,14 +186,7 @@ export default function OnboardingPage() {
 
   if (checking) {
     return (
-      <>
-        <style>{css}</style>
-        <div className="ob-root">
-          <div className="ob-shell" style={{ textAlign: "center", color: "#9B96A3" }}>
-            Loading…
-          </div>
-        </div>
-      </>
+      <ApLoader label="Getting things ready" />
     );
   }
 

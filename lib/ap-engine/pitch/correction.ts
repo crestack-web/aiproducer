@@ -72,6 +72,7 @@ function wsolaStretch(x: Float32Array, outLen: number, sampleRate: number): Floa
   const win = new Float32Array(N);
   for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N);
   const scale = x.length / Math.max(1, outLen);
+  const ref = new Float32Array((N >> 2) + 1);
   let prevIn = 0;
   for (let k = 0; k * Hs < outLen; k++) {
     const outPos = k * Hs;
@@ -82,9 +83,18 @@ function wsolaStretch(x: Float32Array, outLen: number, sampleRate: number): Floa
       let bestScore = -Infinity;
       const lo = Math.max(0, Math.round(nominal) - tol);
       const hi = Math.min(Math.max(0, x.length - N), Math.round(nominal) + tol);
+      // Integer positions: read the arrays directly (same scores as at(), much faster).
+      const xl = x.length;
+      for (let i = 0; i < N; i += 4) {
+        const q = natural + i;
+        ref[i >> 2] = q >= 0 && q < xl ? x[q] : 0;
+      }
       for (let c = lo; c <= hi; c += 2) {
         let sc = 0;
-        for (let j = 0; j < N; j += 4) sc += at(x, natural + j) * at(x, c + j);
+        for (let j = 0, r = 0; j < N; j += 4, r++) {
+          const q = c + j;
+          if (q < xl) sc += ref[r] * x[q];
+        }
         if (sc > bestScore) { bestScore = sc; best = c; }
       }
     }

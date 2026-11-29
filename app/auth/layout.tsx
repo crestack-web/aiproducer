@@ -1,22 +1,10 @@
 import { Suspense } from "react";
+import { ApLoader } from "@/components/loading-states";
 
 export default function AuthLayout({ children }: { children: React.ReactNode }) {
   return (
     <Suspense
-      fallback={
-        <div
-          style={{
-            minHeight: "100dvh",
-            display: "grid",
-            placeItems: "center",
-            background: "#0B0A0F",
-            color: "#9B96A3",
-            fontFamily: "system-ui, sans-serif",
-          }}
-        >
-          Loading…
-        </div>
-      }
+      fallback={<ApLoader label="Loading" />}
     >
       {children}
     </Suspense>

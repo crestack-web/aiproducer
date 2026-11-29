@@ -9,7 +9,7 @@
  *   dynamic de-esser, distortion (6 modes, tone, wet/dry), compressor, delay, slap,
  *   reverb, plate, chorus, doubler, true mid/side width + Haas spread, limiter
  * - Live buffer pre-process (startPlayback): gate, noiseReduce, phraseCleanup
- * - Produce-only: Auto-Tune, voice changer, rotor*, spring*
+ * - Produce-only: voice changer, rotor*, spring* (Auto-Tune plays live via lib/audio/live-autotune: same pass as Produce, computed off-thread)
  */
 import { DETAIL_FX_KEYS, resolveFx, satTransfer, satGains, type DetailFxParams } from "@/lib/audio/fx-resolve";
 
@@ -79,11 +79,11 @@ export const LIVE_FX_CAPABILITY: Record<string, LiveFxCapability> = {
   gate: "live",
   noiseReduce: "live",
   phraseCleanup: "live",
-  autoTuneEnabled: "produce_only",
-  autoTuneAmount: "produce_only",
-  autoTuneMode: "produce_only",
-  autoTuneKey: "produce_only",
-  autoTuneScale: "produce_only",
+  autoTuneEnabled: "live",
+  autoTuneAmount: "live",
+  autoTuneMode: "live",
+  autoTuneKey: "live",
+  autoTuneScale: "live",
   voiceChanger: "produce_only",
   voicePitchSemis: "produce_only",
   voiceCharacter: "produce_only",

@@ -3,6 +3,7 @@
 import React, { useState, Suspense, useMemo } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
+import { ApLoader } from "@/components/loading-states";
 
 function JoinInner() {
   const router = useRouter();
@@ -135,11 +136,7 @@ function JoinInner() {
 export default function JoinSessionPage() {
   return (
     <Suspense
-      fallback={
-        <div style={{ minHeight: "100vh", background: "#0c0b0a", color: "#F5F0E8", padding: 40 }}>
-          Loading…
-        </div>
-      }
+      fallback={<ApLoader label="Joining session" />}
     >
       <JoinInner />
     </Suspense>
