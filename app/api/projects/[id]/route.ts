@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
+import { resolveProjectAccess } from "@/lib/sessions/project-access";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -25,11 +26,12 @@ export async function GET(_req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const { data, error: dbError } = await supabase
+  const access = await resolveProjectAccess(supabase, user.id, id, "view");
+  if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status });
+  const { data, error: dbError } = await access.db
     .from("projects")
     .select("*")
     .eq("id", id)
-    .eq("user_id", user.id)
     .maybeSingle();
 
   if (dbError) {
@@ -54,16 +56,9 @@ export async function PATCH(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const { data: project } = await supabase
-    .from("projects")
-    .select("id, status")
-    .eq("id", id)
-    .eq("user_id", user.id)
-    .maybeSingle();
-
-  if (!project) {
-    return NextResponse.json({ error: "Not found" }, { status: 404 });
-  }
+  const access = await resolveProjectAccess(supabase, user.id, id, "edit");
+  if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status });
+  const db = access.db;
 
   let body: {
     status?: string;
@@ -77,11 +72,10 @@ export async function PATCH(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
   }
 
-  const { data: fullProj } = await supabase
+  const { data: fullProj } = await db
     .from("projects")
     .select("id, status, metadata")
     .eq("id", id)
-    .eq("user_id", user.id)
     .maybeSingle();
 
   const patch: Record<string, unknown> = {};
@@ -118,11 +112,16 @@ export async function PATCH(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "Nothing to update" }, { status: 400 });
   }
 
-  const { data: updated, error: upErr } = await supabase
+  // Collaborators can't change the project's lifecycle status (owner flow only).
+  if (!access.isOwner) delete patch.status;
+  if (Object.keys(patch).length === 0) {
+    return NextResponse.json({ error: "Nothing to update" }, { status: 400 });
+  }
+
+  const { data: updated, error: upErr } = await db
     .from("projects")
     .update(patch)
     .eq("id", id)
-    .eq("user_id", user.id)
     .select("*")
     .single();
 

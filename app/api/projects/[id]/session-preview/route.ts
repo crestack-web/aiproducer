@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
+import { resolveProjectAccess } from "@/lib/sessions/project-access";
 import { createServiceClient } from "@/lib/supabase/server";
 import { createSignedDownloadUrl } from "@/lib/storage";
 import { resolvePlacementStartMs } from "@/lib/audio/session-timeline";
@@ -51,18 +52,19 @@ export async function GET(_req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const { data: project } = await supabase
+  const access = await resolveProjectAccess(supabase, user.id, projectId, "view");
+  if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status });
+  const { data: project } = await access.db
     .from("projects")
     .select("id, title")
     .eq("id", projectId)
-    .eq("user_id", user.id)
     .maybeSingle();
 
   if (!project) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
-  const { data: beat } = await supabase
+  const { data: beat } = await access.db
     .from("beats")
     .select("id, audio_path, duration_ms, bpm")
     .eq("project_id", projectId)

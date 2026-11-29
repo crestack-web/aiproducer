@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
+import { resolveProjectAccess } from "@/lib/sessions/project-access";
 import { downloadStorageObject } from "@/lib/storage";
 import { createServiceClient } from "@/lib/supabase/server";
 
@@ -28,16 +29,8 @@ export async function GET(_req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
-  const { data: project } = await supabase
-    .from("projects")
-    .select("id")
-    .eq("id", task.project_id)
-    .eq("user_id", user.id)
-    .maybeSingle();
-
-  if (!project) {
-    return NextResponse.json({ error: "Not found" }, { status: 404 });
-  }
+  const access = await resolveProjectAccess(supabase, user.id, task.project_id, "view");
+  if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status });
 
   // Prefer selected take, else latest
   let rec: {
