@@ -27,10 +27,27 @@ export function polishVocalLayer(opts: {
   correctionStrengthBias?: number;
   timingTightnessBias?: number;
   forcePreserveVibrato?: boolean;
+  /** Artist-chosen key root 0–11 (C…B). Undefined / -1 = detect from the take. */
+  keyRoot?: number | null;
+  /** Artist-chosen scale. Undefined = detect. */
+  scale?: "major" | "minor" | "chromatic" | null;
 }): PolishResult {
   const src = cloneStereo(opts.pcm);
   const mono = stereoToMono(src);
-  const analysis = analyzePitch(mono, src.sampleRate);
+  let analysis = analyzePitch(mono, src.sampleRate);
+  // Manual key/scale from the Auto-Tune panel overrides detection
+  const manualKey =
+    typeof opts.keyRoot === "number" && opts.keyRoot >= 0 && opts.keyRoot <= 11
+      ? Math.round(opts.keyRoot)
+      : null;
+  if (manualKey !== null || opts.scale) {
+    const scale = opts.scale || (analysis.scale === "chromatic" ? "major" : analysis.scale);
+    analysis = {
+      ...analysis,
+      keyMidiRoot: scale === "chromatic" ? (manualKey ?? analysis.keyMidiRoot ?? 0) : (manualKey ?? analysis.keyMidiRoot),
+      scale,
+    };
+  }
   let decision: VocalPolishDecision = decideVocalPolish({
     analysis,
     role: opts.role,

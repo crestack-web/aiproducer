@@ -542,7 +542,7 @@ const SIMPLE: Record<string, { blurb: string; params: P[] }> = {
     { key: "width", label: "Width", min: 0, max: 1, def: 0.3, fmt: (n) => `${Math.round(100 + n * 150)}%`, size: "lg" },
     { key: "widthHaasMs", label: "Spread", min: 0, max: 30, step: 0.5, def: 0, fmt: (n) => (n < 0.1 ? "Off" : ms(n)) },
   ] },
-  cleanup: { blurb: "Closes small gaps between phrases on Produce and export.", params: [{ key: "phraseCleanup", label: "Tighten", min: 0, max: 1, def: 0.4, fmt: pct, size: "lg" }] },
+  cleanup: { blurb: "Turns down breaths, hiss and room noise in the gaps between phrases. Your timing is not changed.", params: [{ key: "phraseCleanup", label: "Tighten", min: 0, max: 1, def: 0.4, fmt: pct, size: "lg" }] },
   telephone: { blurb: "Band-limits the track for a phone or radio sound.", params: [
     { key: "telephone", label: "Amount", min: 0, max: 1, def: 0.6, fmt: pct, size: "lg" },
     { key: "telLowHz", label: "Low", min: 150, max: 2000, step: 1, def: 670, log: true, fmt: hz, main: "telephone", minOn: 0.6, auto: (fx) => 400 + clamp(nv(fx, "telephone"), 0, 1) * 450 },

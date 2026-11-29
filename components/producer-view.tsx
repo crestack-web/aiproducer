@@ -5512,7 +5512,7 @@ export function ProducerView({
       if (!graph) return;
       let playBuf = sourceBuf;
       try {
-        if ((Number(spec.fx.gate) || 0) > 0.02 || (Number(spec.fx.noiseReduce) || 0) > 0.02) {
+        if ((Number(spec.fx.gate) || 0) > 0.02 || (Number(spec.fx.noiseReduce) || 0) > 0.02 || (Number(spec.fx.phraseCleanup) || 0) > 0.02) {
           // Denoise via the preview cleaner; de-ess runs in the live graph and the gate
           // uses the same detailed gate Produce uses, so the two match.
           playBuf = processPreviewBuffer(ctx, sourceBuf, {

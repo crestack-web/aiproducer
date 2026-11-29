@@ -8,8 +8,8 @@
  * - Live graph: gain, pan, HPF/LPF (12/24 dB, resonance), telephone, 3-band EQ + air,
  *   dynamic de-esser, distortion (6 modes, tone, wet/dry), compressor, delay, slap,
  *   reverb, plate, chorus, doubler, true mid/side width + Haas spread, limiter
- * - Live buffer pre-process (startPlayback): gate, noiseReduce
- * - Produce-only: phraseCleanup, voice changer, rotor*, spring*
+ * - Live buffer pre-process (startPlayback): gate, noiseReduce, phraseCleanup
+ * - Produce-only: Auto-Tune, voice changer, rotor*, spring*
  */
 import { DETAIL_FX_KEYS, resolveFx, satTransfer, satGains, type DetailFxParams } from "@/lib/audio/fx-resolve";
 
@@ -78,7 +78,12 @@ export const LIVE_FX_CAPABILITY: Record<string, LiveFxCapability> = {
   width: "live",
   gate: "live",
   noiseReduce: "live",
-  phraseCleanup: "produce_only",
+  phraseCleanup: "live",
+  autoTuneEnabled: "produce_only",
+  autoTuneAmount: "produce_only",
+  autoTuneMode: "produce_only",
+  autoTuneKey: "produce_only",
+  autoTuneScale: "produce_only",
   voiceChanger: "produce_only",
   voicePitchSemis: "produce_only",
   voiceCharacter: "produce_only",

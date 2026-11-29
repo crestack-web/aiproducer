@@ -89,6 +89,8 @@ export type FastTrackFx = {
   autoTuneEnabled?: number;
   autoTuneAmount?: number;
   autoTuneMode?: number;
+  autoTuneKey?: number;
+  autoTuneScale?: number;
   voiceChanger?: number;
   voicePitchSemis?: number;
   voiceCharacter?: number;
@@ -548,7 +550,9 @@ export async function runFastArrangement(opts: {
       // Pitch polish / soft auto-tune — lead must not stay raw.
       // Choir/harmony stay uncorrected (organic stack). Doubles/adlibs get light tighten.
       let pitchNotes: string[] = [];
+      const atRequested = Number(((v as { trackFx?: Record<string, number> }).trackFx || {}).autoTuneEnabled) > 0;
       if (
+        atRequested ||
         role === "lead" ||
         role === "double" ||
         role === "adlib" ||
@@ -584,6 +588,11 @@ export async function runFastArrangement(opts: {
             correctionStrengthBias: bias,
             forcePreserveVibrato: !atOn || atMode < 2,
             forceProfile,
+            // Auto-Tune panel: Key (-1 = detect, 0–11 = C…B), Scale (0 major, 1 minor, 2 chromatic)
+            keyRoot: atOn ? Number(fxAt.autoTuneKey ?? -1) : null,
+            scale: atOn && Number.isFinite(Number(fxAt.autoTuneScale))
+              ? (["major", "minor", "chromatic"] as const)[Math.max(0, Math.min(2, Math.round(Number(fxAt.autoTuneScale))))]
+              : null,
           });
           if (polished.applied && polished.pcm) {
             pcm.left = polished.pcm.left;

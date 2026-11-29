@@ -1,4 +1,4 @@
-import { closePhraseGapsMono } from "@/lib/audio/phrase-cleanup";
+import { closePhraseGapsMono, closePhraseGapsStereo } from "@/lib/audio/phrase-cleanup";
 /**
  * Client-safe vocal cleanup for Console preview + Export.
  * Closer parity with Produce: spectral denoise, de-click, de-ess, HPF, gate.
@@ -373,20 +373,14 @@ export function processPreviewBuffer(
     ab.set(data);
     out.copyToChannel(ab as unknown as Float32Array<ArrayBuffer>, c);
   }
-  // Phrase cleanup (same stage as Export) — applied on mono mix of channels
+  // Phrase cleanup — same function and stage as Produce (closePhraseGapsStereo):
+  // keeps the channel count and length, only turns down the gaps between phrases.
   if (pc > 0.02) {
-    const mono = new Float32Array(out.length);
     const ch0 = out.getChannelData(0);
     const ch1 = out.numberOfChannels > 1 ? out.getChannelData(1) : ch0;
-    for (let i = 0; i < mono.length; i++) {
-      mono[i] = 0.5 * ((ch0[i] || 0) + (ch1[i] || 0));
-    }
-    const cleaned = closePhraseGapsMono(mono, out.sampleRate, { amount: pc });
-    const monoBuf = ctx.createBuffer(1, cleaned.length, out.sampleRate);
-    const ab = new Float32Array(cleaned.length);
-    ab.set(cleaned);
-    monoBuf.copyToChannel(ab as unknown as Float32Array<ArrayBuffer>, 0);
-    return monoBuf;
+    const cleaned = closePhraseGapsStereo(new Float32Array(ch0), new Float32Array(ch1), out.sampleRate, pc);
+    out.copyToChannel(cleaned.left as unknown as Float32Array<ArrayBuffer>, 0);
+    if (out.numberOfChannels > 1) out.copyToChannel(cleaned.right as unknown as Float32Array<ArrayBuffer>, 1);
   }
   return out;
 }
