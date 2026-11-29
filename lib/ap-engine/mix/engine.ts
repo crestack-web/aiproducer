@@ -12,7 +12,9 @@ import { applyBusGrooveLock } from "../production/timing-intelligence";
 export function mixVocalAndBeat(
   vocalIn: PcmStereo,
   beatIn: PcmStereo,
-  decision: MixDecision
+  decision: MixDecision,
+  /** Optional: receives the vocal and beat exactly as they are summed (for stem-based QC). */
+  stemsOut?: { vocal?: PcmStereo; beat?: PcmStereo }
 ): PcmStereo {
   let vocal = cloneStereo(vocalIn);
   const beat = cloneStereo(beatIn);
@@ -44,6 +46,10 @@ export function mixVocalAndBeat(
   vocal = trimmed.pcm;
   if (trimmed.trimDb !== 0) {
     console.info("[mix] vocal sum trim", { trimDb: trimmed.trimDb });
+  }
+  if (stemsOut) {
+    stemsOut.vocal = vocal;
+    stemsOut.beat = beat;
   }
   let mix = sumStereo(vocal, beat);
   mix = applyMixGlue(mix, { parallel: 0.22, room: 0.08, center: 0.22 });

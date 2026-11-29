@@ -23,7 +23,7 @@ import { processVocalBus } from "./mix/vocal-bus";
 import { masterMix, masterMixWithReference } from "./master/engine";
 import { runQc } from "./qc/checks";
 import { runTranslationQc, applyTranslationFix } from "./qc/translation";
-import { shouldRetry } from "./qc/retry";
+import { shouldRetry, retryCodes } from "./qc/retry";
 import { exportMp3, exportWav } from "./render/export-wav-mp3";
 import { resolveVocalRole, resolveSectionKind, type VocalRole } from "./roles";
 import {
@@ -37,6 +37,7 @@ import {
   type StageReporter,
 } from "./types";
 import type { PitchQC } from "./pitch";
+import type { QcResult } from "./types";
 import { buildDecisionMap, applyPhraseFaderRides, phraseInfluenceForLayer } from "./producer-mind";
 import { transcribeVocalLayer, toLayerLyrics } from "./transcription";
 import { runRestorationFrontEnd, restorationToLog, type RestorationReport } from "./restoration/front-end";
@@ -747,7 +748,8 @@ export async function runApArrangement(
       vocalBus = processVocalBus(vocalBus, { glue: 0.5, density: 0.32 });
       await stage("mixing", { progressHint: 84, sub: "blend" });
       await yieldEventLoop();
-      const mix = mixVocalAndBeat(vocalBus, beatNorm.pcm, arrMix.mix);
+      const stemsOut: { vocal?: PcmStereo; beat?: PcmStereo } = {};
+      const mix = mixVocalAndBeat(vocalBus, beatNorm.pcm, arrMix.mix, stemsOut);
       await report?.("mastering");
       await stage("mastering", { progressHint: 88 });
       const master = await masterMixWithReference(mix, arrMix.master, {
@@ -759,6 +761,8 @@ export async function runApArrangement(
       return {
         mix,
         master,
+        vocalStem: stemsOut.vocal ?? null,
+        beatStem: stemsOut.beat ?? null,
         processedVocal: leadProcessed || placed[0],
         restoredVocal: restoredLead || placed[0],
         pitchQcAll,
@@ -775,61 +779,62 @@ export async function runApArrangement(
       master: safetyLimitMaster(rendered.master, -1),
     };
     await stage("quality_check");
-    let qc = runQc(rendered.master, rendered.mix);
+    const qcStems = () => ({ vocal: rendered.vocalStem, beat: rendered.beatStem });
+    let qc = runQc(rendered.master, rendered.mix, qcStems());
     let retryCount = 0;
     const maxQcRetries = isFullQualityProduce() ? 2 : 1;
+    /** Background production-run log: one entry per render attempt (never shown to artists). */
+    const qcAttempts: QcAttemptLog[] = [];
+    const snapshotSettings = () => ({
+      vocalGainDb: round1(arrMix.mix.vocalGainDb),
+      beatGainDb: round1(arrMix.mix.beatGainDb),
+      targetLufs: round1(arrMix.master.targetLufs),
+      makeupDb: round1(arrMix.master.makeupDb),
+      limiterCeilingDb: round1(arrMix.master.limiterCeilingDb),
+      leadGainDb: round1(layerDecisions.find((d) => d.role === "lead")?.vocal.gainDb ?? 0),
+    });
+    qcAttempts.push({ attempt: 0, ...qcSummary(qc), settings: snapshotSettings(), applied: [] });
 
     while (shouldRetry(qc, retryCount, maxQcRetries)) {
       retryCount += 1;
-      logAp("qc_retry", { jobId: input.jobId, issues: qc.issues, warnings: qc.warnings });
+      const codes = retryCodes(qc);
+      logAp("qc_retry", { jobId: input.jobId, codes, warnings: qc.warnings, metrics: qc.metrics });
+      const adjusted = adjustDecisionForRetry(
+        {
+          genre: "ap",
+          vocal: layerDecisions[0].vocal,
+          mix: arrMix.mix,
+          master: arrMix.master,
+          notes: arrMix.notes,
+        },
+        codes
+      );
+      const applied = adjusted.notes.filter((n) => n.startsWith("retry_") && !arrMix.notes.includes(n));
       arrMix = {
-        mix: adjustDecisionForRetry(
-          {
-            genre: "ap",
-            vocal: layerDecisions[0].vocal,
-            mix: arrMix.mix,
-            master: arrMix.master,
-            notes: arrMix.notes,
-          },
-          qc.issues
-        ).mix,
-        master: adjustDecisionForRetry(
-          {
-            genre: "ap",
-            vocal: layerDecisions[0].vocal,
-            mix: arrMix.mix,
-            master: arrMix.master,
-            notes: arrMix.notes,
-          },
-          qc.issues
-        ).master,
-        notes: [...arrMix.notes, "retry"],
+        mix: adjusted.mix,
+        master: adjusted.master,
+        notes: [...arrMix.notes, ...applied, `retry${retryCount}`],
       };
-      // boost lead on retry if quiet (legacy issue codes may still appear pre-soft-pass)
-      if (
-        (Array.isArray(qc.issues) && qc.issues.includes("VOCAL_TOO_QUIET")) ||
-        (Array.isArray(qc.warnings) &&
-          qc.warnings.some(
-            (w) => typeof w === "string" && (w.includes("quiet") || w.includes("low_level"))
-          ))
-      ) {
-        layerDecisions = layerDecisions.map((d) => {
-          if (d.role === "lead") {
-            return { ...d, vocal: { ...d.vocal, gainDb: d.vocal.gainDb + 1.5 } };
-          }
-          return d;
-        });
+      // Lead layer gain also follows the stem-measured vocal balance.
+      if (codes.includes("VOCAL_TOO_QUIET") || codes.includes("VOCAL_TOO_LOUD")) {
+        const delta = codes.includes("VOCAL_TOO_QUIET") ? 1.5 : -1.5;
+        layerDecisions = layerDecisions.map((d) =>
+          d.role === "lead" ? { ...d, vocal: { ...d.vocal, gainDb: d.vocal.gainDb + delta } } : d
+        );
+        applied.push(delta > 0 ? "retry_lead_up" : "retry_lead_down");
       }
-      await stage("mixing", { retry: 1 });
-      await stage("mastering", { retry: 1 });
+      await stage("mixing", { retry: retryCount });
+      await stage("mastering", { retry: retryCount });
       rendered = await renderStack();
       rendered = {
         ...rendered,
         master: safetyLimitMaster(rendered.master, -1),
       };
       await stage("quality_check", { retry: retryCount });
-      qc = runQc(rendered.master, rendered.mix);
+      qc = runQc(rendered.master, rendered.mix, qcStems());
+      qcAttempts.push({ attempt: retryCount, ...qcSummary(qc), settings: snapshotSettings(), applied });
     }
+    logAp("qc_attempts", { jobId: input.jobId, attempts: qcAttempts });
 
     // Fatal QC still fails the job. Soft level issues remain warnings (commercial polish
     // is pursued via retries above when full-quality / worker path).
@@ -857,6 +862,7 @@ export async function runApArrangement(
     }
 
     // Translation QC: phone / mono / quiet — auto presence lift if vocal disappears
+    let translationLog: Record<string, unknown> | null = null;
     try {
       const tr = runTranslationQc(rendered.master);
       logAp("translation_qc", {
@@ -872,10 +878,24 @@ export async function runApArrangement(
           ...rendered,
           master: applyTranslationFix(rendered.master, tr.presenceBoostDb),
         };
-        logAp("translation_fix", { jobId: input.jobId, boostDb: tr.presenceBoostDb });
-      }
-      if (tr.warnings.length) {
-        // non-fatal — attach to notes via log only
+        const after = runTranslationQc(rendered.master);
+        translationLog = {
+          monoOk: after.monoOk,
+          phoneOk: after.phoneOk,
+          quietOk: after.quietOk,
+          warnings: after.warnings,
+          boostDb: round1(tr.presenceBoostDb),
+          before: { monoOk: tr.monoOk, phoneOk: tr.phoneOk, quietOk: tr.quietOk },
+        };
+        logAp("translation_fix", { jobId: input.jobId, boostDb: tr.presenceBoostDb, after: translationLog });
+      } else {
+        translationLog = {
+          monoOk: tr.monoOk,
+          phoneOk: tr.phoneOk,
+          quietOk: tr.quietOk,
+          warnings: tr.warnings,
+          boostDb: 0,
+        };
       }
     } catch (e) {
       logAp("translation_qc_error", {
@@ -953,6 +973,13 @@ export async function runApArrangement(
       analysis,
       qc,
       retryCount,
+      productionLog: {
+        attempts: qcAttempts,
+        finalRadioReady: Boolean(qc.radioReady),
+        finalWarnings: qc.warnings,
+        translation: translationLog,
+        durationMs,
+      },
       durationMs,
       engineVersion: AP_ENGINE_VERSION,
     };
@@ -994,4 +1021,34 @@ export async function runApProduction(
     },
     report
   );
+}
+
+
+/** One render attempt in the background production-run log. */
+type QcAttemptLog = {
+  attempt: number;
+  lufs: number | null;
+  truePeakDbtp: number | null;
+  vocalToBeatLu: number | null;
+  clippedSamples: number;
+  radioReady: boolean;
+  codes: string[];
+  settings: Record<string, number>;
+  applied: string[];
+};
+
+function round1(n: number | null | undefined): number {
+  return typeof n === "number" && Number.isFinite(n) ? Math.round(n * 10) / 10 : 0;
+}
+
+function qcSummary(qc: QcResult) {
+  const m = qc.metrics || ({} as QcResult["metrics"]);
+  return {
+    lufs: typeof m.lufs === "number" && Number.isFinite(m.lufs) ? round1(m.lufs) : null,
+    truePeakDbtp: typeof m.truePeakDbtp === "number" && Number.isFinite(m.truePeakDbtp) ? round1(m.truePeakDbtp) : null,
+    vocalToBeatLu: typeof m.vocalToBeatLu === "number" ? m.vocalToBeatLu : null,
+    clippedSamples: m.clippedSamples ?? 0,
+    radioReady: Boolean(qc.radioReady),
+    codes: [...(qc.issues || []), ...(qc.adjust || [])],
+  };
 }

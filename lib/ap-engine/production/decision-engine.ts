@@ -442,6 +442,22 @@ export function adjustDecisionForRetry(
   issues: string[]
 ): ProductionDecision {
   const d = JSON.parse(JSON.stringify(decision)) as ProductionDecision;
+  if (issues.includes("LOUDNESS_TOO_HOT")) {
+    // Back off the loudness push: lower target and makeup, so the limiter works less hard.
+    d.master.targetLufs = Math.max(-14, d.master.targetLufs - 1.5);
+    d.master.makeupDb = Math.max(0, d.master.makeupDb - 1.5);
+    d.notes.push("retry_reduce_loudness");
+  }
+  if (issues.includes("LOUDNESS_TOO_QUIET")) {
+    d.master.targetLufs = Math.min(-9, d.master.targetLufs + 1.5);
+    d.master.makeupDb = Math.min(12, d.master.makeupDb + 1.5);
+    d.notes.push("retry_raise_loudness");
+  }
+  if (issues.includes("TRUE_PEAK_OVER")) {
+    d.master.limiterCeilingDb = Math.min(d.master.limiterCeilingDb, -1.5);
+    d.master.truePeakMarginDb = Math.max(d.master.truePeakMarginDb ?? 0.5, 1.0);
+    d.notes.push("retry_lower_ceiling");
+  }
   if (issues.includes("VOCAL_TOO_QUIET")) {
     d.mix.vocalGainDb += 3;
     d.mix.beatGainDb -= 1.5;
