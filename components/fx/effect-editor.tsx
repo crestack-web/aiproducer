@@ -493,22 +493,72 @@ function GateViz({ thresh, floor, accent }: { thresh: number; floor: number; acc
 /* Simple effects: param tables                                        */
 /* ------------------------------------------------------------------ */
 
-type P = { key: string; label: string; min: number; max: number; step?: number; def: number; log?: boolean; fmt?: (n: number) => string; size?: "sm" | "md" | "lg" };
+type P = { key: string; label: string; min: number; max: number; step?: number; def: number; log?: boolean; fmt?: (n: number) => string; size?: "sm" | "md" | "lg"; main?: string; minOn?: number; auto?: (fx: FxValues) => number };
 
+const ms = (n: number) => `${n < 10 ? n.toFixed(1) : Math.round(n)}ms`;
+const hz = (n: number) => `${fmtHz(n)}Hz`;
+const db1 = (n: number) => `${n.toFixed(1)}dB`;
+const nv = (fx: FxValues, k: string) => num(fx[k]);
+
+/** Each simple effect: its main amount first, then the detailed knobs (0 = automatic, shown as the effective value). */
 const SIMPLE: Record<string, { blurb: string; params: P[] }> = {
-  hpf: { blurb: "Removes rumble and low mud below the cutoff.", params: [{ key: "highPassHz", label: "Freq", min: 20, max: 400, step: 1, def: 80, log: true, fmt: (n) => `${fmtHz(n)}Hz`, size: "lg" }] },
-  lpf: { blurb: "Rolls off harsh top end above the cutoff.", params: [{ key: "lowPassHz", label: "Freq", min: 2000, max: 18000, step: 10, def: 12000, log: true, fmt: (n) => `${fmtHz(n)}Hz`, size: "lg" }] },
-  air: { blurb: "A high shelf around 10 kHz for breath and sparkle.", params: [{ key: "air", label: "Air", min: 0, max: 1, def: 0.3, fmt: (n) => `+${(n * 5.5).toFixed(1)}dB`, size: "lg" }] },
-  deess: { blurb: "Tames sharp S and T sounds around 6.5 kHz.", params: [{ key: "deEss", label: "Amount", min: 0, max: 1, def: 0.35, fmt: (n) => `-${(n * 14).toFixed(1)}dB`, size: "lg" }] },
+  hpf: { blurb: "Removes rumble and low mud below the cutoff. 24 dB is steeper; Reso adds a bump at the cutoff.", params: [
+    { key: "highPassHz", label: "Freq", min: 20, max: 400, step: 1, def: 80, log: true, fmt: hz, size: "lg" },
+    { key: "hpfQ", label: "Reso", min: 0.3, max: 6, step: 0.01, def: 0.707, log: true, fmt: (n) => n.toFixed(2), main: "highPassHz", minOn: 80, auto: () => 0.707 },
+    { key: "hpfSlope", label: "Slope", min: 12, max: 24, step: 12, def: 12, fmt: (n) => `${n >= 24 ? 24 : 12}dB`, main: "highPassHz", minOn: 80, auto: () => 12 },
+  ] },
+  lpf: { blurb: "Rolls off harsh top end above the cutoff.", params: [
+    { key: "lowPassHz", label: "Freq", min: 2000, max: 18000, step: 10, def: 12000, log: true, fmt: hz, size: "lg" },
+    { key: "lpfQ", label: "Reso", min: 0.3, max: 6, step: 0.01, def: 0.707, log: true, fmt: (n) => n.toFixed(2), main: "lowPassHz", minOn: 12000, auto: () => 0.707 },
+    { key: "lpfSlope", label: "Slope", min: 12, max: 24, step: 12, def: 12, fmt: (n) => `${n >= 24 ? 24 : 12}dB`, main: "lowPassHz", minOn: 12000, auto: () => 12 },
+  ] },
+  air: { blurb: "A high shelf for breath and sparkle.", params: [
+    { key: "air", label: "Air", min: 0, max: 1, def: 0.3, fmt: (n) => `+${(n * 5.5).toFixed(1)}dB`, size: "lg" },
+    { key: "airFreqHz", label: "Freq", min: 5000, max: 16000, step: 10, def: 10000, log: true, fmt: hz, main: "air", minOn: 0.3, auto: () => 10000 },
+  ] },
+  deess: { blurb: "Turns down sharp S and T sounds only when they cross the threshold.", params: [
+    { key: "deEss", label: "Amount", min: 0, max: 1, def: 0.35, fmt: (n) => `${(1 + n * 19).toFixed(1)}:1`, size: "lg" },
+    { key: "deEssFreqHz", label: "Freq", min: 3000, max: 12000, step: 10, def: 6500, log: true, fmt: hz, main: "deEss", minOn: 0.35, auto: () => 6500 },
+    { key: "deEssThreshDb", label: "Thresh", min: -60, max: -1, step: 0.5, def: -24, fmt: (n) => `${Math.round(n)}dB`, main: "deEss", minOn: 0.35, auto: (fx) => -18 - clamp(nv(fx, "deEss"), 0, 1) * 18 },
+  ] },
   denoise: { blurb: "Reduces steady background noise between and under phrases.", params: [{ key: "noiseReduce", label: "Amount", min: 0, max: 1, def: 0.35, fmt: pct, size: "lg" }] },
-  limiter: { blurb: "Catches peaks so the track stays controlled.", params: [{ key: "limiter", label: "Amount", min: 0, max: 1, def: 0.4, fmt: (n) => `${(-2 - n * 8).toFixed(1)}dB`, size: "lg" }] },
-  chorus: { blurb: "Slow pitch movement for width and shimmer.", params: [{ key: "chorus", label: "Depth", min: 0, max: 1, def: 0.3, fmt: pct, size: "lg" }] },
-  doubler: { blurb: "A tight synthetic double for a thicker vocal.", params: [{ key: "doubler", label: "Amount", min: 0, max: 1, def: 0.35, fmt: pct, size: "lg" }] },
-  width: { blurb: "Spreads the track across the stereo field.", params: [{ key: "width", label: "Width", min: 0, max: 1, def: 0.3, fmt: pct, size: "lg" }] },
+  limiter: { blurb: "Pushes the track into a ceiling it can never go over.", params: [
+    { key: "limiter", label: "Amount", min: 0, max: 1, def: 0.4, fmt: pct, size: "lg" },
+    { key: "limInputDb", label: "Input", min: 0, max: 18, step: 0.5, def: 0, fmt: (n) => `+${n.toFixed(1)}dB`, main: "limiter", minOn: 0.4 },
+    { key: "limCeilingDb", label: "Ceiling", min: -24, max: -0.1, step: 0.1, def: -1, fmt: db1, main: "limiter", minOn: 0.4, auto: (fx) => -1.2 - (1 - clamp(nv(fx, "limiter"), 0, 1)) * 2 },
+    { key: "limReleaseMs", label: "Release", min: 5, max: 1000, step: 1, def: 80, log: true, fmt: ms, main: "limiter", minOn: 0.4, auto: () => 80 },
+  ] },
+  chorus: { blurb: "A modulated copy for shimmer and movement.", params: [
+    { key: "chorus", label: "Mix", min: 0, max: 1, def: 0.3, fmt: pct, size: "lg" },
+    { key: "chorusRateHz", label: "Rate", min: 0.05, max: 8, step: 0.01, def: 0.85, log: true, fmt: (n) => `${n.toFixed(2)}Hz`, main: "chorus", minOn: 0.3, auto: () => 0.85 },
+    { key: "chorusDepthMs", label: "Depth", min: 0.2, max: 10, step: 0.1, def: 3.5, fmt: ms, main: "chorus", minOn: 0.3, auto: () => 3.5 },
+  ] },
+  doubler: { blurb: "Two delayed copies panned left and right for a thicker vocal.", params: [
+    { key: "doubler", label: "Mix", min: 0, max: 1, def: 0.35, fmt: pct, size: "lg" },
+    { key: "doublerSpreadMs", label: "Spread", min: 4, max: 45, step: 0.5, def: 18, fmt: ms, main: "doubler", minOn: 0.35, auto: () => 18 },
+    { key: "doublerWidth", label: "Width", min: 0.01, max: 1, def: 0.7, fmt: pct, main: "doubler", minOn: 0.35, auto: () => 0.7 },
+  ] },
+  width: { blurb: "Mid/side width for stereo parts; Spread adds a short Haas delay so mono vocals widen too.", params: [
+    { key: "width", label: "Width", min: 0, max: 1, def: 0.3, fmt: (n) => `${Math.round(100 + n * 150)}%`, size: "lg" },
+    { key: "widthHaasMs", label: "Spread", min: 0, max: 30, step: 0.5, def: 0, fmt: (n) => (n < 0.1 ? "Off" : ms(n)) },
+  ] },
   cleanup: { blurb: "Closes small gaps between phrases on Produce and export.", params: [{ key: "phraseCleanup", label: "Tighten", min: 0, max: 1, def: 0.4, fmt: pct, size: "lg" }] },
-  telephone: { blurb: "Band-limits the track for a phone or radio sound.", params: [{ key: "telephone", label: "Amount", min: 0, max: 1, def: 0.6, fmt: pct, size: "lg" }] },
-  slap: { blurb: "A single short echo for an old-school slap.", params: [{ key: "slapDelay", label: "Mix", min: 0, max: 1, def: 0.3, fmt: pct, size: "lg" }] },
-  plate: { blurb: "A dense, bright plate-style space.", params: [{ key: "plateReverb", label: "Mix", min: 0, max: 1, def: 0.3, fmt: pct, size: "lg" }] },
+  telephone: { blurb: "Band-limits the track for a phone or radio sound.", params: [
+    { key: "telephone", label: "Amount", min: 0, max: 1, def: 0.6, fmt: pct, size: "lg" },
+    { key: "telLowHz", label: "Low", min: 150, max: 2000, step: 1, def: 670, log: true, fmt: hz, main: "telephone", minOn: 0.6, auto: (fx) => 400 + clamp(nv(fx, "telephone"), 0, 1) * 450 },
+    { key: "telHighHz", label: "High", min: 1000, max: 8000, step: 10, def: 3900, log: true, fmt: hz, main: "telephone", minOn: 0.6, auto: (fx) => 2500 + (1 - clamp(nv(fx, "telephone"), 0, 1)) * 3500 },
+  ] },
+  slap: { blurb: "A short echo for an old-school slap; Feedback adds repeats.", params: [
+    { key: "slapDelay", label: "Mix", min: 0, max: 1, def: 0.3, fmt: pct, size: "lg" },
+    { key: "slapTimeMs", label: "Time", min: 30, max: 250, step: 1, def: 75, fmt: ms, main: "slapDelay", minOn: 0.3, auto: () => 75 },
+    { key: "slapFeedback", label: "Feedback", min: 0, max: 0.7, def: 0, fmt: pct, main: "slapDelay", minOn: 0.3 },
+  ] },
+  plate: { blurb: "A dense, bright plate-style space.", params: [
+    { key: "plateReverb", label: "Mix", min: 0, max: 1, def: 0.3, fmt: pct, size: "lg" },
+    { key: "plateDecay", label: "Decay", min: 0.01, max: 1, def: 0.5, fmt: pct, main: "plateReverb", minOn: 0.3, auto: () => 0.5 },
+    { key: "plateDamping", label: "Damping", min: 0.01, max: 1, def: 0.3, fmt: pct, main: "plateReverb", minOn: 0.3, auto: () => 0.3 },
+    { key: "platePreDelayMs", label: "Pre", min: 0, max: 120, step: 1, def: 0, fmt: ms, main: "plateReverb", minOn: 0.3 },
+  ] },
 };
 
 /** Keys owned by each effect (used by Reset). */
@@ -517,7 +567,7 @@ const OWNED: Record<string, FxValues> = {
   eq: { eqLowDb: 0, eqMidDb: 0, eqHighDb: 0, eqLowFreq: 0, eqMidFreq: 0, eqMidQ: 0, eqHighFreq: 0 },
   reverb: { reverb: 0.3, revDecay: 0, revDamping: 0, revPreDelayMs: 0, revLowCutHz: 0, revHighCutHz: 0 },
   delay: { delay: 0.25, delayTimeMs: 0, delayFeedback: 0 },
-  gate: { gate: 0.3, noiseReduce: 0 },
+  gate: { gate: 0.3, gateThreshDb: 0, gateRangeDb: 0, gateAttackMs: 0, gateHoldMs: 0, gateReleaseMs: 0 },
   sat: { saturation: 0.3, satMode: 0, satTilt: 0, satBias: 0, satMix: 1, satCutoff: 0.5, satOut: 0.7 },
 };
 
@@ -696,14 +746,19 @@ export default function EffectEditor(props: EffectEditorProps) {
       </div>
     );
   } else if (id === "gate") {
-    const th = v("gate");
-    const floor = v("noiseReduce");
+    const g = clamp(v("gate"), 0, 1);
+    const thDb = v("gateThreshDb") < 0 ? v("gateThreshDb") : -52 + g * 34;
+    const rangeDb = v("gateRangeDb") < 0 ? v("gateRangeDb") : 20 * Math.log10(Math.max(0.008, 0.14 * (1 - g)));
     body = (
       <div className="ap-fx-split">
-        <GateViz thresh={th} floor={floor} accent={accent} />
-        <div className="ap-fx-rack">
-          {K({ k: "gate", label: "Thresh", value: th, min: 0, max: 1, def: 0.3, size: "lg", showValue: true, format: pct })}
-          {K({ k: "noiseReduce", label: "Floor", value: floor, min: 0, max: 1, def: 0, size: "lg", format: pct })}
+        <GateViz thresh={clamp((thDb + 60) / 55, 0, 1)} floor={clamp(1 + rangeDb / 60, 0, 1)} accent={accent} />
+        <div className="ap-fx-knobs3">
+          {K({ k: "gateThreshDb", main: "gate", minOn: 0.3, label: "Thresh", value: clamp(thDb, -90, -5), min: -90, max: -5, step: 0.5, def: -42, showValue: true, format: (n) => `${Math.round(n)}dB` })}
+          {K({ k: "gateRangeDb", main: "gate", minOn: 0.3, label: "Range", value: clamp(rangeDb, -90, -1), min: -90, max: -1, step: 0.5, def: -20, format: (n) => `${Math.round(n)}dB` })}
+          {K({ k: "gate", label: "Amount", value: g, min: 0, max: 1, def: 0.3, format: pct })}
+          {K({ k: "gateAttackMs", main: "gate", minOn: 0.3, label: "Attack", value: v("gateAttackMs") > 0 ? v("gateAttackMs") : 2, min: 0.1, max: 100, step: 0.1, def: 2, log: true, format: ms })}
+          {K({ k: "gateHoldMs", main: "gate", minOn: 0.3, label: "Hold", value: v("gateHoldMs") > 0 ? v("gateHoldMs") : 40, min: 1, max: 1000, step: 1, def: 40, log: true, format: ms })}
+          {K({ k: "gateReleaseMs", main: "gate", minOn: 0.3, label: "Release", value: v("gateReleaseMs") > 0 ? v("gateReleaseMs") : 120, min: 5, max: 2000, step: 1, def: 120, log: true, format: ms })}
         </div>
       </div>
     );
@@ -738,8 +793,12 @@ export default function EffectEditor(props: EffectEditorProps) {
     const s = SIMPLE[id];
     body = (
       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12, padding: "6px 0 2px" }}>
-        <div style={{ display: "flex", gap: 22, justifyContent: "center" }}>
-          {s.params.map((p) => K({ k: p.key, label: p.label, value: v(p.key, 0), min: p.min, max: p.max, step: p.step, def: p.def, log: p.log, size: p.size, showValue: true, format: p.fmt }))}
+        <div style={{ display: "flex", gap: 18, justifyContent: "center", flexWrap: "wrap", alignItems: "center" }}>
+          {s.params.map((p, i) => {
+            const raw = v(p.key, 0);
+            const value = p.auto && (raw === 0 || (p.key.endsWith("Db") && raw >= 0)) ? p.auto(fx) : raw;
+            return K({ k: p.key, main: p.main, minOn: p.minOn, label: p.label, value: clamp(value, p.min, p.max), min: p.min, max: p.max, step: p.step, def: p.def, log: p.log, size: p.size ?? (i === 0 ? "lg" : "md"), showValue: true, format: p.fmt });
+          })}
         </div>
         <p style={{ margin: 0, fontSize: 12, color: MUTED, textAlign: "center", maxWidth: 320, lineHeight: 1.45 }}>{s.blurb}</p>
       </div>
@@ -755,7 +814,7 @@ export default function EffectEditor(props: EffectEditorProps) {
         ? { t: "Live preview · final on Produce", c: "#FBBF24" }
         : { t: "Live", c: "#34D399" };
 
-  const resetPatch = OWNED[id] || (SIMPLE[id] ? Object.fromEntries(SIMPLE[id].params.map((p) => [p.key, p.def])) : null);
+  const resetPatch = OWNED[id] || (SIMPLE[id] ? Object.fromEntries(SIMPLE[id].params.map((p, i) => [p.key, i === 0 ? p.def : 0])) : null);
 
   return (
     <div style={{ background: PANEL, borderRadius: 18, border: "1px solid rgba(255,255,255,0.08)", overflow: "hidden" }}>

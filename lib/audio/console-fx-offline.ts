@@ -17,6 +17,8 @@ import {
 } from "@/lib/ap-engine/dsp";
 import type { PcmStereo, EqBand } from "@/lib/ap-engine/types";
 import { closePhraseGapsStereo } from "@/lib/audio/phrase-cleanup";
+import { resolveFx, type DetailFxParams } from "@/lib/audio/fx-resolve";
+import { renderFxMirror, mirrorIsNeutral, gateLinked } from "@/lib/audio/fx-offline-mirror";
 import {
   sampleTrackAutomation,
   type FxAutomationDoc,
@@ -24,7 +26,13 @@ import {
 } from "@/lib/ap-engine/fx-automation";
 
 /** Console Track FX shape (matches producer-view / recording_tasks.track_fx) */
-export type ConsoleTrackFx = {
+export type ConsoleTrackFx = Partial<DetailFxParams> & {
+  satMode?: number;
+  satTilt?: number;
+  satBias?: number;
+  satMix?: number;
+  satCutoff?: number;
+  satOut?: number;
   gainDb?: number;
   pan?: number;
   eqLowDb?: number;
@@ -155,40 +163,23 @@ function addDelayStereo(pcm: PcmStereo, mix: number, ms = 120): void {
 
 /**
  * Apply full Console track FX to stereo PCM (Produce + shared offline path).
+ * Produce-only cleanup first, then the offline mirror of the live Console graph so
+ * the produced song matches what the artist heard while mixing.
  */
 export function applyConsoleTrackFx(
   pcm: PcmStereo,
   fx: ConsoleTrackFx | null | undefined
 ): void {
   if (!fx) return;
-  const has =
-    Math.abs(n(fx, "gainDb")) > 0.05 ||
-    Math.abs(n(fx, "eqLowDb")) > 0.05 ||
-    Math.abs(n(fx, "eqMidDb")) > 0.05 ||
-    Math.abs(n(fx, "eqHighDb")) > 0.05 ||
-    n(fx, "compress") > 0.02 ||
-    n(fx, "reverb") > 0.02 ||
-    n(fx, "delay") > 0.02 ||
-    n(fx, "saturation") > 0.02 ||
-    Math.abs(n(fx, "pan")) > 0.02 ||
-    n(fx, "width") > 0.02 ||
-    n(fx, "air") > 0.02 ||
-    n(fx, "rotorMix") > 0.02 ||
-    n(fx, "springMix") > 0.02 ||
-    n(fx, "deEss") > 0.02 ||
-    n(fx, "gate") > 0.02 ||
+  const raw = fx as Record<string, unknown>;
+  const produceOnly =
     n(fx, "noiseReduce") > 0.02 ||
     n(fx, "phraseCleanup") > 0.02 ||
+    n(fx, "gate") > 0.02 ||
     n(fx, "voiceChanger") > 0.02 ||
-    n(fx, "highPassHz") > 20 ||
-    n(fx, "chorus") > 0.02 ||
-    n(fx, "doubler") > 0.02 ||
-    n(fx, "plateReverb") > 0.02 ||
-    n(fx, "slapDelay") > 0.02 ||
-    n(fx, "telephone") > 0.02 ||
-    n(fx, "limiter") > 0.02 ||
-    n(fx, "lowPassHz") > 500;
-  if (!has) return;
+    n(fx, "rotorMix") > 0.02 ||
+    n(fx, "springMix") > 0.02;
+  if (!produceOnly && mirrorIsNeutral(raw)) return;
 
   // Cleanup / produce-only first (full clip)
   if (n(fx, "noiseReduce") > 0.02) {
@@ -196,25 +187,22 @@ export function applyConsoleTrackFx(
     spectralNoiseReduceInPlace(pcm.right, pcm.sampleRate, n(fx, "noiseReduce"));
   }
   if (n(fx, "phraseCleanup") > 0.02) {
-    const cleaned = closePhraseGapsStereo(
-      pcm.left,
-      pcm.right,
-      pcm.sampleRate,
-      n(fx, "phraseCleanup")
-    );
+    const cleaned = closePhraseGapsStereo(pcm.left, pcm.right, pcm.sampleRate, n(fx, "phraseCleanup"));
     const len = pcm.left.length;
     pcm.left.fill(0);
     pcm.right.fill(0);
     pcm.left.set(cleaned.left.subarray(0, Math.min(len, cleaned.left.length)));
     pcm.right.set(cleaned.right.subarray(0, Math.min(len, cleaned.right.length)));
   }
-  if (n(fx, "gate") > 0.02) {
-    const gt = n(fx, "gate");
-    // Align closer to client preview-clean residual (was leaving ~10–20% noise in gaps)
-    const thr = -52 + gt * 34;
-    const residual = Math.max(0.008, 0.14 * (1 - gt));
-    gateInPlace(pcm.left, pcm.sampleRate, thr, residual);
-    gateInPlace(pcm.right, pcm.sampleRate, thr, residual);
+  const r = resolveFx(raw);
+  if (r.gateOn) {
+    gateLinked([pcm.left, pcm.right], pcm.sampleRate, {
+      threshDb: r.gateThreshDb,
+      attackMs: r.gateAttackMs,
+      holdMs: r.gateHoldMs,
+      releaseMs: r.gateReleaseMs,
+      rangeDb: r.gateRangeDb,
+    });
   }
   if (n(fx, "voiceChanger") > 0.02) {
     applyVoiceChangerStereo(pcm.left, pcm.right, pcm.sampleRate, {
@@ -224,77 +212,7 @@ export function applyConsoleTrackFx(
     });
   }
 
-  const bands: EqBand[] = [];
-  if (Math.abs(n(fx, "eqLowDb")) > 0.05) {
-    bands.push({
-      type: "lowshelf",
-      freq: 200,
-      gainDb: Math.max(-12, Math.min(12, n(fx, "eqLowDb"))),
-      q: 0.7,
-    });
-  }
-  if (Math.abs(n(fx, "eqMidDb")) > 0.05) {
-    bands.push({
-      type: "peak",
-      freq: 1200,
-      gainDb: Math.max(-12, Math.min(12, n(fx, "eqMidDb"))),
-      q: 0.9,
-    });
-  }
-  if (Math.abs(n(fx, "eqHighDb")) > 0.05) {
-    bands.push({
-      type: "highshelf",
-      freq: 6000,
-      gainDb: Math.max(-12, Math.min(12, n(fx, "eqHighDb"))),
-      q: 0.7,
-    });
-  }
-  if (n(fx, "air") > 0.02) {
-    bands.push({
-      type: "highshelf",
-      freq: 10000,
-      gainDb: Math.min(6, n(fx, "air") * 5.5),
-      q: 0.7,
-    });
-  }
-  if (bands.length) applyEqStereo(pcm, bands);
-
-  if (n(fx, "highPassHz") > 20) {
-    highPassInPlace(pcm.left, pcm.sampleRate, Math.min(400, n(fx, "highPassHz")));
-    highPassInPlace(pcm.right, pcm.sampleRate, Math.min(400, n(fx, "highPassHz")));
-  }
-  if (n(fx, "lowPassHz") > 500) {
-    applyEqStereo(pcm, [
-      { type: "lowpass", freq: Math.min(16000, n(fx, "lowPassHz")), gainDb: 0, q: 0.7 },
-    ]);
-  }
-  if (n(fx, "telephone") > 0.02) {
-    const a = Math.min(1, n(fx, "telephone"));
-    highPassInPlace(pcm.left, pcm.sampleRate, 400 + a * 400);
-    highPassInPlace(pcm.right, pcm.sampleRate, 400 + a * 400);
-    applyEqStereo(pcm, [
-      { type: "highshelf", freq: 2800, gainDb: -8 * a, q: 0.7 },
-    ]);
-  }
-
-  if (n(fx, "deEss") > 0.02) {
-    deEssInPlace(pcm.left, pcm.sampleRate, n(fx, "deEss"));
-    deEssInPlace(pcm.right, pcm.sampleRate, n(fx, "deEss"));
-  }
-  if (n(fx, "compress") > 0.02) {
-    compressStereo(pcm, {
-      thresholdDb: -12 - n(fx, "compress") * 28,
-      ratio: 1 + n(fx, "compress") * 10,
-      attackMs: 12,
-      releaseMs: 80,
-      makeupDb: 0,
-    });
-  }
-  if (n(fx, "saturation") > 0.02) {
-    const amt = Math.max(0, Math.min(1, n(fx, "saturation"))) * 0.35;
-    saturateInPlace(pcm.left, amt);
-    saturateInPlace(pcm.right, amt);
-  }
+  // Produce-only colour (no live equivalent) before the mirrored chain
   if (n(fx, "rotorMix") > 0.02) {
     applyRotorGlow(pcm, {
       mix: n(fx, "rotorMix"),
@@ -313,48 +231,9 @@ export function applyConsoleTrackFx(
       mod: n(fx, "springMod") || 0.2,
     });
   }
-  if (n(fx, "reverb") > 0.02) {
-    addReverbStereo(pcm, Math.max(0, Math.min(0.55, n(fx, "reverb") * 0.4)));
-  }
-  if (n(fx, "delay") > 0.02) {
-    addDelayStereo(pcm, Math.max(0, Math.min(0.45, n(fx, "delay") * 0.35)));
-  }
-  if (n(fx, "slapDelay") > 0.02) {
-    addDelayStereo(pcm, Math.max(0, Math.min(0.35, n(fx, "slapDelay") * 0.28)), 75);
-  }
-  if (n(fx, "plateReverb") > 0.02) {
-    addReverbStereo(pcm, Math.max(0, Math.min(0.5, n(fx, "plateReverb") * 0.42)));
-  }
-  if (n(fx, "chorus") > 0.02) {
-    applyRotorGlow(pcm, {
-      mix: n(fx, "chorus") * 0.55,
-      speed: 0.4,
-      depth: 0.35,
-      warmth: 0.25,
-      fast: 0,
-    });
-  }
-  if (n(fx, "doubler") > 0.02) {
-    applyRotorGlow(pcm, {
-      mix: n(fx, "doubler") * 0.4,
-      speed: 0.15,
-      depth: 0.5,
-      warmth: 0.2,
-      fast: 0,
-    });
-    applyWidth(pcm, Math.min(0.7, 0.25 + n(fx, "doubler") * 0.4), 0);
-  }
-  if (n(fx, "limiter") > 0.02) {
-    limitStereo(pcm, -1.2 - (1 - n(fx, "limiter")) * 2);
-  }
-  if (Math.abs(n(fx, "gainDb")) > 0.05) {
-    applyGainStereo(pcm, dbToGain(Math.max(-12, Math.min(12, n(fx, "gainDb")))));
-  }
-  const w = Math.max(0, Math.min(1, n(fx, "width")));
-  const pan = Math.max(-1, Math.min(1, n(fx, "pan")));
-  if (w > 0.02 || Math.abs(pan) > 0.02) {
-    applyWidth(pcm, Math.max(0.05, w * 0.85), pan);
-  }
+
+  // Everything the Console plays live, rendered with the same topology and settings
+  renderFxMirror(pcm, raw);
 }
 
 /**

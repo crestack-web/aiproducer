@@ -75,6 +75,8 @@ import {
 import { forceDownloadFromApi } from "@/lib/download-audio";
 import { bounceSessionToWavDetailed, downloadBlob } from "@/lib/client/session-bounce";
 import { processPreviewBuffer } from "@/lib/audio/preview-clean";
+import { DEFAULT_DETAIL_FX, resolveFx, type DetailFxParams } from "@/lib/audio/fx-resolve";
+import { gateLinked } from "@/lib/audio/fx-offline-mirror";
 import { ApPaywall } from "@/components/ap-paywall";
 import { produceReadinessFromTasks } from "@/lib/production/readiness";
 import type { PlanTaskRow } from "@/lib/plan";
@@ -187,9 +189,10 @@ export type TrackFx = {
   eqMidFreq: number;
   eqMidQ: number;
   eqHighFreq: number;
-};
+} & DetailFxParams;
 
 export const DEFAULT_TRACK_FX: TrackFx = {
+  ...DEFAULT_DETAIL_FX,
   gainDb: 0,
   eqLowDb: 0,
   eqMidDb: 0,
@@ -5510,12 +5513,31 @@ export function ProducerView({
       let playBuf = sourceBuf;
       try {
         if ((Number(spec.fx.gate) || 0) > 0.02 || (Number(spec.fx.noiseReduce) || 0) > 0.02) {
+          // Denoise via the preview cleaner; de-ess runs in the live graph and the gate
+          // uses the same detailed gate Produce uses, so the two match.
           playBuf = processPreviewBuffer(ctx, sourceBuf, {
-            gate: Number(spec.fx.gate) || 0,
+            gate: 0,
             noiseReduce: Number(spec.fx.noiseReduce) || 0,
-            deEss: Number(spec.fx.deEss) || 0,
+            deEss: 0,
             phraseCleanup: Number(spec.fx.phraseCleanup) || 0,
           });
+          const rg = resolveFx(spec.fx as unknown as Record<string, unknown>);
+          if (rg.gateOn) {
+            if (playBuf === sourceBuf) {
+              const copy = ctx.createBuffer(sourceBuf.numberOfChannels, sourceBuf.length, sourceBuf.sampleRate);
+              for (let c = 0; c < sourceBuf.numberOfChannels; c++) copy.copyToChannel(sourceBuf.getChannelData(c), c);
+              playBuf = copy;
+            }
+            const chans: Float32Array[] = [];
+            for (let c = 0; c < playBuf.numberOfChannels; c++) chans.push(playBuf.getChannelData(c));
+            gateLinked(chans, playBuf.sampleRate, {
+              threshDb: rg.gateThreshDb,
+              attackMs: rg.gateAttackMs,
+              holdMs: rg.gateHoldMs,
+              releaseMs: rg.gateReleaseMs,
+              rangeDb: rg.gateRangeDb,
+            });
+          }
         }
       } catch { playBuf = sourceBuf; }
 

@@ -1,16 +1,19 @@
 /**
- * Live Web Audio Track FX graph — parameter ranges match TrackFx / applyConsoleTrackFx.
+ * Live Web Audio Track FX graph.
  *
- * Capability honesty:
- * - Full live: gain, pan, HPF, LPF, EQ, air, compress, delay, slap, multi-tap space
- * - Approximate live: saturation (WaveShaper), de-ess (static HF peak cut),
- *   plate (extra multi-tap), chorus/doubler (LFO delay), limiter (soft-clip + compressor),
- *   width (stereo pan spread proxy, NOT true mid/side)
- * - Live buffer preprocess (startPlayback): gate, noiseReduce
- * - Produce-only (ignored in live apply): rotor*, spring*
+ * Every knob is resolved through lib/audio/fx-resolve.ts, and Produce renders the
+ * same topology offline (lib/audio/fx-offline-mirror.ts), so what you hear while
+ * mixing is what the produced song gets.
+ *
+ * - Live graph: gain, pan, HPF/LPF (12/24 dB, resonance), telephone, 3-band EQ + air,
+ *   dynamic de-esser, distortion (6 modes, tone, wet/dry), compressor, delay, slap,
+ *   reverb, plate, chorus, doubler, true mid/side width + Haas spread, limiter
+ * - Live buffer pre-process (startPlayback): gate, noiseReduce
+ * - Produce-only: phraseCleanup, voice changer, rotor*, spring*
  */
+import { DETAIL_FX_KEYS, resolveFx, satTransfer, satGains, type DetailFxParams } from "@/lib/audio/fx-resolve";
 
-export type LiveFxParams = {
+export type LiveFxParams = DetailFxParams & {
   gainDb: number;
   pan: number;
   eqLowDb: number;
@@ -19,7 +22,6 @@ export type LiveFxParams = {
   air: number;
   compress: number;
   saturation: number;
-  /** Distortion editor — mode 0 Soft … 5 Crush */
   satMode: number;
   satTilt: number;
   satBias: number;
@@ -38,39 +40,12 @@ export type LiveFxParams = {
   chorus: number;
   doubler: number;
   limiter: number;
-  /** Produce-only — ignored in live graph */
   gate: number;
   noiseReduce: number;
-  /** Produce/Export — close gaps between phrases */
   phraseCleanup: number;
   voiceChanger: number;
   voicePitchSemis: number;
   voiceCharacter: number;
-  // —— Detailed editor params (0 / unset = use the simple amount mapping) ——
-  /** Compressor threshold dB (-60…0); 0 = derive from `compress` */
-  compThreshDb: number;
-  /** Compressor ratio (1…20); 0 = derive from `compress` */
-  compRatio: number;
-  compKneeDb: number;
-  compAttackMs: number;
-  compReleaseMs: number;
-  compMakeupDb: number;
-  /** Reverb decay 0–1 (tail length); 0 = default */
-  revDecay: number;
-  /** Reverb damping 0–1 (darker tail) */
-  revDamping: number;
-  revPreDelayMs: number;
-  revLowCutHz: number;
-  revHighCutHz: number;
-  /** Delay time ms (20…1200); 0 = default 280 ms */
-  delayTimeMs: number;
-  /** Delay feedback 0–0.9; 0 = default */
-  delayFeedback: number;
-  /** EQ band frequencies / Q; 0 = defaults (200 Hz, 1.2 kHz Q 0.9, 5 kHz) */
-  eqLowFreq: number;
-  eqMidFreq: number;
-  eqMidQ: number;
-  eqHighFreq: number;
 };
 
 export type LiveFxCapability =
@@ -93,14 +68,14 @@ export const LIVE_FX_CAPABILITY: Record<string, LiveFxCapability> = {
   compress: "live",
   delay: "live",
   slapDelay: "live",
-  reverb: "approximate", // multi-tap, not IR
-  plateReverb: "approximate", // denser multi-tap, not plate IR
-  saturation: "approximate", // WaveShaper drive
-  deEss: "approximate", // static HF attenuation, not dynamic de-esser
-  chorus: "approximate",
-  doubler: "approximate",
-  limiter: "approximate", // soft-clip + compressor, not brick-wall look-ahead
-  width: "approximate", // stereo balance proxy, not M/S
+  reverb: "live",
+  plateReverb: "live",
+  saturation: "live",
+  deEss: "live",
+  chorus: "live",
+  doubler: "live",
+  limiter: "live",
+  width: "live",
   gate: "live",
   noiseReduce: "live",
   phraseCleanup: "produce_only",
@@ -132,455 +107,341 @@ function clamp(n: number, a: number, b: number) {
   return Math.max(a, Math.min(b, n));
 }
 
-/** Soft-clip waveshaper curve for genuine nonlinear saturation.
- * Returns ArrayBuffer-backed curve so WaveShaperNode.curve typechecks under TS 5.x DOM.
- */
-/**
- * Distortion transfer curves — Soft / Hard / Fold / Asym / Sine / Crush.
- * amount = drive 0–1; mode 0–5; tilt/bias shape the transfer.
- */
-function makeSatCurve(
-  amount: number,
-  mode = 0,
-  tilt = 0,
-  bias = 0
-): Float32Array<ArrayBuffer> {
-  const n = 256;
+/** Distortion curve for the WaveShaper — same transfer Produce uses. */
+function makeSatCurve(amount: number, mode = 0, tilt = 0, bias = 0): Float32Array<ArrayBuffer> {
+  const n = 1024;
   const curve = new Float32Array(new ArrayBuffer(n * 4)) as Float32Array<ArrayBuffer>;
-  const a = Math.max(0, Math.min(1, amount));
-  const m = Math.max(0, Math.min(5, Math.round(mode)));
-  const t = Math.max(-1, Math.min(1, tilt));
-  const b = Math.max(-1, Math.min(1, bias));
-  const drive = 1 + a * 14;
   for (let i = 0; i < n; i++) {
-    let x = (i * 2) / (n - 1) - 1;
-    // Linear when off — critical so clean tracks are not distorted
-    if (a < 0.02) {
-      curve[i] = x;
-      continue;
-    }
-    // Tilt: HF-ish emphasis on positive half (simple polarity weight)
-    x = x + t * 0.25 * x * x * Math.sign(x || 1);
-    x = x + b * 0.35;
-    let y: number;
-    switch (m) {
-      case 1: // Hard
-        y = Math.max(-1, Math.min(1, x * drive));
-        break;
-      case 2: // Fold
-        y = Math.sin(x * drive * Math.PI * 0.5);
-        break;
-      case 3: // Asym
-        y = x >= 0 ? Math.tanh(x * drive) : Math.tanh(x * drive * 0.55);
-        break;
-      case 4: // Sine
-        y = Math.sin(x * Math.PI * (0.5 + a * 1.2));
-        break;
-      case 5: // Crush (bitcrush-ish quantize)
-        {
-          const steps = Math.max(2, Math.round(16 - a * 12));
-          const crushed = Math.round(x * steps) / steps;
-          y = Math.tanh(crushed * drive);
-        }
-        break;
-      default: // Soft
-        y = Math.tanh(x * drive);
-        break;
-    }
-    curve[i] = Math.max(-1, Math.min(1, y));
+    const x = (i * 2) / (n - 1) - 1;
+    curve[i] = satTransfer(x, amount, mode, tilt, bias);
   }
   return curve;
 }
 
+/** Web Audio lowpass/highpass Q is resonance in dB; our knobs use linear Q. */
+export function linearQToDb(q: number): number {
+  return 20 * Math.log10(Math.max(0.05, q));
+}
+
 /**
- * Graph order (matches Produce intent):
- * HPF → LPF → EQ → air → static HF cut → WaveShaper sat → compressor
- * → dry + delay + slap + multi-tap space + chorus → width → soft limit → gain → pan
+ * Web Audio's DynamicsCompressor adds automatic make-up gain (spec: fullRangeGain^-0.6).
+ * Produce has none, so live cancels it to keep the two levels matched.
+ */
+export function compressorMakeupCompensation(threshDb: number, ratio: number): number {
+  const fullRangeDb = threshDb + (0 - threshDb) / Math.max(1, ratio);
+  return Math.pow(10, (0.6 * fullRangeDb) / 20);
+}
+
+/** DynamicsCompressor look-ahead (Chromium/WebKit: 6 ms). */
+export const COMPRESSOR_LOOKAHEAD_S = 0.006;
+
+/**
+ * Graph order (Produce mirrors it):
+ * HPF x2 → LPF x2 → EQ → air → de-ess → distortion (dry/wet) → compressor
+ * → dry (mid/side width + Haas) + delay + slap + reverb + plate + chorus + doubler
+ * → limiter → gain → pan
  */
 export function createLiveTrackFxGraph(
   ctx: AudioContext | OfflineAudioContext
 ): LiveFxHandles {
-  const hpf = ctx.createBiquadFilter();
-  hpf.type = "highpass";
-  hpf.frequency.value = 20;
-  hpf.Q.value = 0.7;
+  const nyq = ctx.sampleRate / 2;
+  const nodes: AudioNode[] = [];
+  const G = (v = 1) => { const g = ctx.createGain(); g.gain.value = v; nodes.push(g); return g; };
+  const F = (type: BiquadFilterType, f: number, q?: number) => {
+    const b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; if (q !== undefined) b.Q.value = q; nodes.push(b); return b;
+  };
+  const D = (max: number, t = 0) => { const d = ctx.createDelay(max); d.delayTime.value = t; nodes.push(d); return d; };
+  /** Whole-sample delay so feedback loops don't lose top end to interpolation (matches Produce). */
+  const S = (t: number) => Math.round(t * ctx.sampleRate) / ctx.sampleRate;
 
-  const lpf = ctx.createBiquadFilter();
-  lpf.type = "lowpass";
-  lpf.frequency.value = 18000;
-  lpf.Q.value = 0.7;
+  // —— Tone ——
+  const hpf = F("highpass", 10, linearQToDb(0.707));
+  const hpf2 = F("highpass", 10, linearQToDb(0.707));
+  const lpf = F("lowpass", Math.min(22000, nyq * 0.95), linearQToDb(0.707));
+  const lpf2 = F("lowpass", Math.min(22000, nyq * 0.95), linearQToDb(0.707));
+  const low = F("lowshelf", 200);
+  const mid = F("peaking", 1200, 0.9);
+  const high = F("highshelf", 5000);
+  const airF = F("highshelf", 10000);
 
-  const low = ctx.createBiquadFilter();
-  low.type = "lowshelf";
-  low.frequency.value = 200;
-  const mid = ctx.createBiquadFilter();
-  mid.type = "peaking";
-  mid.frequency.value = 1200;
-  mid.Q.value = 0.9;
-  const high = ctx.createBiquadFilter();
-  high.type = "highshelf";
-  high.frequency.value = 5000;
-  const airF = ctx.createBiquadFilter();
-  airF.type = "highshelf";
-  airF.frequency.value = 10000;
+  // —— Dynamic de-esser: out = x − band + compress(band) ——
+  const deIn = G(1);
+  const deDirect = G(1);
+  const deDry = G(0);
+  const deBp = F("bandpass", 6500, 1.4);
+  const deNeg = G(0);
+  const deSum = G(1);
+  const deLat = D(0.05, COMPRESSOR_LOOKAHEAD_S);
+  const deComp = ctx.createDynamicsCompressor();
+  deComp.threshold.value = 0; deComp.ratio.value = 1; deComp.knee.value = 0;
+  deComp.attack.value = 0.002; deComp.release.value = 0.06;
+  nodes.push(deComp);
+  const deCompG = G(0);
+  const deOut = G(1);
 
-  // Static HF attenuation (labeled approximate de-ess — not dynamic)
-  const deess = ctx.createBiquadFilter();
-  deess.type = "peaking";
-  deess.frequency.value = 6500;
-  deess.Q.value = 2.2;
-  deess.gain.value = 0;
-
+  // —— Distortion (parallel dry/wet) ——
+  const satDry = G(1);
+  const satDrive = G(1);
   const shaper = ctx.createWaveShaper();
   shaper.curve = makeSatCurve(0);
-  shaper.oversample = "2x";
-  const satDrive = ctx.createGain();
-  satDrive.gain.value = 1;
-  const satPost = ctx.createGain();
-  satPost.gain.value = 1;
+  shaper.oversample = "none"; // matches Produce exactly; 2x added latency that comb-filtered the dry/wet mix
+  nodes.push(shaper);
+  const satLp = F("lowpass", Math.min(20000, nyq * 0.95), linearQToDb(0.707));
+  const satPost = G(0);
+  const satSum = G(1);
 
+  // —— Compressor ——
   const comp = ctx.createDynamicsCompressor();
-  comp.knee.value = 10;
-  comp.attack.value = 0.012;
-  comp.release.value = 0.18;
-  // Make-up gain after the compressor; feeds the dry path and every send
-  const compOut = ctx.createGain();
-  compOut.gain.value = 1;
+  comp.threshold.value = 0; comp.ratio.value = 1; comp.knee.value = 0;
+  comp.attack.value = 0.012; comp.release.value = 0.18;
+  nodes.push(comp);
+  const compOut = G(1);
 
-  // Soft peak control (not look-ahead brickwall)
-  const softLim = ctx.createWaveShaper();
-  softLim.curve = makeSatCurve(0);
-  softLim.oversample = "none";
-  const limComp = ctx.createDynamicsCompressor();
-  limComp.threshold.value = 0;
-  limComp.ratio.value = 1;
-  limComp.attack.value = 0.002;
-  limComp.release.value = 0.08;
-  limComp.knee.value = 0;
-
-  const dry = ctx.createGain();
-  dry.gain.value = 1;
-
-  const delay = ctx.createDelay(1.2);
-  delay.delayTime.value = 0.28;
-  const delayGain = ctx.createGain();
-  delayGain.gain.value = 0;
-  const delayFb = ctx.createGain();
-  delayFb.gain.value = 0;
-
-  const slap = ctx.createDelay(0.2);
-  slap.delayTime.value = 0.075;
-  const slapGain = ctx.createGain();
-  slapGain.gain.value = 0;
-
-  const revGain = ctx.createGain();
-  revGain.gain.value = 0;
-  // Reverb send shaping: pre-delay, low cut, high cut (damping), tail feedback
-  const revPre = ctx.createDelay(0.25);
-  revPre.delayTime.value = 0;
-  const revHp = ctx.createBiquadFilter();
-  revHp.type = "highpass";
-  revHp.frequency.value = 120;
-  const revLp = ctx.createBiquadFilter();
-  revLp.type = "lowpass";
-  revLp.frequency.value = 9000;
-  const revFb = ctx.createGain();
-  revFb.gain.value = 0;
-  const rev1 = ctx.createDelay(1.0);
-  rev1.delayTime.value = 0.048;
-  const rev2 = ctx.createDelay(1.0);
-  rev2.delayTime.value = 0.113;
-  const rev3 = ctx.createDelay(1.0);
-  rev3.delayTime.value = 0.227;
-  const plate = ctx.createDelay(1.0);
-  plate.delayTime.value = 0.17;
-  const plateGain = ctx.createGain();
-  plateGain.gain.value = 0;
-
-  const chDelay = ctx.createDelay(0.05);
-  chDelay.delayTime.value = 0.016;
-  const chGain = ctx.createGain();
-  chGain.gain.value = 0;
-  const chLfo = ctx.createOscillator();
-  chLfo.type = "sine";
-  chLfo.frequency.value = 0.75;
-  const chLfoGain = ctx.createGain();
-  chLfoGain.gain.value = 0.0035;
-  chLfo.connect(chLfoGain);
-  chLfoGain.connect(chDelay.delayTime);
-  try {
-    chLfo.start(0);
-  } catch {
-    /* already started */
-  }
-
-  // Width proxy: dual panners — NOT true mid/side
-  const split = ctx.createChannelSplitter(2);
   const merge = ctx.createChannelMerger(2);
-  const widthL = ctx.createGain();
-  const widthR = ctx.createGain();
-  widthL.gain.value = 1;
-  widthR.gain.value = 1;
+  nodes.push(merge);
+  const toBoth = (n: AudioNode) => { n.connect(merge, 0, 0); n.connect(merge, 0, 1); };
 
-  const gain = ctx.createGain();
+  // —— Delay ——
+  const delay = D(1.25, 0.28);
+  const delayGain = G(0);
+  const delayFb = G(0);
+  // —— Slap ——
+  const slap = D(0.3, 0.075);
+  const slapGain = G(0);
+  const slapFb = G(0);
+  // —— Reverb ——
+  const revPre = D(0.3, 0);
+  const revHp = F("highpass", 120, linearQToDb(0.707));
+  const revLp = F("lowpass", 9000, linearQToDb(0.707));
+  const rev1 = D(1, S(0.048));
+  const rev2 = D(1, S(0.113));
+  const rev3 = D(1, S(0.227));
+  const revFb = G(0);
+  const revGain = G(0);
+  // —— Plate ——
+  const platePre = D(0.2, 0);
+  const plate1 = D(0.2, S(0.037));
+  const plate2 = D(0.2, S(0.061));
+  const plateLp = F("lowpass", 12000, linearQToDb(0.707));
+  const plateFb = G(0);
+  const plateGain = G(0);
+  // —— Chorus ——
+  const chDelay = D(0.05, 0.016);
+  const chGain = G(0);
+  const chLfo = ctx.createOscillator();
+  chLfo.type = "sine"; chLfo.frequency.value = 0.85;
+  const chLfoGain = G(0.0035);
+  // —— Doubler (two voices, panned) ——
+  const dblL = D(0.08, 0.018);
+  const dblR = D(0.08, 0.0247);
+  const dblLL = G(0), dblLR = G(0), dblRR = G(0), dblRL = G(0);
+  const dblLfo = ctx.createOscillator();
+  dblLfo.type = "sine"; dblLfo.frequency.value = 0.23;
+  const dblLfoGain = G(0.0006);
+
+  // —— Dry: mid/side width + Haas ——
+  const dry = G(1);
+  const split = ctx.createChannelSplitter(2);
+  nodes.push(split);
+  const gLL = G(1), gLR = G(0), gRR = G(1), gRL = G(0);
+  const sumL = G(1), sumR = G(1);
+  const haas = D(0.05, 0);
+
+  // —— Limiter ——
+  const limIn = G(1);
+  const limComp = ctx.createDynamicsCompressor();
+  limComp.threshold.value = 0; limComp.ratio.value = 1; limComp.knee.value = 0;
+  limComp.attack.value = 0.001; limComp.release.value = 0.08;
+  nodes.push(limComp);
+  const limPost = G(1);
+
+  const gain = G(1);
   const pan = ctx.createStereoPanner();
+  nodes.push(pan);
 
   // Serial tone path
-  hpf.connect(lpf);
-  lpf.connect(low);
-  low.connect(mid);
-  mid.connect(high);
-  high.connect(airF);
-  airF.connect(deess);
-  deess.connect(satDrive);
-  satDrive.connect(shaper);
-  shaper.connect(satPost);
-  satPost.connect(comp);
-  comp.connect(compOut);
-  compOut.connect(dry);
+  hpf.connect(hpf2); hpf2.connect(lpf); lpf.connect(lpf2); lpf2.connect(low);
+  low.connect(mid); mid.connect(high); high.connect(airF); airF.connect(deIn);
+  // De-ess
+  deIn.connect(deDirect); deDirect.connect(deOut);
+  deIn.connect(deDry); deDry.connect(deSum);
+  deIn.connect(deBp); deBp.connect(deNeg); deNeg.connect(deSum);
+  deSum.connect(deLat); deLat.connect(deOut);
+  deBp.connect(deComp); deComp.connect(deCompG); deCompG.connect(deOut);
+  // Distortion
+  deOut.connect(satDry); satDry.connect(satSum);
+  deOut.connect(satDrive); satDrive.connect(shaper); shaper.connect(satLp); satLp.connect(satPost); satPost.connect(satSum);
+  // Compressor
+  satSum.connect(comp); comp.connect(compOut);
+  // Dry stereo path
+  compOut.connect(dry); dry.connect(split);
+  split.connect(gLL, 0); split.connect(gLR, 0); split.connect(gRR, 1); split.connect(gRL, 1);
+  gLL.connect(sumL); gRL.connect(sumL); gRR.connect(sumR); gLR.connect(sumR);
+  sumL.connect(merge, 0, 0); sumR.connect(haas); haas.connect(merge, 0, 1);
+  // Sends
+  compOut.connect(delay); delay.connect(delayGain); delay.connect(delayFb); delayFb.connect(delay); toBoth(delayGain);
+  compOut.connect(slap); slap.connect(slapGain); slap.connect(slapFb); slapFb.connect(slap); toBoth(slapGain);
+  compOut.connect(revPre); revPre.connect(revHp); revHp.connect(revLp); revLp.connect(rev1);
+  rev1.connect(rev2); rev2.connect(rev3); rev3.connect(revFb); revFb.connect(rev1);
+  rev1.connect(revGain); rev2.connect(revGain); rev3.connect(revGain); toBoth(revGain);
+  compOut.connect(platePre); platePre.connect(plate1); plate1.connect(plate2); plate2.connect(plateLp);
+  plateLp.connect(plateFb); plateFb.connect(plate1);
+  plate1.connect(plateGain); plate2.connect(plateGain); toBoth(plateGain);
+  compOut.connect(chDelay); chDelay.connect(chGain); toBoth(chGain);
+  chLfo.connect(chLfoGain); chLfoGain.connect(chDelay.delayTime);
+  compOut.connect(dblL); compOut.connect(dblR);
+  dblLfo.connect(dblLfoGain); dblLfoGain.connect(dblL.delayTime); dblLfoGain.connect(dblR.delayTime);
+  dblL.connect(dblLL); dblL.connect(dblLR); dblR.connect(dblRR); dblR.connect(dblRL);
+  dblLL.connect(merge, 0, 0); dblRL.connect(merge, 0, 0); dblRR.connect(merge, 0, 1); dblLR.connect(merge, 0, 1);
+  // Master
+  merge.connect(limIn); limIn.connect(limComp); limComp.connect(limPost); limPost.connect(gain); gain.connect(pan);
 
-  // Parallel sends
-  compOut.connect(delay);
-  delay.connect(delayGain);
-  delay.connect(delayFb);
-  delayFb.connect(delay);
-  delayGain.connect(merge, 0, 0);
-  delayGain.connect(merge, 0, 1);
+  for (const o of [chLfo, dblLfo]) {
+    try { o.start(0); } catch { /* already started */ }
+  }
 
-  compOut.connect(slap);
-  slap.connect(slapGain);
-  slapGain.connect(merge, 0, 0);
-  slapGain.connect(merge, 0, 1);
+  let lastCurveKey = "";
 
-  compOut.connect(revPre);
-  revPre.connect(revHp);
-  revHp.connect(revLp);
-  revLp.connect(rev1);
-  rev1.connect(rev2);
-  rev2.connect(rev3);
-  rev3.connect(revFb);
-  revFb.connect(rev1);
-  rev1.connect(revGain);
-  rev2.connect(revGain);
-  rev3.connect(revGain);
-  revGain.connect(merge, 0, 0);
-  revGain.connect(merge, 0, 1);
-
-  compOut.connect(plate);
-  plate.connect(plateGain);
-  plateGain.connect(merge, 0, 0);
-  plateGain.connect(merge, 0, 1);
-
-  compOut.connect(chDelay);
-  chDelay.connect(chGain);
-  chGain.connect(merge, 0, 0);
-  chGain.connect(merge, 0, 1);
-
-  // Dry into splitter for width proxy
-  dry.connect(split);
-  split.connect(widthL, 0);
-  split.connect(widthR, 1);
-  widthL.connect(merge, 0, 0);
-  widthR.connect(merge, 0, 1);
-
-  merge.connect(softLim);
-  softLim.connect(limComp);
-  limComp.connect(gain);
-  gain.connect(pan);
-
-  const nodes: AudioNode[] = [
-    hpf,
-    lpf,
-    low,
-    mid,
-    high,
-    airF,
-    deess,
-    satDrive,
-    shaper,
-    satPost,
-    comp,
-    compOut,
-    revPre,
-    revHp,
-    revLp,
-    revFb,
-    dry,
-    delay,
-    delayGain,
-    delayFb,
-    slap,
-    slapGain,
-    rev1,
-    rev2,
-    rev3,
-    revGain,
-    plate,
-    plateGain,
-    chDelay,
-    chGain,
-    split,
-    widthL,
-    widthR,
-    merge,
-    softLim,
-    limComp,
-    gain,
-    pan,
-  ];
-
-  /** Set AudioParam to an exact value without continuous re-ramp fighting. */
   function setParam(p: AudioParam, value: number, now: number, smooth = false, allowCancel = true) {
     const v = Number.isFinite(value) ? value : 0;
     try {
       if (allowCancel) p.cancelScheduledValues(now);
-      if (smooth && allowCancel) {
-        p.setTargetAtTime(v, now, 0.02);
-      } else {
-        p.setValueAtTime(v, now);
-      }
+      if (smooth && allowCancel) p.setTargetAtTime(v, now, 0.02);
+      else p.setValueAtTime(v, now);
     } catch {
-      try {
-        p.value = v;
-      } catch {
-        /* */
-      }
+      try { p.value = v; } catch { /* */ }
     }
   }
 
   function apply(fx: LiveFxParams, audible: boolean, atTime?: number) {
     const now = typeof atTime === "number" && Number.isFinite(atTime) ? atTime : ctx.currentTime;
     const offlineSchedule = typeof atTime === "number" && Number.isFinite(atTime);
-    const setP = (p: AudioParam, value: number, t: number, smooth = false) =>
-      setParam(p, value, t, smooth, !offlineSchedule);
+    const setP = (p: AudioParam, value: number, smooth = false) => setParam(p, value, now, smooth, !offlineSchedule);
+    const r = resolveFx(fx as unknown as Record<string, unknown>);
+    const top = Math.min(22000, nyq * 0.95);
 
-    // Sanitize
-    const safe = (v: number, d = 0) =>
-      typeof v === "number" && Number.isFinite(v) ? v : d;
+    // Filters
+    setP(hpf.frequency, r.hpOn ? r.hpHz : 10);
+    setP(hpf.Q, linearQToDb(r.hpOn ? r.hpQ : 0.707));
+    setP(hpf2.frequency, r.hpOn && r.hp24 ? r.hpHz : 10);
+    setP(hpf2.Q, linearQToDb(r.hpOn && r.hp24 ? r.hpQ : 0.707));
+    setP(lpf.frequency, r.lpOn ? Math.min(r.lpHz, top) : top);
+    setP(lpf.Q, linearQToDb(r.lpOn ? r.lpQ : 0.707));
+    setP(lpf2.frequency, r.lpOn && r.lp24 ? Math.min(r.lpHz, top) : top);
+    setP(lpf2.Q, linearQToDb(r.lpOn && r.lp24 ? r.lpQ : 0.707));
 
-    const hp =
-      safe(fx.highPassHz) > 20 ? clamp(safe(fx.highPassHz), 20, 400) : 20;
-    const tel = clamp(safe(fx.telephone), 0, 1);
-    if (tel > 0.02) {
-      setP(hpf.frequency, 400 + tel * 450, now);
-      setP(lpf.frequency, 2500 + (1 - tel) * 3500, now);
+    // EQ
+    setP(low.gain, r.lowDb); setP(low.frequency, r.lowHz);
+    setP(mid.gain, r.midDb); setP(mid.frequency, r.midHz); setP(mid.Q, r.midQ);
+    setP(high.gain, r.highDb); setP(high.frequency, r.highHz);
+    setP(airF.gain, r.airDb); setP(airF.frequency, r.airHz);
+
+    // De-esser
+    if (r.deEssOn) {
+      const ratio = 1 + (r.deEssMaxCutDb / 14) * 19;
+      setP(deBp.frequency, r.deEssHz);
+      setP(deComp.threshold, r.deEssThreshDb);
+      setP(deComp.ratio, ratio);
+      setP(deDirect.gain, 0);
+      setP(deDry.gain, 1);
+      setP(deNeg.gain, -1);
+      setP(deCompG.gain, compressorMakeupCompensation(r.deEssThreshDb, ratio));
     } else {
-      setP(hpf.frequency, hp, now);
-      const lp =
-        safe(fx.lowPassHz) > 500
-          ? clamp(safe(fx.lowPassHz), 800, 18000)
-          : 18000;
-      setP(lpf.frequency, lp, now);
+      setP(deComp.threshold, 0);
+      setP(deComp.ratio, 1);
+      setP(deDirect.gain, 1);
+      setP(deDry.gain, 0);
+      setP(deNeg.gain, 0);
+      setP(deCompG.gain, 0);
     }
 
-    setP(low.gain, clamp(safe(fx.eqLowDb), -12, 12), now);
-    setP(mid.gain, clamp(safe(fx.eqMidDb), -12, 12), now);
-    setP(high.gain, clamp(safe(fx.eqHighDb), -12, 12), now);
-    setP(low.frequency, safe(fx.eqLowFreq) > 0 ? clamp(safe(fx.eqLowFreq), 30, 800) : 200, now);
-    setP(mid.frequency, safe(fx.eqMidFreq) > 0 ? clamp(safe(fx.eqMidFreq), 150, 8000) : 1200, now);
-    setP(mid.Q, safe(fx.eqMidQ) > 0 ? clamp(safe(fx.eqMidQ), 0.2, 8) : 0.9, now);
-    setP(high.frequency, safe(fx.eqHighFreq) > 0 ? clamp(safe(fx.eqHighFreq), 1500, 16000) : 5000, now);
-    setP(airF.gain, clamp(safe(fx.air) * 5.5, 0, 6), now);
-
-    // Static HF cut — not dynamic de-ess
-    setP(deess.gain, -14 * clamp(safe(fx.deEss), 0, 1), now);
-
-    const satAmt = clamp(safe(fx.saturation), 0, 1);
-    const satMode = safe(fx.satMode);
-    const satTilt = safe(fx.satTilt);
-    const satBias = safe(fx.satBias);
-    const satMix =
-      satAmt < 0.02
-        ? 0
-        : clamp(safe(fx.satMix) > 0.001 ? safe(fx.satMix) : 1, 0, 1);
-    const satOut = clamp(safe(fx.satOut) > 0.001 ? safe(fx.satOut) : 0.7, 0, 1.5);
-    try {
-      shaper.curve = makeSatCurve(satAmt, satMode, satTilt, satBias);
-    } catch {
-      /* */
+    // Distortion
+    const curveKey = r.satOn ? `${r.satAmt.toFixed(3)}|${r.satMode}|${r.satTilt.toFixed(3)}|${r.satBias.toFixed(3)}` : "off";
+    if (curveKey !== lastCurveKey) {
+      try { shaper.curve = makeSatCurve(r.satOn ? r.satAmt : 0, r.satMode, r.satTilt, r.satBias); } catch { /* */ }
+      lastCurveKey = curveKey;
     }
-    // Drive into shaper + wet/dry-ish makeup via satPost * satMix * satOut.
-    // Off = unity pass-through. (satMix is 0 when saturation is off; multiplying the
-    // serial path by it muted the whole track whenever distortion wasn't engaged.)
-    if (satAmt < 0.02) {
-      setP(satDrive.gain, 1, now);
-      setP(satPost.gain, 1, now);
+    const sg = satGains(r);
+    setP(satDrive.gain, sg.drive);
+    setP(satPost.gain, sg.wet);
+    setP(satDry.gain, sg.dry);
+    setP(satLp.frequency, r.satOn ? Math.min(r.satCutoffHz, top) : top);
+
+    // Compressor
+    if (r.compOn) {
+      setP(comp.threshold, r.compThreshDb);
+      setP(comp.ratio, r.compRatio);
+      setP(comp.knee, Math.min(40, r.compKneeDb));
+      setP(comp.attack, r.compAttackMs / 1000);
+      setP(comp.release, r.compReleaseMs / 1000);
+      setP(compOut.gain, Math.pow(10, r.compMakeupDb / 20) * compressorMakeupCompensation(r.compThreshDb, r.compRatio));
     } else {
-      setP(satDrive.gain, 1 + satAmt * 0.9, now);
-      setP(satPost.gain, (satMix * satOut) / (1 + satAmt * 0.45), now);
+      setP(comp.threshold, 0);
+      setP(comp.ratio, 1);
+      setP(comp.knee, 0);
+      setP(compOut.gain, 1);
     }
 
-    const cAmt = clamp(safe(fx.compress), 0, 1);
-    if (cAmt > 0.02) {
-      const th = safe(fx.compThreshDb) < 0 ? clamp(safe(fx.compThreshDb), -60, 0) : -12 - cAmt * 28;
-      const ra = safe(fx.compRatio) >= 1 ? clamp(safe(fx.compRatio), 1, 20) : 1 + cAmt * 10;
-      setP(comp.threshold, th, now);
-      setP(comp.ratio, ra, now);
-      setP(comp.knee, safe(fx.compKneeDb) > 0 ? clamp(safe(fx.compKneeDb), 0, 40) : 10, now);
-      setP(comp.attack, safe(fx.compAttackMs) > 0 ? clamp(safe(fx.compAttackMs), 0.1, 200) / 1000 : 0.012, now);
-      setP(comp.release, safe(fx.compReleaseMs) > 0 ? clamp(safe(fx.compReleaseMs), 10, 1000) / 1000 : 0.18, now);
-      setP(compOut.gain, Math.pow(10, clamp(safe(fx.compMakeupDb), 0, 18) / 20), now);
+    // Delay / slap
+    setP(delayGain.gain, r.delayWet);
+    setP(delay.delayTime, r.delayMs / 1000);
+    setP(delayFb.gain, r.delayFb);
+    setP(slapGain.gain, r.slapWet);
+    setP(slap.delayTime, r.slapMs / 1000);
+    setP(slapFb.gain, r.slapFb);
+
+    // Reverb
+    setP(revGain.gain, r.revWet);
+    setP(revFb.gain, r.revFb);
+    setP(revPre.delayTime, S(r.revPreMs / 1000));
+    setP(revHp.frequency, r.revLowCutHz);
+    setP(revLp.frequency, Math.min(r.revHighCutHz, top));
+
+    // Plate
+    setP(plateGain.gain, r.plateWet);
+    setP(plateFb.gain, r.plateFb);
+    setP(plateLp.frequency, Math.min(r.plateDampHz, top));
+    setP(platePre.delayTime, S(r.platePreMs / 1000));
+
+    // Chorus
+    setP(chGain.gain, r.chorusWet);
+    setP(chLfo.frequency, r.chorusRateHz);
+    setP(chLfoGain.gain, r.chorusDepthMs / 1000 / 2);
+    setP(chDelay.delayTime, Math.max(0.004, r.chorusDepthMs / 1000 / 2 + 0.008));
+
+    // Doubler
+    const dw = r.doublerWet;
+    const cross = dw * (1 - r.doublerWidth);
+    setP(dblL.delayTime, r.doublerSpreadMs / 1000);
+    setP(dblR.delayTime, (r.doublerSpreadMs * 1.37) / 1000);
+    setP(dblLL.gain, dw); setP(dblRR.gain, dw);
+    setP(dblLR.gain, cross); setP(dblRL.gain, cross);
+
+    // Mid/side width + Haas
+    const k = r.widthSide;
+    setP(gLL.gain, (1 + k) / 2); setP(gRR.gain, (1 + k) / 2);
+    setP(gLR.gain, (1 - k) / 2); setP(gRL.gain, (1 - k) / 2);
+    setP(haas.delayTime, r.haasMs / 1000);
+
+    // Limiter
+    if (r.limOn) {
+      setP(limIn.gain, Math.pow(10, r.limInputDb / 20));
+      setP(limComp.threshold, r.limCeilingDb);
+      setP(limComp.ratio, 20);
+      setP(limComp.release, r.limReleaseMs / 1000);
+      setP(limPost.gain, compressorMakeupCompensation(r.limCeilingDb, 20));
     } else {
-      setP(comp.threshold, 0, now);
-      setP(comp.ratio, 1, now);
-      setP(comp.knee, 0, now);
-      setP(compOut.gain, 1, now);
+      setP(limIn.gain, 1);
+      setP(limComp.threshold, 0);
+      setP(limComp.ratio, 1);
+      setP(limPost.gain, 1);
     }
 
-    const del = clamp(safe(fx.delay), 0, 1);
-    setP(delayGain.gain, del * 0.42, now);
-    setP(delay.delayTime, safe(fx.delayTimeMs) > 0 ? clamp(safe(fx.delayTimeMs), 20, 1200) / 1000 : 0.28, now);
-    // Kill feedback hard when delay is off so tails don't stick across plays
-    const fbAmt = safe(fx.delayFeedback) > 0 ? clamp(safe(fx.delayFeedback), 0, 0.9) : 0.2;
-    setP(delayFb.gain, del > 0.02 ? fbAmt : 0, now);
-    setP(slapGain.gain, clamp(safe(fx.slapDelay), 0, 1) * 0.32, now);
-    const revAmt = clamp(safe(fx.reverb), 0, 1);
-    setP(revGain.gain, revAmt * 0.32, now);
-    // Tail: decay drives feedback round the taps (capped well below runaway)
-    const decay = safe(fx.revDecay) > 0 ? clamp(safe(fx.revDecay), 0, 1) : 0.35;
-    setP(revFb.gain, revAmt > 0.02 ? decay * 0.62 : 0, now);
-    setP(revPre.delayTime, clamp(safe(fx.revPreDelayMs), 0, 250) / 1000, now);
-    setP(revHp.frequency, safe(fx.revLowCutHz) > 0 ? clamp(safe(fx.revLowCutHz), 20, 1000) : 120, now);
-    const hiCut = safe(fx.revHighCutHz) > 0 ? clamp(safe(fx.revHighCutHz), 1500, 18000) : 9000;
-    const damp = clamp(safe(fx.revDamping), 0, 1);
-    setP(revLp.frequency, hiCut * (1 - damp * 0.7), now);
-    setP(plateGain.gain, clamp(safe(fx.plateReverb), 0, 1) * 0.38, now);
-
-    const chAmt = Math.max(safe(fx.chorus), safe(fx.doubler) * 0.75);
-    setP(chGain.gain, clamp(chAmt, 0, 1) * 0.32, now);
-    setP(
-      chLfo.frequency,
-      safe(fx.doubler) > safe(fx.chorus) ? 0.32 : 0.85,
-      now
-    );
-
-    // Soft limiter engagement
-    const lim = clamp(safe(fx.limiter), 0, 1);
-    setP(limComp.threshold, lim > 0.05 ? -2 - lim * 8 : 0, now);
-
-    // Width proxy — neutral at 0 (no phantom gain)
-    const w = clamp(safe(fx.width), 0, 1);
-    setP(widthL.gain, 1 + w * 0.12, now);
-    setP(widthR.gain, 1 + w * 0.12, now);
-
-    const gLin = audible
-      ? Math.pow(10, clamp(safe(fx.gainDb), -12, 12) / 20)
-      : 0;
-    // Instant mute (no slow setTarget ramp); smooth only when opening
-    if (!audible) {
-      setP(gain.gain, 0, now, false);
-    } else {
-      setP(gain.gain, Math.min(gLin, 2.5), now, true);
-    }
-    setP(pan.pan, clamp(safe(fx.pan), -1, 1), now, true);
-
-    // gate + noiseReduce applied via buffer preprocess in producer-view startPlayback
-    void fx.gate;
-    void fx.noiseReduce;
-    void fx.phraseCleanup;
-    void fx.voiceChanger;
-    void fx.voicePitchSemis;
-    void fx.voiceCharacter;
+    const gLin = audible ? Math.pow(10, r.gainDb / 20) : 0;
+    if (!audible) setP(gain.gain, 0, false);
+    else setP(gain.gain, Math.min(gLin, 2.5), true);
+    setP(pan.pan, r.pan, true);
+    // gate + noiseReduce are applied via buffer pre-process in producer-view startPlayback
   }
 
   return {
@@ -592,28 +453,16 @@ export function createLiveTrackFxGraph(
     dispose: () => {
       try {
         const t0 = ctx.currentTime;
-        delayFb.gain.setValueAtTime(0, t0);
-        delayGain.gain.setValueAtTime(0, t0);
-        revGain.gain.setValueAtTime(0, t0);
-        revFb.gain.setValueAtTime(0, t0);
-        plateGain.gain.setValueAtTime(0, t0);
-        slapGain.gain.setValueAtTime(0, t0);
-        chGain.gain.setValueAtTime(0, t0);
-        gain.gain.setValueAtTime(0, t0);
-      } catch {
-        /* */
-      }
-      try {
-        chLfo.stop();
-      } catch {
-        /* */
+        for (const g of [delayFb, delayGain, revGain, revFb, plateGain, plateFb, slapGain, slapFb, chGain, dblLL, dblRR, dblLR, dblRL, gain]) {
+          g.gain.setValueAtTime(0, t0);
+        }
+      } catch { /* */ }
+      for (const o of [chLfo, dblLfo]) {
+        try { o.stop(); } catch { /* */ }
+        try { o.disconnect(); } catch { /* */ }
       }
       for (const n of nodes) {
-        try {
-          n.disconnect();
-        } catch {
-          /* */
-        }
+        try { n.disconnect(); } catch { /* */ }
       }
     },
   };
@@ -624,7 +473,9 @@ export function trackFxToLiveParams(fx: Record<string, number>): LiveFxParams {
     const v = Number(fx[k]);
     return Number.isFinite(v) ? v : 0;
   };
+  const detail = Object.fromEntries(DETAIL_FX_KEYS.map((k) => [k, n(k)])) as DetailFxParams;
   return {
+    ...detail,
     gainDb: n("gainDb"),
     pan: n("pan"),
     eqLowDb: n("eqLowDb"),
@@ -657,23 +508,6 @@ export function trackFxToLiveParams(fx: Record<string, number>): LiveFxParams {
     voiceChanger: n("voiceChanger"),
     voicePitchSemis: n("voicePitchSemis"),
     voiceCharacter: n("voiceCharacter"),
-    compThreshDb: n("compThreshDb"),
-    compRatio: n("compRatio"),
-    compKneeDb: n("compKneeDb"),
-    compAttackMs: n("compAttackMs"),
-    compReleaseMs: n("compReleaseMs"),
-    compMakeupDb: n("compMakeupDb"),
-    revDecay: n("revDecay"),
-    revDamping: n("revDamping"),
-    revPreDelayMs: n("revPreDelayMs"),
-    revLowCutHz: n("revLowCutHz"),
-    revHighCutHz: n("revHighCutHz"),
-    delayTimeMs: n("delayTimeMs"),
-    delayFeedback: n("delayFeedback"),
-    eqLowFreq: n("eqLowFreq"),
-    eqMidFreq: n("eqMidFreq"),
-    eqMidQ: n("eqMidQ"),
-    eqHighFreq: n("eqHighFreq"),
   };
 }
 
