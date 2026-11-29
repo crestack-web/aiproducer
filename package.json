@@ -14,6 +14,7 @@
     "test:edit-ownership": "tsx scripts/test-edit-ownership.mts",
     "test:unit": "tsx scripts/test-edit-ownership.mts && tsx scripts/test-console-editing.mts && node scripts/test-placement.mjs && node scripts/test-session-preview-membership.mjs && node scripts/test-speaker-duck-state.mjs && node scripts/test-beat-studio.mjs && node scripts/test-beat-studio-arrangement.mjs",
     "test:pitch": "node scripts/test-pitch-polish.mjs",
+    "test:produce-qc": "tsx scripts/test-produce-qc.mts",
     "test:performance": "node scripts/test-performance-polish.mjs",
     "typecheck": "tsc --noEmit",
     "verify": "npm run typecheck && npm run test:unit && npm run test:pitch && npm run test:performance && npm run build",

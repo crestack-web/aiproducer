@@ -148,10 +148,22 @@ export type QcResult = {
     /** 4x-oversampled true peak, dBTP */
     truePeakDbtp?: number;
     clippedSamples?: number;
+    /** Vocal stem loudness minus beat stem loudness (LU), measured on the stems as mixed. */
+    vocalToBeatLu?: number;
   };
   /** True when loudness, true peak and clipping all meet streaming delivery targets. */
   radioReady?: boolean;
+  /** Non-fatal, fixable problems the retry pass can correct (drives adjustDecisionForRetry). */
+  adjust?: QcAdjustCode[];
 };
+
+export type QcAdjustCode =
+  | "VOCAL_TOO_QUIET"
+  | "VOCAL_TOO_LOUD"
+  | "LOUDNESS_TOO_HOT"
+  | "LOUDNESS_TOO_QUIET"
+  | "TRUE_PEAK_OVER"
+  | "CLIPPING";
 
 export type PcmStereo = {
   left: Float32Array;
@@ -195,6 +207,8 @@ export type ApProduceResult = {
   stageTimingsMs?: Record<string, number>;
   /** Per-stage outcome: ok | fallback | skipped | error */
   stageStatus?: Record<string, string>;
+  /** Background production-run log: each render attempt's metrics, codes and applied fixes. */
+  productionLog?: Record<string, unknown>;
 };
 
 export type ApProduceFailure = {

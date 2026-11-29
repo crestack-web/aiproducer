@@ -654,6 +654,7 @@ export async function runFullProduceWithCheckpoints(opts: {
       roles: roleNote || null,
       qc: result.qc ?? null,
       retryCount: result.retryCount ?? 0,
+      production_log: result.productionLog ?? null,
       path: "full",
       engineVersion,
       stage_timings_ms: { ...cp.stageTimingsMs, ...(result.stageTimingsMs || {}) },

@@ -1580,65 +1580,102 @@ function StudioPageInner() {
             ) : null}
 
             {readyBeat.source === "upload" ? (
-            <div
-              style={{
-                marginTop: 14,
-                padding: 14,
-                borderRadius: 12,
-                border: `1px solid ${C.border}`,
-                background: "rgba(0,0,0,0.2)",
-              }}
-            >
-              <div style={{ fontSize: 11, fontWeight: 700, color: C.brass, letterSpacing: 0.04, marginBottom: 6 }}>
-                YOUR UPLOADED BEAT
+            <div style={{ marginTop: 18 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+                <span
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 650,
+                    color: C.brass,
+                    padding: "3px 9px",
+                    borderRadius: 999,
+                    background: "rgba(231,169,97,0.12)",
+                    border: "1px solid rgba(231,169,97,0.22)",
+                  }}
+                >
+                  Your instrumental
+                </span>
               </div>
-              <p style={{ margin: "0 0 12px", fontSize: 13, color: C.textMuted, lineHeight: 1.45 }}>
-                This is your instrumental — not an AP-generated beat. Choose how you want to record on it,
-                or open Console and import vocals with no plan.
+              <div style={{ fontSize: 16, fontWeight: 700, color: C.text, margin: "10px 0 2px" }}>
+                How do you want to record?
+              </div>
+              <p style={{ margin: "0 0 12px", fontSize: 12.5, color: C.textMuted, lineHeight: 1.45 }}>
+                Pick a starting point. You can change sections later.
               </p>
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                <button
-                  type="button"
-                  onClick={() => router.push(`/app/studio/${readyBeat.projectId}?plan=ai`)}
-                  style={{
-                    padding: "12px 14px",
-                    borderRadius: 12,
-                    border: "none",
-                    background: `linear-gradient(180deg, #FFB089, ${C.brass})`,
-                    color: "#1A1208",
-                    fontWeight: 700,
-                    fontSize: 13,
-                    cursor: "pointer",
-                    fontFamily: "inherit",
-                    textAlign: "left",
-                  }}
-                >
-                  Let AP Plan
-                  <span style={{ display: "block", fontWeight: 500, fontSize: 11, opacity: 0.85, marginTop: 2 }}>
-                    AP listens to your beat and builds a recording plan
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => router.push(`/app/studio/${readyBeat.projectId}?plan=scratch`)}
-                  style={{
-                    padding: "12px 14px",
-                    borderRadius: 12,
-                    border: `1px solid ${C.border}`,
-                    background: "transparent",
-                    color: C.text,
-                    fontWeight: 650,
-                    fontSize: 13,
-                    cursor: "pointer",
-                    fontFamily: "inherit",
-                    textAlign: "left",
-                  }}
-                >
-                  Build from Scratch
-                  <span style={{ display: "block", fontWeight: 500, fontSize: 11, color: C.textMuted, marginTop: 2 }}>
-                    Choose your own sections and what to record
-                  </span>
-                </button>
+                {([
+                  {
+                    key: "ai",
+                    title: "Let AP plan it",
+                    sub: "AP listens to your beat and builds a recording plan",
+                    tag: "Recommended",
+                    icon: "M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z",
+                    primary: true,
+                  },
+                  {
+                    key: "scratch",
+                    title: "Build from scratch",
+                    sub: "Choose your own sections and what to record",
+                    tag: null,
+                    icon: "M4 6h16M4 12h10M4 18h6",
+                    primary: false,
+                  },
+                ] as const).map((o) => (
+                  <button
+                    key={o.key}
+                    type="button"
+                    onClick={() => router.push(`/app/studio/${readyBeat.projectId}?plan=${o.key}`)}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 12,
+                      width: "100%",
+                      padding: "13px 14px",
+                      borderRadius: 16,
+                      border: o.primary ? "1px solid rgba(231,169,97,0.45)" : `1px solid ${C.border}`,
+                      background: o.primary
+                        ? "linear-gradient(180deg, rgba(231,169,97,0.14), rgba(231,169,97,0.05))"
+                        : "rgba(255,255,255,0.03)",
+                      boxShadow: o.primary ? "0 8px 24px rgba(231,169,97,0.08)" : "none",
+                      color: C.text,
+                      cursor: "pointer",
+                      fontFamily: "inherit",
+                      textAlign: "left",
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: 40,
+                        height: 40,
+                        borderRadius: 12,
+                        flexShrink: 0,
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        background: o.primary ? `linear-gradient(180deg, #FFB089, ${C.brass})` : "rgba(255,255,255,0.06)",
+                        color: o.primary ? "#1A1208" : C.textMuted,
+                      }}
+                    >
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d={o.icon} />
+                      </svg>
+                    </span>
+                    <span style={{ flex: 1, minWidth: 0 }}>
+                      <span style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 14, fontWeight: 700 }}>
+                        {o.title}
+                        {o.tag ? (
+                          <span style={{ fontSize: 10, fontWeight: 700, color: C.brass, letterSpacing: "0.02em" }}>{o.tag}</span>
+                        ) : null}
+                      </span>
+                      <span style={{ display: "block", fontSize: 12, fontWeight: 500, color: C.textMuted, marginTop: 2, lineHeight: 1.35 }}>
+                        {o.sub}
+                      </span>
+                    </span>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke={o.primary ? C.brass : C.textMuted} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
+                      <path d="M9 6l6 6-6 6" />
+                    </svg>
+                  </button>
+                ))}
               </div>
             </div>
             ) : (
@@ -1783,89 +1820,87 @@ function StudioPageInner() {
               </div>
             )}
 
-            <div
-              style={{
-                display: "flex",
-                flexWrap: "wrap",
-                gap: 8,
-                marginTop: 14,
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => router.push(`/app/studio/${readyBeat.projectId}`)}
-                style={{
-                  flex: "1 1 120px",
-                  padding: "11px 14px",
-                  borderRadius: 12,
-                  border: "none",
-                  background: `linear-gradient(180deg, #FFB089, ${C.brass})`,
-                  color: "#1A1208",
-                  fontWeight: 700,
-                  fontSize: 13,
-                  cursor: "pointer",
-                  fontFamily: "inherit",
-                }}
-              >
-                Open Booth
-              </button>
-              <button
-                type="button"
-                onClick={() => router.push(`/app/console/${readyBeat.projectId}`)}
-                style={{
-                  flex: "1 1 120px",
-                  padding: "11px 14px",
-                  borderRadius: 12,
-                  border: `1px solid ${C.border}`,
-                  background: "transparent",
-                  color: C.text,
-                  fontWeight: 650,
-                  fontSize: 13,
-                  cursor: "pointer",
-                  fontFamily: "inherit",
-                }}
-              >
-                Open Console
-              </button>
-              <button
-                type="button"
-                onClick={() => void downloadBeat(readyBeat.projectId, readyBeat.title)}
-                style={{
-                  flex: "1 1 100px",
-                  padding: "11px 14px",
-                  borderRadius: 12,
-                  border: `1px solid ${C.border}`,
-                  background: "transparent",
-                  color: C.brass,
-                  fontWeight: 650,
-                  fontSize: 13,
-                  cursor: "pointer",
-                  fontFamily: "inherit",
-                }}
-              >
-                Download
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setReadyBeat(null);
-                  stopIfPlaying(readyBeat.projectId);
-                }}
-                style={{
-                  flex: "1 1 100px",
-                  padding: "11px 14px",
-                  borderRadius: 12,
-                  border: `1px solid ${C.border}`,
-                  background: "transparent",
-                  color: C.textMuted,
-                  fontWeight: 600,
-                  fontSize: 13,
-                  cursor: "pointer",
-                  fontFamily: "inherit",
-                }}
-              >
-                Create another
-              </button>
+            <div style={{ marginTop: 16, display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button
+                  type="button"
+                  onClick={() => router.push(`/app/studio/${readyBeat.projectId}`)}
+                  style={{
+                    flex: 1,
+                    padding: "13px 14px",
+                    borderRadius: 14,
+                    border: "none",
+                    background: `linear-gradient(180deg, #FFB089, ${C.brass})`,
+                    color: "#1A1208",
+                    fontWeight: 700,
+                    fontSize: 14,
+                    cursor: "pointer",
+                    fontFamily: "inherit",
+                  }}
+                >
+                  Open Booth
+                </button>
+                <button
+                  type="button"
+                  onClick={() => router.push(`/app/console/${readyBeat.projectId}`)}
+                  style={{
+                    flex: 1,
+                    padding: "13px 14px",
+                    borderRadius: 14,
+                    border: `1px solid ${C.border}`,
+                    background: "rgba(255,255,255,0.04)",
+                    color: C.text,
+                    fontWeight: 650,
+                    fontSize: 14,
+                    cursor: "pointer",
+                    fontFamily: "inherit",
+                  }}
+                >
+                  Open Console
+                </button>
+              </div>
+              <div style={{ display: "flex", justifyContent: "center", alignItems: "center", gap: 6 }}>
+                {[
+                  {
+                    label: "Download",
+                    icon: "M12 4v11M7 10l5 5 5-5M5 20h14",
+                    onClick: () => void downloadBeat(readyBeat.projectId, readyBeat.title),
+                  },
+                  {
+                    label: "Create another",
+                    icon: "M12 5v14M5 12h14",
+                    onClick: () => {
+                      setReadyBeat(null);
+                      stopIfPlaying(readyBeat.projectId);
+                    },
+                  },
+                ].map((a) => (
+                  <button
+                    key={a.label}
+                    type="button"
+                    onClick={a.onClick}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
+                      padding: "8px 12px",
+                      borderRadius: 999,
+                      border: "none",
+                      background: "transparent",
+                      color: C.textMuted,
+                      fontWeight: 600,
+                      fontSize: 12.5,
+                      cursor: "pointer",
+                      fontFamily: "inherit",
+                    }}
+                  >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d={a.icon} />
+                    </svg>
+                    {a.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         )}

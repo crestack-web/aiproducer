@@ -1,5 +1,5 @@
 import { peakOf, rmsOf, stereoToMono, limitStereo, cloneStereo } from "../dsp";
-import type { PcmStereo, QcIssue, QcResult } from "../types";
+import type { PcmStereo, QcAdjustCode, QcIssue, QcResult } from "../types";
 import { countClippedSamples, measureIntegratedLufs, truePeakDbtp } from "../master/lufs";
 
 /** Issues that mean the render is unusable — fail the job. */
@@ -10,8 +10,22 @@ const FATAL_ISSUES: QcIssue[] = ["SILENT_OUTPUT", "INVALID_DURATION", "BROKEN_RE
  * Level/peak problems are warnings after soft limiting — only silence / broken / too-short fail hard.
  * Phone + bedroom takes often sit outside studio-ideal RMS; failing those blocked Produce.
  */
-export function runQc(master: PcmStereo, mix?: PcmStereo): QcResult {
+/**
+ * Vocal-to-beat loudness window (LU, vocal stem minus beat stem as summed).
+ * Below the window the vocal gets buried; above it the vocal sits on top of the track.
+ * Deliberately wide: genres differ, and this is a safety rail, not a style target.
+ */
+export const VOCAL_TO_BEAT_LU = { min: -3, max: 6 };
+export const LOUDNESS_LUFS = { min: -14.5, max: -8 };
+export const TRUE_PEAK_MAX_DBTP = -0.9;
+
+export function runQc(
+  master: PcmStereo,
+  mix?: PcmStereo,
+  stems?: { vocal?: PcmStereo | null; beat?: PcmStereo | null }
+): QcResult {
   const issues: QcIssue[] = [];
+  const adjust: QcAdjustCode[] = [];
   const warnings: string[] = [];
   const mono = stereoToMono(master);
   const durationMs = Math.round((mono.length / master.sampleRate) * 1000);
@@ -43,14 +57,45 @@ export function runQc(master: PcmStereo, mix?: PcmStereo): QcResult {
   const lufs = measureIntegratedLufs(master);
   const tpDb = truePeakDbtp(master);
   const clipped = countClippedSamples(master);
-  if (lufs > -8) warnings.push("loudness_too_hot");
-  if (lufs < -14.5) warnings.push("loudness_too_quiet");
-  if (tpDb > -0.9) warnings.push("true_peak_over");
-  if (clipped > 0) warnings.push("clipped_samples");
-  const radioReady = lufs <= -8 && lufs >= -14.5 && tpDb <= -0.9 && clipped === 0;
+  if (lufs > LOUDNESS_LUFS.max) {
+    warnings.push("loudness_too_hot");
+    adjust.push("LOUDNESS_TOO_HOT");
+  }
+  if (lufs < LOUDNESS_LUFS.min) {
+    warnings.push("loudness_too_quiet");
+    adjust.push("LOUDNESS_TOO_QUIET");
+  }
+  if (tpDb > TRUE_PEAK_MAX_DBTP) {
+    warnings.push("true_peak_over");
+    adjust.push("TRUE_PEAK_OVER");
+  }
+  if (clipped > 0) {
+    warnings.push("clipped_samples");
+    adjust.push("CLIPPING");
+  }
+  const radioReady =
+    lufs <= LOUDNESS_LUFS.max && lufs >= LOUDNESS_LUFS.min && tpDb <= TRUE_PEAK_MAX_DBTP && clipped === 0;
+
+  // Vocal vs beat, measured on the separate stems as they were summed (not the master's RMS).
+  let vocalToBeatLu: number | undefined;
+  if (stems?.vocal && stems?.beat) {
+    const vL = measureIntegratedLufs(stems.vocal);
+    const bL = measureIntegratedLufs(stems.beat);
+    if (Number.isFinite(vL) && Number.isFinite(bL) && vL > -70 && bL > -70) {
+      vocalToBeatLu = Math.round((vL - bL) * 10) / 10;
+      if (vocalToBeatLu < VOCAL_TO_BEAT_LU.min) {
+        warnings.push("vocal_buried");
+        adjust.push("VOCAL_TOO_QUIET");
+      } else if (vocalToBeatLu > VOCAL_TO_BEAT_LU.max) {
+        warnings.push("vocal_too_loud");
+        adjust.push("VOCAL_TOO_LOUD");
+      }
+    }
+  }
 
   // Vocal vs beat dominance is not measurable from the summed master alone.
-  const vocalDominance: number | undefined = mix ? undefined : undefined;
+  // Set below from the vocal/beat stems when available (was the master RMS, which measured nothing).
+  let vocalDominance: number | undefined = mix ? undefined : undefined;
 
   const fatal = issues.some((i) => FATAL_ISSUES.includes(i));
   const softIssues = issues.filter((i) => !FATAL_ISSUES.includes(i));
@@ -65,8 +110,9 @@ export function runQc(master: PcmStereo, mix?: PcmStereo): QcResult {
       ...warnings,
       ...(!fatal && softIssues.length ? softIssues.map((i) => `soft_${i}`) : []),
     ],
-    metrics: { peak, rms, durationMs, vocalDominance, lufs, truePeakDbtp: tpDb, clippedSamples: clipped },
+    metrics: { peak, rms, durationMs, vocalDominance: vocalToBeatLu ?? vocalDominance, lufs, truePeakDbtp: tpDb, clippedSamples: clipped, vocalToBeatLu },
     radioReady,
+    adjust: fatal ? [] : Array.from(new Set(adjust)),
   };
 }
 
