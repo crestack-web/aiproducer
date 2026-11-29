@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
+import { resolveProjectAccess } from "@/lib/sessions/project-access";
 import { isConsoleOwned, normalizeEditMode } from "@/lib/edit-ownership";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -8,21 +9,14 @@ type Ctx = { params: Promise<{ id: string }> };
 /** GET /api/projects/:id/recording-tasks — ordered list for Producer Session */
 export async function GET(_req: Request, ctx: Ctx) {
   const { id: projectId } = await ctx.params;
-  const { user, supabase, error } = await requireUser();
+  const { user, supabase: userClient, error } = await requireUser();
   if (error || !user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const { data: project } = await supabase
-    .from("projects")
-    .select("id")
-    .eq("id", projectId)
-    .eq("user_id", user.id)
-    .maybeSingle();
-
-  if (!project) {
-    return NextResponse.json({ error: "Not found" }, { status: 404 });
-  }
+  const access = await resolveProjectAccess(userClient, user.id, projectId, "view");
+  if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status });
+  const supabase = access.db;
 
   const url = new URL(_req.url);
   const includeInactive = url.searchParams.get("all") === "1";
@@ -95,18 +89,21 @@ const CreateTrackSchema = z.object({
  */
 export async function POST(req: Request, ctx: Ctx) {
   const { id: projectId } = await ctx.params;
-  const { user, supabase, error } = await requireUser();
+  const { user, supabase: userClient, error } = await requireUser();
   if (error || !user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  const access = await resolveProjectAccess(userClient, user.id, projectId, "record");
+  if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status });
+  const supabase = access.db;
   const { data: project } = await supabase
     .from("projects")
     .select("*")
     .eq("id", projectId)
     .maybeSingle();
-  if (!project || project.user_id !== user.id) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (!project) {
+    return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
   const projectMeta = (project.metadata || {}) as Record<string, unknown>;
   const projectEditMode = normalizeEditMode((project as { edit_mode?: string | null }).edit_mode);

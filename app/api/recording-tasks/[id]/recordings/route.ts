@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
+import { resolveProjectAccess } from "@/lib/sessions/project-access";
 import { createServiceClient } from "@/lib/supabase/server";
 import { isWavBuffer, ensureStereoWavForRoex } from "@/lib/audio/wav";
 import { convertBufferToWav } from "@/lib/audio/convert-to-wav";
@@ -195,7 +196,7 @@ export async function GET(_req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const { data: task } = await supabase
+  const { data: task } = await createServiceClient()
     .from("recording_tasks")
     .select("id, project_id")
     .eq("id", taskId)
@@ -203,14 +204,8 @@ export async function GET(_req: Request, ctx: Ctx) {
 
   if (!task) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
-  const { data: project } = await supabase
-    .from("projects")
-    .select("id")
-    .eq("id", task.project_id)
-    .eq("user_id", user.id)
-    .maybeSingle();
-
-  if (!project) return NextResponse.json({ error: "Not found" }, { status: 404 });
+  const access = await resolveProjectAccess(supabase, user.id, task.project_id, "view");
+  if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status });
 
   const service = createServiceClient();
   const { data: recordings, error: rErr } = await service
@@ -265,14 +260,8 @@ export async function POST(req: Request, ctx: Ctx) {
 
   const { task } = ctxData;
 
-  const { data: project } = await supabase
-    .from("projects")
-    .select("id, user_id")
-    .eq("id", task.project_id)
-    .eq("user_id", user.id)
-    .maybeSingle();
-
-  if (!project) return NextResponse.json({ error: "Not found" }, { status: 404 });
+  const access = await resolveProjectAccess(supabase, user.id, task.project_id, "record");
+  if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status });
 
   const { count } = await service
     .from("recordings")

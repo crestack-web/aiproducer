@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
+import { resolveProjectAccess } from "@/lib/sessions/project-access";
 import type { PlanMode } from "@/lib/plan";
 import {
   BOOTH_PLAN_SOURCES,
@@ -11,16 +12,15 @@ import {
 
 type Ctx = { params: Promise<{ id: string }> };
 
-async function assertOwned(
+/** Load the project after resolveProjectAccess has authorised the caller. */
+async function loadProject(
   supabase: Awaited<ReturnType<typeof requireUser>>["supabase"],
-  projectId: string,
-  userId: string
+  projectId: string
 ) {
   const { data } = await supabase
     .from("projects")
     .select("*")
     .eq("id", projectId)
-    .eq("user_id", userId)
     .maybeSingle();
   return data as
     | { id: string; metadata?: unknown; status?: string; edit_mode?: string | null }
@@ -199,10 +199,13 @@ async function bulkUpdatePlanFlags(
 /** GET — AI plan snapshot + artist plan (all tasks including inactive). */
 export async function GET(_req: Request, ctx: Ctx) {
   const { id: projectId } = await ctx.params;
-  const { user, supabase, error } = await requireUser();
+  const { user, supabase: userClient, error } = await requireUser();
   if (error || !user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const project = await assertOwned(supabase, projectId, user.id);
+  const access = await resolveProjectAccess(userClient, user.id, projectId, "view");
+  if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status });
+  const supabase = access.db;
+  const project = await loadProject(supabase, projectId);
   if (!project) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
   const { data: tasks } = await supabase
@@ -233,10 +236,13 @@ export async function GET(_req: Request, ctx: Ctx) {
  */
 export async function PATCH(req: Request, ctx: Ctx) {
   const { id: projectId } = await ctx.params;
-  const { user, supabase, error } = await requireUser();
+  const { user, supabase: userClient, error } = await requireUser();
   if (error || !user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const project = await assertOwned(supabase, projectId, user.id);
+  const access = await resolveProjectAccess(userClient, user.id, projectId, "edit");
+  if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status });
+  const supabase = access.db;
+  const project = await loadProject(supabase, projectId);
   if (!project) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
   if (!canAiPlanRun(project.edit_mode)) {

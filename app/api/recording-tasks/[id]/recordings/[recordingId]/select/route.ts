@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
+import { resolveTaskAccess } from "@/lib/sessions/project-access";
 
 type Ctx = { params: Promise<{ id: string; recordingId: string }> };
 
 export async function POST(req: Request, ctx: Ctx) {
   const { id: taskId, recordingId } = await ctx.params;
-  const { user, supabase, error } = await requireUser();
+  const { user, supabase: userClient, error } = await requireUser();
   if (error || !user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   let exclusive = true;
@@ -16,20 +17,15 @@ export async function POST(req: Request, ctx: Ctx) {
     /* no body */
   }
 
+  const access = await resolveTaskAccess(userClient, user.id, taskId, "record");
+  if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status });
+  const supabase = access.db;
   const { data: task } = await supabase
     .from("recording_tasks")
     .select("id, project_id")
     .eq("id", taskId)
     .maybeSingle();
   if (!task) return NextResponse.json({ error: "Not found" }, { status: 404 });
-
-  const { data: project } = await supabase
-    .from("projects")
-    .select("id")
-    .eq("id", task.project_id)
-    .eq("user_id", user.id)
-    .maybeSingle();
-  if (!project) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
   const { data: rec } = await supabase
     .from("recordings")

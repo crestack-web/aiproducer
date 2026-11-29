@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
+import { resolveProjectAccess } from "@/lib/sessions/project-access";
 import { createServiceClient } from "@/lib/supabase/server";
 import { canConsoleTouch, isBoothOwned, normalizeEditMode, taskPlanSource } from "@/lib/edit-ownership";
 
@@ -82,7 +83,7 @@ function asFxObject(v: unknown): Record<string, unknown> {
  * metadata.* is dual-written for legacy readers only.
  */
 export async function PATCH(req: Request, ctx: Ctx) {
-  const { user, error } = await requireUser();
+  const { user, supabase: userClient, error } = await requireUser();
   if (error || !user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
@@ -140,13 +141,15 @@ export async function PATCH(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "Task not found" }, { status: 404 });
   }
 
+  const access = await resolveProjectAccess(userClient, user.id, task.project_id, "edit");
+  if (!access.ok) return NextResponse.json({ error: access.error }, { status: access.status });
   const { data: project } = await service
     .from("projects")
     .select("*")
     .eq("id", task.project_id)
     .maybeSingle();
-  if (!project || project.user_id !== user.id) {
-    return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  if (!project) {
+    return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
   // Ownership: once Console owns a song, Booth parts are frozen; Console clip
