@@ -147,6 +147,7 @@ function AppInner() {
     toggleMaster: togglePlayMaster,
     pause: pauseAudio,
     resume: resumeAudio,
+    togglePause: togglePauseAudio,
     seek,
     skip,
     stop,
@@ -2460,10 +2461,7 @@ function AppInner() {
         loading={Boolean(loadingPlayId)}
         currentTime={currentTime}
         duration={duration}
-        onTogglePlay={() => {
-          if (audioIsPlaying) pauseAudio();
-          else void resumeAudio();
-        }}
+        onTogglePlay={togglePauseAudio}
         onSeek={seek}
         onSkip={skip}
         onClose={() => {
@@ -2482,10 +2480,7 @@ function AppInner() {
         loading={Boolean(loadingPlayId)}
         currentTime={currentTime}
         duration={duration}
-        onTogglePlay={() => {
-          if (audioIsPlaying) pauseAudio();
-          else void resumeAudio();
-        }}
+        onTogglePlay={togglePauseAudio}
         onSeek={seek}
         onSkip={skip}
         onClose={() => setFullPlayerOpen(false)}

@@ -72,7 +72,10 @@ export function useBeatAudio(opts?: UseBeatAudioOptions) {
   const rafRef = useRef<number | null>(null);
   const playingIdRef = useRef<string | null>(null);
   const activeIdRef = useRef<string | null>(null);
+  const loadingIdRef = useRef<string | null>(null);
   const onErrorRef = useRef(opts?.onError);
+  /** Bumped by every play / pause / stop so stale async play() calls can't restart audio. */
+  const playTokenRef = useRef(0);
   onErrorRef.current = opts?.onError;
 
   useEffect(() => {
@@ -82,6 +85,10 @@ export function useBeatAudio(opts?: UseBeatAudioOptions) {
   useEffect(() => {
     activeIdRef.current = activeId;
   }, [activeId]);
+
+  useEffect(() => {
+    loadingIdRef.current = loadingId;
+  }, [loadingId]);
 
   const stopRaf = useCallback(() => {
     if (rafRef.current != null) {
@@ -162,6 +169,28 @@ export function useBeatAudio(opts?: UseBeatAudioOptions) {
         if (Number.isFinite(a.duration) && a.duration > 0) setDuration(a.duration);
       });
       a.addEventListener("timeupdate", () => setCurrentTime(a.currentTime));
+      // Keep UI state = real element state (no "shows Play while audio is still going").
+      a.addEventListener("play", () => {
+        if (!activeIdRef.current) {
+          // Player was closed/stopped while a play was pending — never let it sound.
+          a.pause();
+          return;
+        }
+        setIsPlaying(true);
+      });
+      a.addEventListener("playing", () => {
+        if (!activeIdRef.current) {
+          a.pause();
+          return;
+        }
+        setPlayingId(activeIdRef.current);
+        setIsPlaying(true);
+        setLoadingId(null);
+      });
+      a.addEventListener("pause", () => {
+        setIsPlaying(false);
+        setPlayingId(null);
+      });
       a.addEventListener("error", () => {
         const code = a.error?.code;
         const msg =
@@ -189,6 +218,7 @@ export function useBeatAudio(opts?: UseBeatAudioOptions) {
       resolveUrl: () => Promise<string | null>,
       meta?: TrackMetaInput
     ) => {
+      const token = ++playTokenRef.current;
       try {
         const a = ensureAudio();
         // Same track playing → pause but keep mini player
@@ -202,6 +232,10 @@ export function useBeatAudio(opts?: UseBeatAudioOptions) {
         // Same track paused → resume
         if (activeIdRef.current === playId && a && a.paused && a.src) {
           await a.play();
+          if (token !== playTokenRef.current || !activeIdRef.current) {
+            a.pause();
+            return;
+          }
           setPlayingId(playId);
           setIsPlaying(true);
           startRaf();
@@ -213,6 +247,7 @@ export function useBeatAudio(opts?: UseBeatAudioOptions) {
         setActiveId(playId);
         activeIdRef.current = playId;
         const url = await resolveUrl();
+        if (token !== playTokenRef.current) return; // stopped / paused / switched while resolving
         setLoadingId(null);
         if (!url) {
           onErrorRef.current?.("Could not load this track for playback.");
@@ -225,10 +260,15 @@ export function useBeatAudio(opts?: UseBeatAudioOptions) {
           setDuration(0);
         }
         await a.play();
+        if (token !== playTokenRef.current || activeIdRef.current !== playId) {
+          a.pause();
+          return;
+        }
         setPlayingId(playId);
         setIsPlaying(true);
         startRaf();
       } catch (e) {
+        if (token !== playTokenRef.current) return; // interrupted on purpose (pause/stop)
         setLoadingId(null);
         setPlayingId(null);
         setIsPlaying(false);
@@ -266,12 +306,14 @@ export function useBeatAudio(opts?: UseBeatAudioOptions) {
   );
 
   const pause = useCallback(() => {
+    playTokenRef.current++;
     try {
       audioRef.current?.pause();
     } catch {
       /* ignore */
     }
     stopRaf();
+    setLoadingId(null);
     setPlayingId(null);
     setIsPlaying(false);
   }, [stopRaf]);
@@ -279,16 +321,29 @@ export function useBeatAudio(opts?: UseBeatAudioOptions) {
   const resume = useCallback(async () => {
     const a = audioRef.current;
     const id = activeIdRef.current;
-    if (!a || !id) return;
+    if (!a || !id || !a.src) return;
+    const token = ++playTokenRef.current;
     try {
       await a.play();
+      if (token !== playTokenRef.current || activeIdRef.current !== id) {
+        a.pause();
+        return;
+      }
       setPlayingId(id);
       setIsPlaying(true);
       startRaf();
     } catch (e) {
+      if (token !== playTokenRef.current) return;
       onErrorRef.current?.(e instanceof Error ? e.message : "Playback failed");
     }
   }, [startRaf]);
+
+  /** Play/pause button: decide from the real element, not possibly-stale React state. */
+  const togglePause = useCallback(() => {
+    const a = audioRef.current;
+    if (a && (!a.paused || loadingIdRef.current)) pause();
+    else void resume();
+  }, [pause, resume]);
 
   const seek = useCallback(
     (seconds: number) => {
@@ -319,17 +374,29 @@ export function useBeatAudio(opts?: UseBeatAudioOptions) {
   );
 
   const stop = useCallback(() => {
-    try {
-      audioRef.current?.pause();
-    } catch {
-      /* ignore */
+    playTokenRef.current++;
+    // Clear selection first (sync ref) so any pending play() is muted by the "play" guard.
+    activeIdRef.current = null;
+    loadingIdRef.current = null;
+    const a = audioRef.current;
+    if (a) {
+      try {
+        a.pause();
+        // Unload the stream so nothing keeps buffering/playing in the background.
+        a.removeAttribute("src");
+        a.load();
+      } catch {
+        /* ignore */
+      }
     }
     stopRaf();
+    setLoadingId(null);
     setPlayingId(null);
     setIsPlaying(false);
     setActiveId(null);
     setTrackMeta(null);
     setCurrentTime(0);
+    setDuration(0);
   }, [stopRaf]);
 
   const stopIfPlaying = useCallback(
@@ -351,6 +418,7 @@ export function useBeatAudio(opts?: UseBeatAudioOptions) {
     toggleMaster,
     pause,
     resume,
+    togglePause,
     seek,
     skip,
     stop,
@@ -1059,7 +1127,7 @@ export function LibraryMiniPlayer({
           className="ap-mini-play"
           data-playing={isPlaying}
           aria-label={isPlaying ? "Pause" : "Play"}
-          disabled={loading}
+          aria-busy={loading || undefined}
           onClick={onTogglePlay}
         >
           {loading ? <span className="ap-mini-spin" /> : isPlaying ? <IconPause size={19} color="currentColor" /> : <IconPlay size={19} color="currentColor" />}
