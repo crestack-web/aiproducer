@@ -908,7 +908,77 @@ export function BeatMoreButton({ onClick, active }: { onClick: () => void; activ
 }
 
 
-/** Sticky mini player (Library Songs / Beats) — Mureka-style bottom bar. */
+/** Deterministic two-tone gradient per track (matches library cover art). */
+const MINI_GRADS: [string, string][] = [
+  ["#CD8921", "#7A3E12"],
+  ["#E2A33B", "#5B2A86"],
+  ["#F0B35A", "#1F6F78"],
+  ["#D9822B", "#8E2C48"],
+  ["#C9A227", "#2F4B9A"],
+  ["#E39B4B", "#3B7A3E"],
+];
+function miniGrad(seed: string): [string, string] {
+  let n = 0;
+  const s = seed || "song";
+  for (let i = 0; i < s.length; i++) n = (n + s.charCodeAt(i) * (i + 1)) % MINI_GRADS.length;
+  return MINI_GRADS[n];
+}
+
+const MINI_CSS = `
+.ap-mini{position:fixed;z-index:60;left:12px;right:12px;
+  bottom:calc(118px + env(safe-area-inset-bottom,0px));
+  border-radius:22px;overflow:hidden;color:#fff;
+  background:rgba(14,13,18,0.88);
+  backdrop-filter:blur(24px) saturate(170%);-webkit-backdrop-filter:blur(24px) saturate(170%);
+  border:1px solid rgba(255,255,255,0.10);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,0.10),0 18px 44px -14px rgba(0,0,0,0.75);
+  animation:apMiniIn 260ms cubic-bezier(.2,.9,.3,1.2)}
+@keyframes apMiniIn{from{transform:translateY(16px) scale(.97);opacity:0}to{transform:none;opacity:1}}
+.ap-mini-tint{position:absolute;inset:0;opacity:.32;pointer-events:none}
+.ap-mini-row{position:relative;display:flex;align-items:center;gap:10px;padding:10px 10px 12px 10px}
+.ap-mini-main{display:flex;align-items:center;gap:11px;flex:1;min-width:0;border:none;background:transparent;padding:0;color:inherit;font-family:inherit;text-align:left;cursor:pointer}
+.ap-mini-cover{position:relative;width:46px;height:46px;border-radius:13px;flex-shrink:0;display:grid;place-items:center;
+  box-shadow:0 6px 16px -6px rgba(0,0,0,.6),inset 0 0 0 1px rgba(255,255,255,.14)}
+.ap-mini-cover[data-playing="true"]::after{content:"";position:absolute;inset:-3px;border-radius:15px;border:2px solid rgba(240,179,90,.75);animation:apMiniPulse 1.6s ease-in-out infinite}
+@keyframes apMiniPulse{0%,100%{opacity:.25}50%{opacity:1}}
+.ap-mini-title{font-weight:700;font-size:14.5px;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ap-mini-sub{display:flex;align-items:center;gap:7px;font-size:12px;color:rgba(255,255,255,.62);margin-top:3px;white-space:nowrap;overflow:hidden}
+.ap-mini-sub span{overflow:hidden;text-overflow:ellipsis}
+.ap-mini-eq{display:inline-flex;align-items:flex-end;gap:2px;height:11px;flex-shrink:0}
+.ap-mini-eq i{display:block;width:2.5px;border-radius:2px;background:#F0B35A;height:30%}
+.ap-mini-eq[data-on="true"] i{animation:apMiniEq .9s ease-in-out infinite}
+.ap-mini-eq[data-on="true"] i:nth-child(2){animation-delay:-.3s}
+.ap-mini-eq[data-on="true"] i:nth-child(3){animation-delay:-.6s}
+@keyframes apMiniEq{0%,100%{height:25%}50%{height:100%}}
+.ap-mini-btn{width:38px;height:38px;border-radius:999px;border:none;background:transparent;color:rgba(255,255,255,.82);display:grid;place-items:center;cursor:pointer;flex-shrink:0;padding:0;font-family:inherit;transition:background 160ms,transform 120ms}
+.ap-mini-btn:hover{background:rgba(255,255,255,.08)}
+.ap-mini-btn:active{transform:scale(.92)}
+.ap-mini-play{width:46px;height:46px;border-radius:999px;border:none;flex-shrink:0;display:grid;place-items:center;cursor:pointer;padding:0;
+  background:#fff;color:#141018;box-shadow:0 8px 20px -8px rgba(255,255,255,.45);transition:transform 120ms,background 200ms}
+.ap-mini-play[data-playing="true"]{background:linear-gradient(180deg,#F5C06A,#CD8921);color:#1A1208;box-shadow:0 8px 22px -8px rgba(205,137,33,.8)}
+.ap-mini-play:active{transform:scale(.92)}
+.ap-mini-play:disabled{cursor:wait;opacity:.85}
+.ap-mini-spin{width:18px;height:18px;border-radius:999px;border:2.5px solid currentColor;border-right-color:transparent;animation:apMiniSpin .8s linear infinite}
+@keyframes apMiniSpin{to{transform:rotate(360deg)}}
+.ap-mini-close{position:absolute;top:6px;right:6px;width:22px;height:22px;font-size:14px;line-height:1;color:rgba(255,255,255,.45)}
+.ap-mini-seek{position:absolute;left:0;right:0;bottom:0;height:14px;cursor:pointer;touch-action:none}
+.ap-mini-track{position:absolute;left:14px;right:14px;bottom:5px;height:3px;border-radius:3px;background:rgba(255,255,255,.12)}
+.ap-mini-fill{position:absolute;left:0;top:0;bottom:0;border-radius:3px;background:linear-gradient(90deg,#CD8921,#F5C06A)}
+.ap-mini-knob{position:absolute;top:50%;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:999px;background:#fff;box-shadow:0 0 0 3px rgba(205,137,33,.35);opacity:0;transition:opacity 160ms}
+.ap-mini:hover .ap-mini-knob,.ap-mini-seek[data-drag="true"] .ap-mini-knob{opacity:1}
+.ap-mini-time{display:none}
+@media (max-width:370px){.ap-mini-skip{display:none}}
+@media (min-width:900px){
+  .ap-mini{left:calc(50% + 124px);right:auto;bottom:22px;width:min(760px,calc(100vw - 320px));transform:translateX(-50%);animation:none}
+  .ap-mini-row{padding:12px 16px 16px 12px;gap:14px}
+  .ap-mini-cover{width:52px;height:52px}
+  .ap-mini-time{display:block;font-size:11.5px;color:rgba(255,255,255,.55);font-variant-numeric:tabular-nums;flex-shrink:0;min-width:84px;text-align:right}
+  .ap-mini-close{position:static;width:32px;height:32px}
+}
+@media (prefers-reduced-motion:reduce){.ap-mini,.ap-mini *{animation:none!important}}
+`;
+
+/** Floating now-playing card (Library Songs / Beats). Sits above the mobile nav + its centre button. */
 export function LibraryMiniPlayer({
   open,
   title,
@@ -939,176 +1009,99 @@ export function LibraryMiniPlayer({
   /** Tap cover/title → full-screen player (Suno / Mureka). */
   onExpand?: () => void;
 }) {
-  const { colors: C } = useTheme();
+  const [drag, setDrag] = useState<number | null>(null);
   if (!open) return null;
   if (typeof document === "undefined") return null;
   const dur = duration > 0 ? duration : 0;
-  const pct = dur > 0 ? Math.min(100, (currentTime / dur) * 100) : 0;
+  const shown = drag != null ? drag : currentTime;
+  const pct = dur > 0 ? Math.min(100, Math.max(0, (shown / dur) * 100)) : 0;
+  const [a, b] = miniGrad(seed || title || "now-playing");
+  const timeText = `${formatAudioTime(shown)} / ${formatAudioTime(dur)}`;
+
+  const secFromEvent = (e: React.PointerEvent<HTMLDivElement>) => {
+    const track = e.currentTarget.firstElementChild as HTMLElement | null;
+    const rect = (track || e.currentTarget).getBoundingClientRect();
+    const x = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    return x * dur;
+  };
 
   return createPortal(
-    <div
-      role="region"
-      aria-label="Now playing"
-      style={{
-        position: "fixed",
-        left: 12,
-        right: 12,
-        /* Sit above bottom nav (~74px) without covering it */
-        bottom: "calc(78px + env(safe-area-inset-bottom, 0px))",
-        zIndex: 60,
-        borderRadius: 18,
-        background: C.surface || "#1a1a1a",
-        border: `1px solid ${C.border}`,
-        boxShadow: "0 12px 40px rgba(0,0,0,0.45)",
-        overflow: "hidden",
-        backdropFilter: "blur(12px)",
-      }}
-    >
-      {/* progress */}
-      <div
-        style={{ height: 3, background: "rgba(255,255,255,0.08)", cursor: "pointer" }}
-        onClick={(e) => {
-          if (dur <= 0) return;
-          const rect = e.currentTarget.getBoundingClientRect();
-          const x = (e.clientX - rect.left) / rect.width;
-          onSeek(x * dur);
-        }}
-      >
-        <div
-          style={{
-            height: "100%",
-            width: `${pct}%`,
-            background: `linear-gradient(90deg, ${C.brass}, #FFB089)`,
-            transition: "width 0.15s linear",
-          }}
-        />
-      </div>
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 12,
-          padding: "10px 12px 12px",
-        }}
-      >
-        <button
-          type="button"
-          onClick={() => onExpand?.()}
-          aria-label="Open full player"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 12,
-            flex: 1,
-            minWidth: 0,
-            border: "none",
-            background: "transparent",
-            padding: 0,
-            cursor: onExpand ? "pointer" : "default",
-            textAlign: "left",
-            fontFamily: "inherit",
-            color: "inherit",
-          }}
-        >
-          <div
-            style={{
-              width: 44,
-              height: 44,
-              borderRadius: 10,
-              overflow: "hidden",
-              flexShrink: 0,
-              background: C.bgDeep || "#111",
-            }}
-          >
+    <div className="ap-mini" role="region" aria-label="Now playing">
+      <style>{MINI_CSS}</style>
+      <div className="ap-mini-tint" style={{ background: `linear-gradient(110deg, ${a} 0%, ${b} 55%, transparent 100%)` }} />
+      <div className="ap-mini-row">
+        <button type="button" className="ap-mini-main" onClick={() => onExpand?.()} aria-label="Open full player">
+          <div className="ap-mini-cover" data-playing={isPlaying} style={{ background: `linear-gradient(145deg, ${a}, ${b})` }}>
             <ArtistAvatar
               seed={seed || title || "now-playing"}
-              size={44}
+              size={40}
               shape="rounded"
               animated={isPlaying}
               style={{ borderRadius: 10, boxShadow: "none" }}
             />
           </div>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div
-              style={{
-                fontWeight: 600,
-                fontSize: 14,
-                color: C.text,
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-              }}
-            >
-              {title || "Now playing"}
-            </div>
-            <div
-              style={{
-                fontSize: 12,
-                color: C.textMuted,
-                marginTop: 2,
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-              }}
-            >
-              {subtitle ||
-                `${formatAudioTime(currentTime)} / ${formatAudioTime(dur)}`}
+          <div style={{ flex: 1, minWidth: 0, paddingRight: onClose ? 14 : 0 }}>
+            <div className="ap-mini-title">{title || "Now playing"}</div>
+            <div className="ap-mini-sub">
+              <span className="ap-mini-eq" data-on={isPlaying} aria-hidden>
+                <i /><i /><i />
+              </span>
+              <span>{subtitle || timeText}</span>
             </div>
           </div>
         </button>
-        <button
-          type="button"
-          aria-label="Back 10 seconds"
-          onClick={() => onSkip(-10)}
-          style={miniCtrl(C)}
-        >
+        <span className="ap-mini-time" aria-hidden>{timeText}</span>
+        <button type="button" className="ap-mini-btn ap-mini-skip" aria-label="Back 10 seconds" onClick={() => onSkip(-10)}>
           <IconSkipBack size={18} color="currentColor" />
         </button>
         <button
           type="button"
+          className="ap-mini-play"
+          data-playing={isPlaying}
           aria-label={isPlaying ? "Pause" : "Play"}
           disabled={loading}
           onClick={onTogglePlay}
-          style={{
-            width: 44,
-            height: 44,
-            borderRadius: 999,
-            border: "none",
-            background: `linear-gradient(180deg, #FFB089, ${C.brass})`,
-            color: "#1A1208",
-            fontWeight: 700,
-            fontSize: 14,
-            cursor: loading ? "wait" : "pointer",
-            flexShrink: 0,
-            fontFamily: "inherit",
-          }}
         >
-          {loading ? (
-            <span style={{ fontSize: 12 }}>…</span>
-          ) : isPlaying ? (
-            <IconPause size={18} color="currentColor" />
-          ) : (
-            <IconPlay size={18} color="currentColor" />
-          )}
+          {loading ? <span className="ap-mini-spin" /> : isPlaying ? <IconPause size={19} color="currentColor" /> : <IconPlay size={19} color="currentColor" />}
         </button>
-        <button
-          type="button"
-          aria-label="Forward 10 seconds"
-          onClick={() => onSkip(10)}
-          style={miniCtrl(C)}
-        >
+        <button type="button" className="ap-mini-btn ap-mini-skip" aria-label="Forward 10 seconds" onClick={() => onSkip(10)}>
           <IconSkipFwd size={18} color="currentColor" />
         </button>
         {onClose && (
-          <button
-            type="button"
-            aria-label="Close player"
-            onClick={onClose}
-            style={{ ...miniCtrl(C), fontSize: 16, opacity: 0.7 }}
-          >
+          <button type="button" className="ap-mini-btn ap-mini-close" aria-label="Close player" onClick={onClose}>
             ×
           </button>
         )}
+      </div>
+      <div
+        className="ap-mini-seek"
+        data-drag={drag != null}
+        role="slider"
+        aria-label="Seek"
+        aria-valuemin={0}
+        aria-valuemax={Math.round(dur)}
+        aria-valuenow={Math.round(shown)}
+        onPointerDown={(e) => {
+          if (dur <= 0) return;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          setDrag(secFromEvent(e));
+        }}
+        onPointerMove={(e) => {
+          if (drag == null) return;
+          setDrag(secFromEvent(e));
+        }}
+        onPointerUp={(e) => {
+          if (drag == null) return;
+          const sec = secFromEvent(e);
+          setDrag(null);
+          onSeek(sec);
+        }}
+        onPointerCancel={() => setDrag(null)}
+      >
+        <div className="ap-mini-track">
+          <div className="ap-mini-fill" style={{ width: `${pct}%` }} />
+          <div className="ap-mini-knob" style={{ left: `${pct}%` }} />
+        </div>
       </div>
     </div>,
     document.body

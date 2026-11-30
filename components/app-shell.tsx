@@ -573,8 +573,8 @@ export function AppShell({
           }
           .studio-main-pad {
             padding-top: calc(56px + env(safe-area-inset-top, 0px) + 10px) !important;
-            /* Room for bottom nav (~74px) + mini player (~72px) + safe area */
-            padding-bottom: calc(160px + env(safe-area-inset-bottom, 0px)) !important;
+            /* Room for bottom nav (~82px) + its centre button + floating mini player (~72px) + safe area */
+            padding-bottom: calc(196px + env(safe-area-inset-bottom, 0px)) !important;
           }
           .studio-main-pad::after {
             height: 16px;
