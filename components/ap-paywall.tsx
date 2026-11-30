@@ -21,6 +21,8 @@ type Props = {
    * When true (default), show it for song-download unlock flows.
    */
   showSessionUnlock?: boolean;
+  /** In-app path (e.g. /app/console/<id>) to return to after checkout. Defaults to the Studio page. */
+  returnPath?: string;
   /** Current AP Credits balance, shown in the header when known */
   creditBalance?: number | null;
   colors: {
@@ -40,6 +42,7 @@ export function ApPaywall({
   onUnlocked,
   projectId: projectIdProp,
   showSessionUnlock = true,
+  returnPath,
   creditBalance,
   colors: C,
 }: Props) {
@@ -78,7 +81,7 @@ export function ApPaywall({
       const res = await fetch(`/api/projects/${projectId}/checkout`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ plan: selected, interval }),
+        body: JSON.stringify({ plan: selected, interval, returnPath }),
       });
       const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j.error || "Checkout failed");

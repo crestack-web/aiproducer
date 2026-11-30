@@ -4,8 +4,9 @@ import { createServiceClient } from "@/lib/supabase/server";
 import { PLANS, type PlanId, type BillingInterval } from "@/lib/plans";
 import { whopKey, resolveChargeCurrency, usdToChargeMajor, whopCreateCheckout, planChargeUsd } from "@/lib/whop";
 import { getActiveBeatInfo } from "@/lib/beats/active-beat";
+import { safeAppReturnPath } from "@/lib/return-path";
 
-type Body = { plan?: string; interval?: string };
+type Body = { plan?: string; interval?: string; returnPath?: string };
 
 /**
  * Start Whop checkout after the produce aha moment.
@@ -88,6 +89,7 @@ export async function POST(
     }
   }
   const major = usdToChargeMajor(usd, currency);
+  const returnPath = safeAppReturnPath(body.returnPath);
 
   const origin =
     req.headers.get("origin") ||
@@ -101,7 +103,9 @@ export async function POST(
     const checkout = await whopCreateCheckout({
       amountUsd: usd,
       title: String(project.title || "AP Studio song"),
-      redirectUrl: `${origin}/api/whop/callback?project_id=${encodeURIComponent(projectId)}`,
+      redirectUrl:
+        `${origin}/api/whop/callback?project_id=${encodeURIComponent(projectId)}` +
+        (returnPath ? `&return=${encodeURIComponent(returnPath)}` : ""),
       metadata: {
         project_id: projectId,
         user_id: user.id,
