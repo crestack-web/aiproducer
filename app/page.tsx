@@ -65,7 +65,7 @@ export default function WelcomePage() {
         <section className="section" id="how">
           <div className="section-head">
             <p className="section-kicker">How it works</p>
-            <h2>Idea in. Song out. Five plays.</h2>
+            <h2>Idea in. Song out. Five steps.</h2>
             <p>You sing. AP handles the rest.</p>
           </div>
           <div className="pipeline">

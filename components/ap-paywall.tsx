@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
+import { trackProductEvent } from "@/components/product-analytics";
 import { createPortal } from "react-dom";
 import {
   PLANS,
@@ -51,6 +52,10 @@ export function ApPaywall({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (open) trackProductEvent("paywall_open", { projectId: projectIdProp || null, returnPath: returnPath || null });
+  }, [open, projectIdProp, returnPath]);
+
   if (!open) return null;
 
   const plans = showSessionUnlock ? PLANS : PLANS.filter((plan) => plan.id !== "session");
@@ -74,6 +79,7 @@ export function ApPaywall({
   }
 
   async function continuePurchase() {
+    trackProductEvent("checkout_start", { plan: selected, projectId: projectIdProp || null });
     setBusy(true);
     setError(null);
     try {

@@ -20,6 +20,8 @@ const nextConfig: NextConfig = {
       { source: "/logo.svg", destination: STUDIO_LOGO, permanent: false },
       { source: "/icon.svg", destination: STUDIO_LOGO, permanent: false },
       { source: "/favicon.ico", destination: STUDIO_LOGO, permanent: false },
+      // Ads, bios and old links point at /pricing; pricing lives on the welcome page
+      { source: "/pricing", destination: "/#pricing", permanent: true },
     ];
   },
 };

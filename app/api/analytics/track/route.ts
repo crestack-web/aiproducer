@@ -12,6 +12,10 @@ const ALLOWED_EVENTS = new Set([
   "produce_start",
   "onboarding_step",
   "onboarding_complete",
+  "buy_click",
+  "paywall_open",
+  "checkout_start",
+  "checkout_return",
 ]);
 
 /**

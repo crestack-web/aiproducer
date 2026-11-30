@@ -82,6 +82,7 @@ import { DEFAULT_DETAIL_FX, resolveFx, type DetailFxParams } from "@/lib/audio/f
 import { gateLinked } from "@/lib/audio/fx-offline-mirror";
 import { ApPaywall } from "@/components/ap-paywall";
 import { SESSION_PRICE_USD } from "@/lib/plans";
+import { trackProductEvent } from "@/components/product-analytics";
 import { produceReadinessFromTasks } from "@/lib/production/readiness";
 import type { PlanTaskRow } from "@/lib/plan";
 import { prepareTakesForProduce } from "@/lib/client/prepare-takes-for-produce";
@@ -6529,6 +6530,7 @@ export function ProducerView({
   useEffect(() => {
     if (typeof window === "undefined") return;
     const q = new URLSearchParams(window.location.search);
+    if (q.get("pay")) trackProductEvent("checkout_return", { surface: "console", pay: q.get("pay") });
     if (q.get("unlocked") === "1") {
       setSongUnlocked(true);
       setPaywallOpen(false);
@@ -10389,7 +10391,10 @@ export function ProducerView({
                   <button
                     type="button"
                     data-analytics="console_buy_song"
-                    onClick={() => setPaywallOpen(true)}
+                    onClick={() => {
+                      trackProductEvent("buy_click", { surface: "console", projectId });
+                      setPaywallOpen(true);
+                    }}
                     style={{
                       width: "100%",
                       height: 40,
