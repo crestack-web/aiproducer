@@ -3,7 +3,7 @@ import { requireUser } from "@/lib/auth";
 import { createServiceClient } from "@/lib/supabase/server";
 import { PLANS, type PlanId, type BillingInterval } from "@/lib/plans";
 import { whopKey, resolveChargeCurrency, usdToChargeMajor, whopCreateCheckout, planChargeUsd } from "@/lib/whop";
-import { getActiveBeatInfo } from "@/lib/beats/active-beat";
+import { computeSessionCharge } from "@/lib/session-charge";
 import { safeAppReturnPath } from "@/lib/return-path";
 
 type Body = { plan?: string; interval?: string; returnPath?: string };
@@ -74,19 +74,12 @@ export async function POST(
 
   const currency = resolveChargeCurrency(req);
   let usd = planChargeUsd(plan, interval);
-  // After free beats are used, AP-generated beat cost is added to session download price
-  // Only when the song actually uses an AP-generated beat — never for the user's own upload
-  // (meta.beat_generation_billable can be left over from an earlier generated beat).
+  // After free beats are used, AP-generated beat cost is added to the session price (see lib/session-charge).
   let beatCostAddedUsd = 0;
   if (plan === "session") {
-    const beatCost = Number(meta.beat_cost_usd) || 0;
-    if (meta.beat_generation_billable === true && beatCost > 0) {
-      const activeBeat = await getActiveBeatInfo(service, projectId, meta);
-      if (!activeBeat.isUserUpload) {
-        beatCostAddedUsd = beatCost;
-        usd = Math.round((usd + beatCost) * 100) / 100;
-      }
-    }
+    const charge = await computeSessionCharge(service, projectId, meta);
+    beatCostAddedUsd = charge.beatCostUsd;
+    usd = charge.totalUsd;
   }
   const major = usdToChargeMajor(usd, currency);
   const returnPath = safeAppReturnPath(body.returnPath);
@@ -142,4 +135,31 @@ export async function POST(
       { status: 502 }
     );
   }
+}
+
+/**
+ * Price quote for the one-song Session, so the UI can show the real total
+ * (including any AP beat cost once the free beat is used) before checkout.
+ */
+export async function GET(
+  _req: Request,
+  ctx: { params: Promise<{ id: string }> }
+) {
+  const { id: projectId } = await ctx.params;
+  const { user, error: authErr } = await requireUser();
+  if (authErr || !user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  const service = createServiceClient();
+  const { data: project } = await service
+    .from("projects")
+    .select("id, user_id, metadata")
+    .eq("id", projectId)
+    .maybeSingle();
+  if (!project) return NextResponse.json({ error: "Project not found" }, { status: 404 });
+  if (project.user_id !== user.id) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+  const meta = { ...((project.metadata || {}) as Record<string, unknown>) };
+  const unlocked = meta.download_unlocked === true || !!meta.subscription_plan;
+  const charge = await computeSessionCharge(service, projectId, meta);
+  return NextResponse.json({ unlocked, session: charge });
 }

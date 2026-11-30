@@ -1630,6 +1630,24 @@ export function ProducerView({
   /** True once this song is known to be paid for (return from checkout, or a download succeeded). */
   const [songUnlocked, setSongUnlocked] = useState(false);
   const [payNotice, setPayNotice] = useState<string | null>(null);
+  // Real one-song total for the Buy button (adds the AP beat cost once the free beat is used).
+  const [buyQuote, setBuyQuote] = useState<{ baseUsd: number; beatCostUsd: number; totalUsd: number } | null>(null);
+  useEffect(() => {
+    if (!projectId || songUnlocked) return;
+    let cancelled = false;
+    fetch(`/api/projects/${projectId}/checkout`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (cancelled || !j) return;
+        if (j.unlocked === true) setSongUnlocked(true);
+        const q = j.session as { baseUsd: number; beatCostUsd: number; totalUsd: number } | undefined;
+        if (q && Number.isFinite(q.totalUsd)) setBuyQuote(q);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, songUnlocked, paywallOpen]);
   const producePollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const produceStartedAtRef = useRef(0);
   /** Last time server progress/stage changed — used to detect dead jobs */
@@ -10409,8 +10427,13 @@ export function ProducerView({
                       fontFamily: "inherit",
                     }}
                   >
-                    {`Buy this song · $${SESSION_PRICE_USD.toFixed(2)}`}
+                    {`Buy this song · $${(buyQuote?.totalUsd ?? SESSION_PRICE_USD).toFixed(2)}`}
                   </button>
+                ) : null}
+                {!songUnlocked && buyQuote && buyQuote.beatCostUsd > 0 ? (
+                  <div data-testid="console-beat-extra" style={{ fontSize: 11.5, color: mutedText, margin: "-2px 0 8px", textAlign: "center", lineHeight: 1.4 }}>
+                    {`$${buyQuote.baseUsd.toFixed(2)} song + $${buyQuote.beatCostUsd.toFixed(2)} AP beat (your free beat is used)`}
+                  </div>
                 ) : null}
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                   <button

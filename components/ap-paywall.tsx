@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import {
   PLANS,
   planPriceLabel,
+  formatUsd,
   type BillingInterval,
   type PlanId,
 } from "@/lib/plans";
@@ -51,6 +52,24 @@ export function ApPaywall({
   const [selected, setSelected] = useState<PlanId>(showSessionUnlock ? "session" : "creator");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [sessionQuote, setSessionQuote] = useState<{ baseUsd: number; beatCostUsd: number; totalUsd: number } | null>(null);
+
+  // Real one-song price for this project (adds the AP beat cost once the free beat is used).
+  useEffect(() => {
+    if (!open || !showSessionUnlock || !projectIdProp) return;
+    let cancelled = false;
+    fetch(`/api/projects/${projectIdProp}/checkout`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (cancelled || !j?.session) return;
+        const q = j.session as { baseUsd: number; beatCostUsd: number; totalUsd: number };
+        if (Number.isFinite(q.totalUsd)) setSessionQuote(q);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, showSessionUnlock, projectIdProp]);
 
   useEffect(() => {
     if (open) trackProductEvent("paywall_open", { projectId: projectIdProp || null, returnPath: returnPath || null });
@@ -118,7 +137,13 @@ export function ApPaywall({
   const text = "#f4f4f5";
   const muted = "#a1a1aa";
   const selectedPlan = plans.find((p) => p.id === selected) || plans[0];
-  const selectedPrice = selectedPlan ? planPriceLabel(selectedPlan, interval) : null;
+  const beatExtra = sessionQuote && sessionQuote.beatCostUsd > 0 ? sessionQuote : null;
+  const priceFor = (plan: (typeof plans)[number]) => {
+    const label = planPriceLabel(plan, interval);
+    if (plan.id === "session" && beatExtra) return { ...label, primary: formatUsd(beatExtra.totalUsd) };
+    return label;
+  };
+  const selectedPrice = selectedPlan ? priceFor(selectedPlan) : null;
 
   if (typeof document === "undefined") return null;
 
@@ -266,7 +291,7 @@ export function ApPaywall({
 
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           {plans.map((plan) => {
-            const price = planPriceLabel(plan, interval);
+            const price = priceFor(plan);
             const active = selected === plan.id;
             const highlights = plan.features.slice(0, 3);
             return (
@@ -326,6 +351,11 @@ export function ApPaywall({
                     <div style={{ fontSize: 12.5, color: muted, marginTop: 3 }}>
                       {plan.perSongHint || (plan.id === "session" ? "This song only" : "")}
                     </div>
+                    {plan.id === "session" && beatExtra ? (
+                      <div data-testid="session-beat-extra" style={{ fontSize: 12, color: muted, marginTop: 3 }}>
+                        {`${formatUsd(beatExtra.baseUsd)} song + ${formatUsd(beatExtra.beatCostUsd)} AP beat (your free beat is used)`}
+                      </div>
+                    ) : null}
                   </div>
                   <div style={{ textAlign: "right", flexShrink: 0 }}>
                     <div style={{ fontWeight: 700, fontSize: 17, letterSpacing: -0.2 }}>{price.primary}</div>
