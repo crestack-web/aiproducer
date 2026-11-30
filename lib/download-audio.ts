@@ -1,3 +1,18 @@
+/** fetch() that gives up after `ms` so a stalled request can never leave a button stuck. */
+async function fetchWithTimeout(input: string, init: RequestInit = {}, ms = 60_000): Promise<Response> {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), ms);
+  try {
+    return await fetch(input, { ...init, signal: ctrl.signal });
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+function isAbort(e: unknown): boolean {
+  return e instanceof DOMException ? e.name === "AbortError" : (e as { name?: string })?.name === "AbortError";
+}
+
 /**
  * Force-download audio from the project download API (does not rely on navigating away).
  * Handles paywall errors and CORS-blocked signed URLs with a fallback.
@@ -14,9 +29,10 @@ export async function forceDownloadFromApi(
     else if (opts?.version != null) q.set("version", String(opts.version));
     // Prefer same-origin proxy (correct Content-Type + attachment) over raw R2 URL
     try {
-      const proxyRes = await fetch(
+      const proxyRes = await fetchWithTimeout(
         `/api/projects/${projectId}/download?${q.toString()}`,
-        { credentials: "same-origin" }
+        { credentials: "same-origin" },
+        120_000
       );
       if (
         proxyRes.ok &&
@@ -48,14 +64,16 @@ export async function forceDownloadFromApi(
           error: j.message || j.error || "Unlock required to download.",
         };
       }
-    } catch {
-      /* fall through to signed-URL JSON path */
+    } catch (e) {
+      // Timed out or network error: fall through to the signed-URL path below
+      if (isAbort(e)) console.warn("[download] proxy timed out, trying signed URL");
     }
 
     q.delete("proxy");
-    const res = await fetch(
+    const res = await fetchWithTimeout(
       `/api/projects/${projectId}/download?${q.toString()}`,
-      { credentials: "same-origin" }
+      { credentials: "same-origin" },
+      30_000
     );
     const j = (await res.json().catch(() => ({}))) as {
       download_url?: string;
@@ -95,7 +113,7 @@ export async function forceDownloadFromApi(
 
     // Prefer same-origin blob save; signed storage URLs often fail CORS on fetch()
     try {
-      const fileRes = await fetch(downloadUrl);
+      const fileRes = await fetchWithTimeout(downloadUrl, {}, 120_000);
       if (fileRes.ok) {
         const blob = await fileRes.blob();
         const objectUrl = URL.createObjectURL(blob);
@@ -132,6 +150,9 @@ export async function forceDownloadFromApi(
       return { ok: true };
     }
   } catch (e) {
+    if (isAbort(e)) {
+      return { ok: false, code: "TIMEOUT", error: "The download is taking too long. Please try again." };
+    }
     return {
       ok: false,
       error: e instanceof Error ? e.message : "Download failed",

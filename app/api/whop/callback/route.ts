@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createServiceClient } from "@/lib/supabase/server";
+import { safeAppReturnPath } from "@/lib/return-path";
 import { fulfillWhopPayment, whopFindPaidPayment, whopGetPayment, type WhopPayment } from "@/lib/whop";
 
 /** Whop sends the buyer here after checkout. We re-read the payment from Whop before unlocking. */
@@ -8,7 +9,9 @@ export async function GET(req: Request) {
   const origin = process.env.NEXT_PUBLIC_APP_URL || `${url.protocol}//${url.host}`;
   const projectId = url.searchParams.get("project_id") || "";
   const paymentId = url.searchParams.get("payment_id") || url.searchParams.get("receipt_id") || "";
-  const failDest = projectId ? `${origin}/app/studio/${projectId}?paywall=1&pay=failed` : `${origin}/app?pay=failed`;
+  // Where the buyer started checkout (e.g. the Console); falls back to the Studio page
+  const back = safeAppReturnPath(url.searchParams.get("return")) || (projectId ? `/app/studio/${projectId}` : null);
+  const failDest = back ? `${origin}${back}?paywall=1&pay=failed` : `${origin}/app?pay=failed`;
 
   let payment: WhopPayment | null = null;
   try {
@@ -26,7 +29,7 @@ export async function GET(req: Request) {
   }
   if (!payment) {
     // Payment may still be settling; the webhook will unlock it.
-    return NextResponse.redirect(projectId ? `${origin}/app/studio/${projectId}?pay=pending` : `${origin}/app?pay=pending`);
+    return NextResponse.redirect(back ? `${origin}${back}?pay=pending` : `${origin}/app?pay=pending`);
   }
 
   const r = await fulfillWhopPayment(payment, { projectId });
@@ -34,6 +37,6 @@ export async function GET(req: Request) {
   return NextResponse.redirect(
     r.beat
       ? `${origin}/app/studio/${r.projectId}?beat_unlocked=1&pay=success`
-      : `${origin}/app/studio/${r.projectId}?unlocked=1&pay=success`
+      : `${origin}${back || `/app/studio/${r.projectId}`}?unlocked=1&pay=success`
   );
 }

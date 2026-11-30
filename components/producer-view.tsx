@@ -81,6 +81,8 @@ import { resolveVocalRole, type VocalRole } from "@/lib/ap-engine/roles";
 import { DEFAULT_DETAIL_FX, resolveFx, type DetailFxParams } from "@/lib/audio/fx-resolve";
 import { gateLinked } from "@/lib/audio/fx-offline-mirror";
 import { ApPaywall } from "@/components/ap-paywall";
+import { SESSION_PRICE_USD } from "@/lib/plans";
+import { trackProductEvent } from "@/components/product-analytics";
 import { produceReadinessFromTasks } from "@/lib/production/readiness";
 import type { PlanTaskRow } from "@/lib/plan";
 import { prepareTakesForProduce } from "@/lib/client/prepare-takes-for-produce";
@@ -1625,6 +1627,9 @@ export function ProducerView({
   const [downloadBusy, setDownloadBusy] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
   const [paywallOpen, setPaywallOpen] = useState(false);
+  /** True once this song is known to be paid for (return from checkout, or a download succeeded). */
+  const [songUnlocked, setSongUnlocked] = useState(false);
+  const [payNotice, setPayNotice] = useState<string | null>(null);
   const producePollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const produceStartedAtRef = useRef(0);
   /** Last time server progress/stage changed — used to detect dead jobs */
@@ -6521,16 +6526,41 @@ export function ProducerView({
     }
   }
 
+  // Returning from checkout: the Whop callback sends buyers back here with ?unlocked=1 / ?pay=...
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const q = new URLSearchParams(window.location.search);
+    if (q.get("pay")) trackProductEvent("checkout_return", { surface: "console", pay: q.get("pay") });
+    if (q.get("unlocked") === "1") {
+      setSongUnlocked(true);
+      setPaywallOpen(false);
+      setPayNotice("Payment received. Your song is unlocked: download WAV or MP3 below.");
+    } else if (q.get("pay") === "pending") {
+      setPayNotice("Payment is still confirming. Refresh in a minute; your download unlocks automatically.");
+    } else if (q.get("pay") === "failed") {
+      setPayNotice("Payment didn't go through. You haven't been charged for this song; try again below.");
+    }
+    if (q.get("paywall") === "1") setPaywallOpen(true);
+  }, []);
+
   async function downloadMaster(format: "wav" | "mp3" = "wav") {
     if (!projectId) return;
     setDownloadBusy(true);
     setProduceError(null);
-    const result = await forceDownloadFromApi(
-      projectId,
-      format,
-      `${titleDraft || projectTitle || "song"}.${format}`
-    );
-    setDownloadBusy(false);
+    let result: Awaited<ReturnType<typeof forceDownloadFromApi>>;
+    try {
+      result = await forceDownloadFromApi(
+        projectId,
+        format,
+        `${titleDraft || projectTitle || "song"}.${format}`
+      );
+    } catch (e) {
+      result = { ok: false, error: e instanceof Error ? e.message : "Download failed" };
+    } finally {
+      // Never leave the button stuck on "…"
+      setDownloadBusy(false);
+    }
+    if (result.ok) setSongUnlocked(true);
     if (!result.ok) {
       if (result.code === "PAYWALL") {
         setPaywallOpen(true);
@@ -10352,6 +10382,36 @@ export function ProducerView({
                     {produceError}
                   </div>
                 ) : null}
+                {payNotice ? (
+                  <div style={{ fontSize: 12, color: mutedText, marginBottom: 10, lineHeight: 1.4 }}>
+                    {payNotice}
+                  </div>
+                ) : null}
+                {!songUnlocked ? (
+                  <button
+                    type="button"
+                    data-analytics="console_buy_song"
+                    onClick={() => {
+                      trackProductEvent("buy_click", { surface: "console", projectId });
+                      setPaywallOpen(true);
+                    }}
+                    style={{
+                      width: "100%",
+                      height: 40,
+                      marginBottom: 8,
+                      borderRadius: 999,
+                      border: "none",
+                      background: brass,
+                      color: "#0B0A0F",
+                      fontWeight: 800,
+                      fontSize: 13,
+                      cursor: "pointer",
+                      fontFamily: "inherit",
+                    }}
+                  >
+                    {`Buy this song · $${SESSION_PRICE_USD.toFixed(2)}`}
+                  </button>
+                ) : null}
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                   <button
                     type="button"
@@ -11330,6 +11390,7 @@ placeholder="Ask AP anything…"
           onClose={() => setPaywallOpen(false)}
           songTitle={titleDraft || projectTitle || undefined}
           projectId={projectId}
+          returnPath={`/app/console/${projectId}`}
           colors={{
             text,
             textMuted: mutedText,
@@ -11340,6 +11401,7 @@ placeholder="Ask AP anything…"
           }}
           onUnlocked={() => {
             setPaywallOpen(false);
+            setSongUnlocked(true);
             void downloadMaster("wav");
           }}
         />
