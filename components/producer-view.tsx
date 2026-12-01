@@ -572,6 +572,16 @@ function ScissorsIcon({ size = 14 }: { size?: number }) {
   );
 }
 
+function SkipSecondsIcon({ forward }: { forward: boolean }) {
+  return (
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden style={forward ? undefined : { transform: "scaleX(-1)" }}>
+      <path d="M19 12a7 7 0 1 1-2.05-4.95" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+      <path d="M17.5 3.5v4h-4" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+      <text x="12" y="15.2" textAnchor="middle" fontSize="7.5" fontWeight="700" fill="currentColor" style={forward ? undefined : { transform: "scaleX(-1)", transformOrigin: "12px 12px" }}>10</text>
+    </svg>
+  );
+}
+
 function ZoomGlassIcon({ plus }: { plus: boolean }) {
   return (
     <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden>
@@ -6633,6 +6643,33 @@ export function ProducerView({
     }
   }
 
+  /** Preview player: jump to a time (seconds), clamped to the song length. */
+  function seekMaster(sec: number) {
+    const a = masterAudioRef.current;
+    if (!a || !masterUrl) return;
+    const dur = Number.isFinite(a.duration) && a.duration > 0 ? a.duration : masterDur;
+    const next = Math.max(0, Math.min(dur > 0 ? dur - 0.05 : sec, sec));
+    try {
+      a.currentTime = next;
+    } catch {
+      /* not seekable yet */
+    }
+    setMasterTime(next);
+  }
+  function skipMaster(deltaSec: number) {
+    const a = masterAudioRef.current;
+    seekMaster((a?.currentTime ?? masterTime) + deltaSec);
+  }
+  /** Tap or drag on the preview progress bar to scrub. */
+  const masterScrubRef = useRef<HTMLDivElement | null>(null);
+  function masterScrubAt(clientX: number) {
+    const el = masterScrubRef.current;
+    if (!el || !(masterDur > 0)) return;
+    const r = el.getBoundingClientRect();
+    const f = Math.max(0, Math.min(1, (clientX - r.left) / Math.max(1, r.width)));
+    seekMaster(f * masterDur);
+  }
+
   /** Max seekable time — prefer real content length, never a short sticky default. */
   function seekCeilingMs(): number {
     return Math.max(totalMs || 0, durationMs || 0, contentMs || 0, 8_000);
@@ -10317,55 +10354,115 @@ export function ProducerView({
                       onPause={() => setMasterPlaying(false)}
                       style={{ display: "none" }}
                     />
-                    <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
-                      <button
-                        type="button"
-                        onClick={toggleMasterPlay}
-                        style={{
-                          width: 40,
-                          height: 40,
-                          borderRadius: 999,
-                          border: "none",
-                          background: `${brass}`,
-                          color: "#0B0A0F",
-                          fontWeight: 800,
-                          fontSize: 14,
-                          cursor: "pointer",
-                          flexShrink: 0,
+                    <div style={{ marginBottom: 10 }}>
+                      <div
+                        ref={masterScrubRef}
+                        role="slider"
+                        aria-label="Seek"
+                        aria-valuemin={0}
+                        aria-valuemax={Math.round(masterDur)}
+                        aria-valuenow={Math.round(masterTime)}
+                        aria-valuetext={`${formatMs(masterTime * 1000)} of ${formatMs(masterDur * 1000)}`}
+                        tabIndex={0}
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          (e.currentTarget as HTMLDivElement).setPointerCapture?.(e.pointerId);
+                          masterScrubAt(e.clientX);
                         }}
-                        aria-label={masterPlaying ? "Pause" : "Play"}
+                        onPointerMove={(e) => {
+                          if (e.buttons === 0 && e.pointerType === "mouse") return;
+                          if (!(e.currentTarget as HTMLDivElement).hasPointerCapture?.(e.pointerId)) return;
+                          masterScrubAt(e.clientX);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "ArrowLeft") { e.preventDefault(); skipMaster(-5); }
+                          else if (e.key === "ArrowRight") { e.preventDefault(); skipMaster(5); }
+                        }}
+                        style={{
+                          position: "relative",
+                          height: 22,
+                          display: "flex",
+                          alignItems: "center",
+                          cursor: masterDur > 0 ? "pointer" : "default",
+                          touchAction: "none",
+                          outline: "none",
+                        }}
                       >
-                        {masterPlaying ? "❚❚" : "▶"}
-                      </button>
-                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ position: "absolute", left: 0, right: 0, height: 4, borderRadius: 999, background: "rgba(255,255,255,0.12)" }} />
                         <div
                           style={{
+                            position: "absolute",
+                            left: 0,
                             height: 4,
                             borderRadius: 999,
-                            background: "rgba(255,255,255,0.1)",
-                            overflow: "hidden",
-                            marginBottom: 4,
+                            background: brass,
+                            width: `${masterDur > 0 ? Math.min(100, (masterTime / masterDur) * 100) : 0}%`,
                           }}
-                        >
-                          <div
-                            style={{
-                              height: "100%",
-                              width: `${masterDur > 0 ? (masterTime / masterDur) * 100 : 0}%`,
-                              background: brass,
-                              borderRadius: 999,
-                            }}
-                          />
-                        </div>
+                        />
                         <div
                           style={{
-                            fontSize: 10,
-                            color: faint,
-                            fontVariantNumeric: "tabular-nums",
+                            position: "absolute",
+                            left: `calc(${masterDur > 0 ? Math.min(100, (masterTime / masterDur) * 100) : 0}% - 7px)`,
+                            width: 14,
+                            height: 14,
+                            borderRadius: 999,
+                            background: "#fff",
+                            boxShadow: "0 1px 4px rgba(0,0,0,0.5)",
                           }}
-                        >
-                          {formatMs(masterTime * 1000)} / {formatMs(masterDur * 1000)}
-                        </div>
+                        />
                       </div>
+                      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10, color: faint, fontVariantNumeric: "tabular-nums", marginTop: 2 }}>
+                        <span>{formatMs(masterTime * 1000)}</span>
+                        <span>{formatMs(masterDur * 1000)}</span>
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 18, marginTop: 4 }}>
+                        <button
+                          type="button"
+                          onClick={() => skipMaster(-10)}
+                          aria-label="Back 10 seconds"
+                          title="Back 10 seconds"
+                          className="ap-skip-btn"
+                          style={{ width: 40, height: 40, borderRadius: 999, border: "none", background: "transparent", color: "rgba(255,255,255,0.85)", cursor: "pointer", display: "grid", placeItems: "center", touchAction: "manipulation", padding: 0 }}
+                        >
+                          <SkipSecondsIcon forward={false} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={toggleMasterPlay}
+                          style={{
+                            width: 48,
+                            height: 48,
+                            borderRadius: 999,
+                            border: "none",
+                            background: `${brass}`,
+                            color: "#0B0A0F",
+                            cursor: "pointer",
+                            flexShrink: 0,
+                            display: "grid",
+                            placeItems: "center",
+                            touchAction: "manipulation",
+                            padding: 0,
+                          }}
+                          aria-label={masterPlaying ? "Pause" : "Play"}
+                        >
+                          {masterPlaying ? (
+                            <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden><rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor" /><rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor" /></svg>
+                          ) : (
+                            <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" fill="currentColor" /></svg>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => skipMaster(10)}
+                          aria-label="Forward 10 seconds"
+                          title="Forward 10 seconds"
+                          className="ap-skip-btn"
+                          style={{ width: 40, height: 40, borderRadius: 999, border: "none", background: "transparent", color: "rgba(255,255,255,0.85)", cursor: "pointer", display: "grid", placeItems: "center", touchAction: "manipulation", padding: 0 }}
+                        >
+                          <SkipSecondsIcon forward />
+                        </button>
+                      </div>
+                      <style>{`.ap-skip-btn:hover{background:rgba(255,255,255,0.08)!important;color:#fff!important}.ap-skip-btn:active{background:rgba(255,255,255,0.14)!important}`}</style>
                     </div>
                   </>
                 ) : (
