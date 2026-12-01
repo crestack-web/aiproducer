@@ -3481,7 +3481,7 @@ export function ProducerView({
               ? " · OS may be routing audio through another device"
               : "";
       setEditMsg(
-        `Overdub from ${Math.round(intendedMs / 100) / 10}s — hearing arrangement · ${mimeType.split(";")[0]} · ${micNote}${routeWarn}`
+        `Recording from ${Math.floor(intendedMs / 60000)}:${String(Math.floor((intendedMs % 60000) / 1000)).padStart(2, "0")} · ${micNote}${routeWarn}`
       );
     } catch (e) {
       setEditMsg(formatMicOpenError(e));
@@ -11669,7 +11669,7 @@ placeholder="Ask AP anything…"
 
 
       
-      {lyricsOpen && lyricVisible && lyricTimeline.length ? (() => {
+      {lyricsOpen && lyricVisible && lyricTimeline.length && (!isNarrow || isConsoleRecording || countInBeat != null) ? (() => {
         const shown = activeLyric || nextLyric;
         if (!shown) return null;
         const layer = layers.find((l) => l.id === shown.trackId);
