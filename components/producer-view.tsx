@@ -4495,23 +4495,27 @@ export function ProducerView({
         setEditMsg(typeof uj.error === "string" ? uj.error : "Beat upload failed");
         return;
       }
-      setEditMsg("Building producer plan (same as Booth)…");
-      const ar = await fetch(`/api/projects/${projectId}/analyze`, { method: "POST" });
+      setEditMsg("AP is planning your session…");
+      const ar = await fetch(`/api/projects/${projectId}/console-plan`, { method: "POST" });
       const aj = await ar.json().catch(() => ({})) as ApiJson;
       if (!ar.ok) {
         setEditMsg(typeof aj.error === "string" ? aj.error : "Plan generation failed");
         return;
       }
-      setEditMsg("Plan ready — record into tracks or open Booth");
+      setEditMsg(
+        aj.already
+          ? "Your tracks are already set up"
+          : `Plan ready: ${Number(aj.created) || 0} empty tracks. Pick one and press Record.`
+      )
       onLayersChanged?.();
     } catch (e) {
-      setEditMsg(e instanceof Error ? e.message : "Beat / plan failed");
+      setEditMsg(e instanceof Error ? e.message : "Plan generation failed");
     } finally {
       setPlanBusy(false);
     }
   }
 
-  /** Plan only — same /analyze → planProduction() as Booth; when beat exists but no tasks */
+  /** Console plan: same planner as Booth, creates empty Console-owned tracks with guidance. */
   async function generatePlanOnly() {
     if (!projectId) {
       setEditMsg("Missing project");
@@ -4522,15 +4526,19 @@ export function ProducerView({
       return;
     }
     setPlanBusy(true);
-    setEditMsg("Building producer plan (same as Booth)…");
+    setEditMsg("AP is planning your session…");
     try {
-      const ar = await fetch(`/api/projects/${projectId}/analyze`, { method: "POST" });
+      const ar = await fetch(`/api/projects/${projectId}/console-plan`, { method: "POST" });
       const aj = await ar.json().catch(() => ({})) as ApiJson;
       if (!ar.ok) {
         setEditMsg(typeof aj.error === "string" ? aj.error : "Plan generation failed");
         return;
       }
-      setEditMsg(aj.reused ? "Plan already ready" : "Plan ready — record into tracks");
+      setEditMsg(
+        aj.already
+          ? "Your tracks are already set up"
+          : `Plan ready: ${Number(aj.created) || 0} empty tracks. Pick one and press Record.`
+      );
       onLayersChanged?.();
     } catch (e) {
       setEditMsg(e instanceof Error ? e.message : "Plan generation failed");
@@ -8294,43 +8302,86 @@ export function ProducerView({
 
       {beatUrl && projectId && layers.length === 0 && (
         <div
+          data-testid="console-empty-state"
           style={{
             margin: "8px 12px",
-            padding: "12px 14px",
-            borderRadius: 12,
+            padding: "14px 16px",
+            borderRadius: 14,
             border: `1px solid ${border}`,
             background: surface,
-            display: "flex",
-            flexWrap: "wrap",
-            alignItems: "center",
-            gap: 10,
           }}
         >
-          <span style={{ color: mutedText, fontSize: 13, flex: 1, minWidth: 160 }}>
-            Beat loaded — generate a recording plan (same engine as Booth).
-          </span>
-          <button
-            type="button"
-            disabled={planBusy}
-            onClick={() => void generatePlanOnly()}
-            style={{
-              padding: "10px 16px",
-              borderRadius: 999,
-              border: "none",
-              background: `${brass}`,
-              color: "#0B0A0F",
-              fontWeight: 800,
-              cursor: planBusy ? "wait" : "pointer",
-              fontFamily: "inherit",
-              opacity: planBusy ? 0.7 : 1,
-            }}
-          >
-            {planBusy ? "Working…" : "Generate plan"}
-          </button>
+          <div style={{ color: text, fontWeight: 700, fontSize: 15, marginBottom: 4 }}>Start your session</div>
+          <div style={{ color: mutedText, fontSize: 13, lineHeight: 1.45, marginBottom: 12, overflowWrap: "anywhere" }}>
+            Let AP plan the song and set up empty tracks (verse, hook, ad-libs) with tips for each, or add a track and record your own way.
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              disabled={planBusy}
+              onClick={() => void generatePlanOnly()}
+              style={{
+                flex: "1 1 140px",
+                padding: "11px 16px",
+                borderRadius: 999,
+                border: "none",
+                background: `${brass}`,
+                color: "#0B0A0F",
+                fontWeight: 800,
+                cursor: planBusy ? "wait" : "pointer",
+                fontFamily: "inherit",
+                opacity: planBusy ? 0.7 : 1,
+              }}
+            >
+              {planBusy ? "Planning…" : "Let AP plan it"}
+            </button>
+            <button
+              type="button"
+              disabled={planBusy}
+              onClick={() => void ensureRecordTargetTask()}
+              style={{
+                flex: "1 1 120px",
+                padding: "11px 16px",
+                borderRadius: 999,
+                border: `1px solid ${border}`,
+                background: "transparent",
+                color: text,
+                fontWeight: 700,
+                cursor: "pointer",
+                fontFamily: "inherit",
+              }}
+            >
+              Add empty track
+            </button>
+          </div>
         </div>
       )}
 
-
+      {(() => {
+        const sel = layers.find((l) => l.id === selectedTrackId);
+        const guide = sel && !sel.audioUrl && !(sel.clips && sel.clips.length) ? sel.lyric : null;
+        if (!sel || !guide) return null;
+        return (
+          <div
+            data-testid="console-track-guide"
+            style={{
+              margin: "6px 12px",
+              padding: "10px 12px",
+              borderRadius: 12,
+              border: `1px solid ${brass}55`,
+              background: "rgba(193,122,18,0.08)",
+              fontSize: 12.5,
+              lineHeight: 1.45,
+              color: text,
+              overflowWrap: "anywhere",
+            }}
+          >
+            <span style={{ color: brass, fontWeight: 800 }}>{sel.sectionLabel || sel.label}</span>
+            <span style={{ color: mutedText }}>{` · ${guide} `}</span>
+            <span style={{ color: mutedText, fontStyle: "italic" }}>Press Record when ready.</span>
+          </div>
+        );
+      })()}
 
       {audioSetupOpen && (
         <div
@@ -10092,30 +10143,7 @@ export function ProducerView({
         </div>
       </div>
 
-      {layers.length === 0 && (
-        <div
-          style={{
-            position: "absolute",
-            left: 140,
-            top: 120,
-            margin: 16,
-            padding: 16,
-            borderRadius: 14,
-            border: `1px dashed ${border}`,
-            color: mutedText,
-            fontSize: 14,
-            lineHeight: 1.5,
-            maxWidth: 420,
-            zIndex: 5,
-            pointerEvents: "none",
-          }}
-        >
-          <strong style={{ color: text }}>Empty timeline</strong>
-          <p style={{ margin: "8px 0 0" }}>
-            Add a track, then press R or Record to capture. You control the session — no plan required.
-          </p>
-        </div>
-      )}
+
 
 
 
