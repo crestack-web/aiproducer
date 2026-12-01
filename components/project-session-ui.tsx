@@ -111,6 +111,7 @@ import {
   type LayerRefinementSuggestionClient,
 } from "@/lib/client/recording-analysis";
 import { audioBlobToWavDetailed } from "@/lib/client/export-wav";
+import { createPcmCapture, takeClippedAudibly, type PcmCapture, type PcmTake } from "@/lib/audio/pcm-capture";
 import { PlanEditor, type PlanEditorTask } from "@/components/plan-editor";
 import { canProduce, type PlanMode } from "@/lib/plan";
 import { prepareTakesForProduce } from "@/lib/client/prepare-takes-for-produce";
@@ -494,6 +495,8 @@ export default function ProjectDetailPage() {
   const sessionTimelineRef = useRef<SessionTimeline | null>(null);
   const [lastRecordingOffsetMs, setLastRecordingOffsetMs] = useState(0);
   const mimeRef = useRef("audio/webm");
+  /** Lossless 24-bit PCM tap on the raw mic (null → MediaRecorder fallback). */
+  const pcmRef = useRef<PcmCapture | null>(null);
   const resumedRef = useRef(false);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const autoStoppedRef = useRef(false);
@@ -1648,8 +1651,18 @@ export default function ProjectDetailPage() {
       if (e.data?.size) chunksRef.current.push(e.data);
     };
     rec.onstop = async () => {
+      // Stop the lossless tap first (posts stop synchronously), before the mic tracks end.
+      const pcm = pcmRef.current;
+      pcmRef.current = null;
+      const pcmPromise: Promise<PcmTake | null> = pcm ? pcm.stop().catch(() => null) : Promise.resolve(null);
       clearRecordTimers();
       stopSpeakerDuck();
+      let pcmTake = await pcmPromise;
+      try {
+        pcm?.dispose();
+      } catch {
+        /* ignore */
+      }
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
       setMicStream(null);
@@ -1657,7 +1670,10 @@ export default function ProjectDetailPage() {
       stopLayerMonitors();
       const blob = new Blob(chunksRef.current, { type: mimeRef.current.split(";")[0] });
       const wallClockMs = Date.now() - startedAtRef.current;
-      const freshUrl = URL.createObjectURL(blob);
+      // Use the lossless take unless it is clearly incomplete vs the wall clock.
+      if (pcmTake && pcmTake.durationSec * 1000 < wallClockMs * 0.6) pcmTake = null;
+      // Review playback = exactly what gets saved.
+      const freshUrl = URL.createObjectURL(pcmTake ? pcmTake.blob : blob);
       localBlobUrlRef.current = freshUrl;
       setLocalBlobUrl(freshUrl);
       void diagnoseRawCaptureBlob(blob, mimeRef.current, {
@@ -1697,6 +1713,31 @@ export default function ProjectDetailPage() {
         let uploadBlob: Blob;
         let uploadName: string;
         try {
+          if (pcmTake) {
+            // Already a 24-bit PCM WAV at the device rate: never re-encode (no 16-bit / lossy step).
+            uploadBlob = pcmTake.blob;
+            uploadName = "take.wav";
+            try {
+              sessionStorage.setItem(
+                "studio_last_wav_export",
+                JSON.stringify({
+                  method: "pcm24_lossless",
+                  sampleRate: pcmTake.sampleRate,
+                  bitDepth: 24,
+                  channelUsed: pcmTake.channelUsed,
+                  peakDbfs: pcmTake.peakDbfs,
+                  outputDurationSec: pcmTake.durationSec,
+                })
+              );
+            } catch {
+              /* ignore */
+            }
+            if (takeClippedAudibly(pcmTake)) {
+              setProducerTip(
+                `Take saved, but it clipped (peak ${pcmTake.peakDbfs.toFixed(1)} dBFS). Back off the mic a little or lower your input gain for a cleaner take.`
+              );
+            }
+          } else {
           const wav = await audioBlobToWavDetailed(blob);
           uploadBlob = wav.blob;
           uploadName = "take.wav";
@@ -1713,6 +1754,7 @@ export default function ProjectDetailPage() {
             );
           } catch {
             /* ignore */
+          }
           }
         } catch (convErr) {
           // Still save the original take so the section is not lost; server may convert later.
@@ -1999,6 +2041,8 @@ export default function ProjectDetailPage() {
 
       try {
         if (rec.state === "inactive") rec.start(100);
+        // Lossless tap starts with the recorder so the WAV lines up with the take.
+        pcmRef.current?.start();
       } catch (e) {
         setError(e instanceof Error ? e.message : "Could not start recorder");
         setPhase("ready");
@@ -2344,6 +2388,14 @@ export default function ProjectDetailPage() {
       }
       const captureStream = opened.recordStream;
       const taskSnapshot = current;
+      // DAW-grade source of truth: uncompressed PCM from the raw mic stream (before any
+      // downmix gain). Prepared during the count-in so it adds no delay at record start.
+      try {
+        pcmRef.current?.dispose();
+      } catch {
+        /* ignore */
+      }
+      pcmRef.current = await createPcmCapture(opened.stream).catch(() => null);
       let n = 3;
       if (countdownRef.current) clearInterval(countdownRef.current);
       // Use performance.now deadline so countdown stays tight to the 3s pre-roll
@@ -2361,15 +2413,26 @@ export default function ProjectDetailPage() {
         }
       }, 100);
     } catch (e) {
+      disposeBoothPcm();
       setMicStream(null);
       setPhase("ready");
       setError(formatMicOpenError(e));
     }
   }
 
+  function disposeBoothPcm() {
+    try {
+      pcmRef.current?.dispose();
+    } catch {
+      /* ignore */
+    }
+    pcmRef.current = null;
+  }
+
   function cancelCountdown() {
     if (countdownRef.current) clearInterval(countdownRef.current);
     countdownRef.current = null;
+    disposeBoothPcm();
     stopSpeakerDuck();
     beatAudioRef.current?.pause();
     stopLayerMonitors();
