@@ -449,6 +449,11 @@ async function loadVocalBuffer(v: FastVocalLayer): Promise<{ raw: Buffer; hint: 
   return { raw, hint: path };
 }
 
+/** Let timers, heartbeats and DB writes run between heavy synchronous DSP steps. */
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
 export async function runFastArrangement(opts: {
   beatPath: string;
   vocals: FastVocalLayer[];
@@ -509,7 +514,14 @@ export async function runFastArrangement(opts: {
   const skipReasons: string[] = [];
   const layerDiag: Record<string, unknown>[] = [];
 
+  const vocalTotal = opts.vocals.length;
+  let vocalIndex = 0;
   for (const v of opts.vocals) {
+    vocalIndex += 1;
+    // Per-layer progress + yield: vocal DSP below is synchronous, so without this the
+    // job showed no change for minutes on big sessions and the UI declared "stalled at 80%".
+    await report(`processing_vocals:${vocalIndex}/${vocalTotal}`);
+    await yieldToEventLoop();
     const label = v.taskId || v.sectionLabel || v.pathHint || v.audio_path || "layer";
     try {
       const { raw, hint } = await loadVocalBuffer(v);

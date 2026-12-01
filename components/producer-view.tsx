@@ -1651,7 +1651,7 @@ export function ProducerView({
   const producePollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const produceStartedAtRef = useRef(0);
   /** Last time server progress/stage changed — used to detect dead jobs */
-  const produceLastChangeRef = useRef<{ at: number; progress: number; stage: string; status: string }>({
+  const produceLastChangeRef = useRef<{ at: number; progress: number; stage: string; status: string; beat?: string }>({
     at: 0,
     progress: -1,
     stage: "",
@@ -5885,14 +5885,22 @@ export function ProducerView({
                   ? Math.round(jj.progress)
                   : produceLastChangeRef.current.progress;
               const prev = produceLastChangeRef.current;
+              // Activity also counts the engine's message and heartbeat, not just progress %:
+              // long vocal processing can sit at the same % while still working.
+              const outNow = (jj.output_data || {}) as Record<string, unknown>;
+              const beatNow = `${String(outNow.message || "")}|${String(outNow.tick_lock_at || "")}`;
               const changed =
-                progNow !== prev.progress || stageNow !== prev.stage || stNow !== prev.status;
+                progNow !== prev.progress ||
+                stageNow !== prev.stage ||
+                stNow !== prev.status ||
+                beatNow !== (prev.beat || "");
               if (changed) {
                 produceLastChangeRef.current = {
                   at: Date.now(),
                   progress: progNow,
                   stage: stageNow,
                   status: stNow,
+                  beat: beatNow,
                 };
               } else if (prev.at > 0) {
                 const idleMs = Date.now() - prev.at;
@@ -5912,7 +5920,7 @@ export function ProducerView({
                 // Processing but no stage/progress change → worker died mid-job
                 if (
                   (stNow === "processing" || stNow === "running") &&
-                  idleMs > 4 * 60_000
+                  idleMs > 7 * 60_000
                 ) {
                   produceJobIdRef.current = null;
                   setProduceJobId(null);

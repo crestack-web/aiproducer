@@ -347,7 +347,9 @@ export async function runFullProduceWithCheckpoints(opts: {
       }
       const layerMsg =
         typeof meta?.layer === "number" && typeof meta?.of === "number"
-          ? `Arranging layer ${meta.layer}/${meta.of}${meta.role ? ` (${meta.role})` : ""}…`
+          ? meta.role === "vocal"
+            ? `Processing vocal ${meta.layer} of ${meta.of}…`
+            : `Arranging layer ${meta.layer}/${meta.of}${meta.role ? ` (${meta.role})` : ""}…`
           : meta?.sub === "level_match"
             ? "Balancing vocal levels…"
             : meta?.sub === "vocal_bus"
@@ -428,6 +430,19 @@ export async function runFullProduceWithCheckpoints(opts: {
           taskId: v.taskId,
         })),
         onStage: async (s) => {
+          // Per-layer vocal processing: "processing_vocals:3/7" → 80..86% + "Processing vocal 3/7…"
+          const layerMatch = /^processing_vocals:(\d+)\/(\d+)$/.exec(s);
+          if (layerMatch) {
+            const i = Number(layerMatch[1]);
+            const n = Math.max(1, Number(layerMatch[2]));
+            await reportWithProgress("arranging", {
+              progressHint: 80 + Math.floor((6 * (i - 1)) / n),
+              layer: i,
+              of: n,
+              role: "vocal",
+            });
+            return;
+          }
           const hint =
             s.includes("mix") || s.includes("blend")
               ? 88
