@@ -7,8 +7,6 @@ html[data-theme="light"]{--bg:#F3EBE0;--surface:#FFFFFF;--border:rgba(48,36,22,.
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:var(--bg);color:var(--text);overflow-x:hidden}
 .ambient{position:fixed;inset:0;pointer-events:none;z-index:0;background:radial-gradient(ellipse at 50% -12%,rgba(123,235,212,.12),transparent 50%),radial-gradient(ellipse at 100% 20%,rgba(231,169,97,.1),transparent 45%)}
-.beta-banner{position:relative;z-index:2;display:flex;align-items:center;justify-content:center;gap:10px;padding:10px 16px;background:rgba(231,169,97,.1);border-bottom:1px solid var(--border);font-size:13px;color:var(--muted)}
-.beta-pill{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--brass);padding:3px 8px;border-radius:999px;border:1px solid rgba(231,169,97,.35)}
 .header{position:sticky;top:0;z-index:20;background:var(--header-bg,rgba(5,5,8,.85));backdrop-filter:blur(12px);border-bottom:1px solid var(--border)}
 .header-inner{max-width:1100px;margin:0 auto;padding:14px 20px;display:flex;align-items:center;justify-content:space-between;gap:16px}
 .logo{display:flex;align-items:center;gap:10px;color:var(--text);text-decoration:none;font-weight:700;font-size:15px}

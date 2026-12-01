@@ -15,10 +15,16 @@ export default function WelcomePage() {
       <style>{css}</style>
       <div className="ambient" aria-hidden />
       <div className="top-chrome">
-        <div className="beta-banner" role="status">
-          <span className="beta-pill">Beta</span>
-          <span className="beta-copy">Features may change</span>
-        </div>
+        <a className="sale-banner" href="#pricing" data-analytics="announce_sale">
+          <span className="sale-pill">Now live</span>
+          <span className="sale-copy sale-copy-long">
+            Finish a full song for <strong>$4.99</strong>, or save with packs from <strong>$25</strong>
+          </span>
+          <span className="sale-copy sale-copy-short">
+            Songs from <strong>$4.99</strong> &middot; packs from <strong>$25</strong>
+          </span>
+          <span className="sale-cta" aria-hidden>See pricing &rarr;</span>
+        </a>
         <header className="header">
           <div className="header-inner">
             <Link href="/" className="logo">
@@ -1025,7 +1031,11 @@ html[data-theme="light"] .chip{
     width:100%;
     flex-shrink:0;
   }
-  .beta-banner{
+  .sale-banner{
+    text-decoration:none;
+    color:var(--text);
+    white-space:nowrap;
+    overflow:hidden;
     position:relative;
     z-index:1;
     display:flex;
@@ -1039,7 +1049,7 @@ html[data-theme="light"] .chip{
     line-height:1.3;
     text-align:center;
   }
-  .beta-pill{
+  .sale-pill{
     display:inline-flex;
     align-items:center;
     padding:1px 7px;
@@ -1052,13 +1062,22 @@ html[data-theme="light"] .chip{
     letter-spacing:.06em;
     text-transform:uppercase;
   }
-  .beta-copy{color:var(--muted);font-weight:400}
+  .sale-copy{color:var(--muted);font-weight:400}
+  .sale-copy strong{color:var(--text);font-weight:700}
+  .sale-cta{color:var(--brass);font-weight:700;white-space:nowrap}
+  .sale-banner:hover .sale-cta{text-decoration:underline}
+  .sale-copy-short{display:none}
+  @media (max-width:560px){
+    .sale-copy-long{display:none}
+    .sale-copy-short{display:inline}
+  }
+  @media (max-width:340px){ .sale-cta{display:none} }
   html[data-theme="light"] .top-chrome{
     background:rgba(255,251,246,.82);
     border-bottom-color:rgba(48,36,22,.08);
     box-shadow:0 1px 0 rgba(48,36,22,.04), 0 8px 28px rgba(48,36,22,.06);
   }
-  html[data-theme="light"] .beta-banner{
+  html[data-theme="light"] .sale-banner{
     background:rgba(196,120,32,.08);
     border-bottom-color:rgba(48,36,22,.06);
   }

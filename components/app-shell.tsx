@@ -595,21 +595,6 @@ export function AppShell({
             {!sidebarCollapsed && (
               <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
                 AP Studio
-                <span
-                  style={{
-                    padding: "2px 7px",
-                    borderRadius: 999,
-                    border: `1px solid ${C.border}`,
-                    background: mode === "light" ? "rgba(0,0,0,0.04)" : "rgba(255,255,255,0.06)",
-                    color: C.textMuted,
-                    fontSize: 10,
-                    fontWeight: 700,
-                    letterSpacing: 0.04,
-                    textTransform: "lowercase",
-                  }}
-                >
-                  beta
-                </span>
               </span>
             )}
           </div>
@@ -852,35 +837,6 @@ export function AppShell({
                   boxShadow: mode === "light" ? "0 1px 3px rgba(0,0,0,0.08)" : "none",
                 }}
               />
-              <span
-                style={{
-                  fontWeight: 700,
-                  fontSize: 15,
-                  letterSpacing: "normal",
-                  color: C.text,
-                  lineHeight: 1,
-                }}
-              >
-                AP Studio
-              </span>
-              <span
-                style={{
-                  marginLeft: 2,
-                  padding: "2px 8px",
-                  borderRadius: 999,
-                  border: `1px solid ${C.border}`,
-                  background: mode === "light" ? "rgba(0,0,0,0.04)" : "rgba(255,255,255,0.06)",
-                  color: C.textMuted,
-                  fontSize: 10,
-                  fontWeight: 700,
-                  letterSpacing: 0.04,
-                  textTransform: "lowercase",
-                  lineHeight: 1.2,
-                  flexShrink: 0,
-                }}
-              >
-                beta
-              </span>
             </button>
           ) : (
             <div
