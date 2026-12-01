@@ -228,8 +228,10 @@ async function createMonoDownmixStream(source: MediaStream): Promise<{
   const ch = Math.max(1, Math.min(8, reportedCh || srcNode.channelCount || 2));
   const splitter = ctx.createChannelSplitter(ch);
   const sum = ctx.createGain();
-  // Slight boost when summing many quiet interface channels; clamp later in meter
-  sum.gain.value = ch > 1 ? Math.min(1.4, 1 + (ch - 1) * 0.15) : 1;
+  // Average channels (unity for shared L/R). Summing + boosting identical stereo
+  // channels added up to ~+7 dB and clipped loud singing. This stream is only the
+  // MediaRecorder fallback / meter; the lossless PCM tap reads the raw stream.
+  sum.gain.value = ch > 1 ? 1 / ch : 1;
   srcNode.connect(splitter);
   for (let i = 0; i < ch; i++) {
     const g = ctx.createGain();

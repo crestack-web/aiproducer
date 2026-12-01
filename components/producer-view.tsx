@@ -110,6 +110,7 @@ import {
   type TakeRegion,
 } from "@/lib/client/take-edit";
 import { audioBlobToWavDetailed } from "@/lib/client/export-wav";
+import { createPcmCapture, takeClippedAudibly, type PcmCapture, type PcmTake } from "@/lib/audio/pcm-capture";
 
 export type TrackFx = {
   gainDb: number;
@@ -1525,6 +1526,8 @@ export function ProducerView({
     startedAt: number;
     /** Timeline ms where this take should sit (playhead at record start) */
     recordStartMs: number;
+    /** Lossless 24-bit PCM tap (null → MediaRecorder fallback) */
+    pcm: PcmCapture | null;
   } | null>(null);
   /** Takes that play locally but failed server upload — keep Blob until retry succeeds */
   const pendingTakeBlobsRef = useRef<
@@ -3070,6 +3073,15 @@ export function ProducerView({
     } catch {
       /* ignore */
     }
+    let pcmTake: PcmTake | null = null;
+    if (rec.pcm) {
+      pcmTake = await rec.pcm.stop().catch(() => null);
+      try {
+        rec.pcm.dispose();
+      } catch {
+        /* ignore */
+      }
+    }
     await new Promise<void>((resolve) => {
       rec.recorder.onstop = () => resolve();
       try {
@@ -3085,8 +3097,14 @@ export function ProducerView({
     } catch {
       /* ignore */
     }
-    const blob = new Blob(rec.chunks, { type: rec.recorder.mimeType || "audio/webm" });
+    const recorderBlob = new Blob(rec.chunks, { type: rec.recorder.mimeType || "audio/webm" });
     const wallClockMs = Math.max(500, Date.now() - rec.startedAt);
+    // Use the lossless take unless it is clearly incomplete vs the wall clock.
+    if (pcmTake && pcmTake.durationSec * 1000 < wallClockMs * 0.6) pcmTake = null;
+    const blob: Blob = pcmTake ? pcmTake.blob : recorderBlob;
+    const clipWarning = pcmTake && takeClippedAudibly(pcmTake)
+      ? `Take saved, but it clipped (peak ${pcmTake.peakDbfs.toFixed(1)} dBFS). Back off the mic a little or lower your input gain for a cleaner take.`
+      : null;
     const taskId = rec.taskId;
     // Transport-relative start; subtract capture pipeline latency so takes sit on the groove
     // Clip starts at the intended musical position (arrangement start).
@@ -3118,7 +3136,7 @@ export function ProducerView({
     }
 
     markTrackBusy(taskId, "Saving take…");
-    setEditMsg(null);
+    setEditMsg(clipWarning);
     try {
       // Same as Booth: MediaRecorder blob → WAV so waveform + produce use decoded PCM.
       // Instant local peaks from the decoded buffer (same path as uploaded vocals).
@@ -3128,13 +3146,20 @@ export function ProducerView({
       let localUrl: string | null = null;
       const takeClipId = `take-${Date.now()}`;
       try {
-        const wav = await audioBlobToWavDetailed(blob);
-        uploadBlob = wav.blob;
-        uploadName = "take.wav";
-        durationMs = Math.max(
-          500,
-          Math.round((wav.outputDurationSec || wav.sourceDurationSec || wallClockMs / 1000) * 1000)
-        );
+        if (pcmTake) {
+          // Already a 24-bit PCM WAV at the device rate: never re-encode (no 16-bit / lossy step).
+          uploadBlob = pcmTake.blob;
+          uploadName = "take.wav";
+          durationMs = Math.max(500, Math.round(pcmTake.durationSec * 1000));
+        } else {
+          const wav = await audioBlobToWavDetailed(blob);
+          uploadBlob = wav.blob;
+          uploadName = "take.wav";
+          durationMs = Math.max(
+            500,
+            Math.round((wav.outputDurationSec || wav.sourceDurationSec || wallClockMs / 1000) * 1000)
+          );
+        }
         localUrl = URL.createObjectURL(uploadBlob);
         // Decode WAV for high-res peaks immediately (matches upload accuracy)
         const ctx = getCtx();
@@ -3436,6 +3461,9 @@ export function ProducerView({
         outputPreference: selectedSpeakerId || "__headphones__",
       });
       const { recorder, mimeType } = createVocalRecorder(opened.recordStream);
+      // DAW-grade source of truth: uncompressed PCM straight from the mic (raw stream,
+      // before any downmix gain). MediaRecorder keeps running as a fallback only.
+      const pcm = await createPcmCapture(opened.stream).catch(() => null);
       const chunks: BlobPart[] = [];
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) chunks.push(ev.data);
@@ -3469,6 +3497,7 @@ export function ProducerView({
         taskId,
         startedAt: Date.now(),
         recordStartMs: intendedMs,
+        pcm,
       };
       // Place the take where capture actually started, not where record was pressed.
       // Device output latency (what the artist hears late) is read from the audio
@@ -3483,6 +3512,8 @@ export function ProducerView({
           : 0;
         const latencyMs = Math.min(250, deviceLatencyMs || getCaptureLatencyCompMs());
         rec.recordStartMs = Math.max(0, Math.round(intendedMs + elapsed - latencyMs));
+        // Start the lossless tap at the same moment placement is measured.
+        rec.pcm?.start();
       };
       recorder.start(250);
       setIsConsoleRecording(true);
@@ -3504,6 +3535,11 @@ export function ProducerView({
         `Recording from ${Math.floor(intendedMs / 60000)}:${String(Math.floor((intendedMs % 60000) / 1000)).padStart(2, "0")} · ${micNote}${routeWarn}`
       );
     } catch (e) {
+      try {
+        consoleRecRef.current?.pcm?.dispose();
+      } catch {
+        /* ignore */
+      }
       setEditMsg(formatMicOpenError(e));
       setIsConsoleRecording(false);
       stopLiveMeter();
