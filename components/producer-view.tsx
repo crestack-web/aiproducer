@@ -572,17 +572,27 @@ function ScissorsIcon({ size = 14 }: { size?: number }) {
   );
 }
 
+function ZoomGlassIcon({ plus }: { plus: boolean }) {
+  return (
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden>
+      <circle cx="10.5" cy="10.5" r="6.5" stroke="currentColor" strokeWidth="1.8" />
+      <path d="M15.5 15.5L20 20" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+      <path d="M7.75 10.5h5.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+      {plus ? <path d="M10.5 7.75v5.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" /> : null}
+    </svg>
+  );
+}
+
 function FitViewIcon() {
   return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden>
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
       <path
         d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4"
         stroke="currentColor"
-        strokeWidth="2"
+        strokeWidth="1.8"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      <rect x="8" y="8" width="8" height="8" rx="1" stroke="currentColor" strokeWidth="1.5" />
     </svg>
   );
 }
@@ -10001,8 +10011,10 @@ export function ProducerView({
           </div>
         </div>
 
-        {/* Zoom dock — bottom of timeline (Riffle-style): slider + buttons + fit */}
+        {/* Zoom dock: compact icon buttons (zoom out / zoom in / fit), no slider */}
         <div
+          role="group"
+          aria-label="Timeline zoom"
           style={{
             position: "absolute",
             left: isNarrow ? 8 : 12,
@@ -10010,143 +10022,80 @@ export function ProducerView({
             zIndex: 28,
             display: "flex",
             alignItems: "center",
-            gap: 6,
-            padding: isNarrow ? "6px 8px" : "8px 10px",
-            borderRadius: 999,
-            background: "rgba(18, 18, 24, 0.92)",
-            border: `1px solid ${border}`,
-            boxShadow: "0 8px 28px rgba(0,0,0,0.45)",
+            gap: 2,
+            padding: 3,
+            borderRadius: 10,
+            background: "rgba(14, 14, 18, 0.88)",
+            border: "1px solid rgba(255,255,255,0.08)",
+            boxShadow: "0 6px 20px rgba(0,0,0,0.4)",
             backdropFilter: "blur(12px)",
             WebkitBackdropFilter: "blur(12px)",
             pointerEvents: "auto",
-            // Keep the zoom control full size when the tracks panel narrows the timeline
-            flexShrink: 0,
             flexWrap: "nowrap",
-            whiteSpace: "nowrap",
             width: "max-content",
-            maxWidth: "none",
+            maxWidth: "calc(100% - 16px)",
           }}
           onPointerDown={(e) => e.stopPropagation()}
         >
+          {([
+            { label: "Zoom out", factor: 1 / 1.25, disabled: pxPerSec <= ZOOM_MIN + 0.01, icon: <ZoomGlassIcon plus={false} /> },
+            { label: "Zoom in", factor: 1.25, disabled: pxPerSec >= ZOOM_MAX - 0.01, icon: <ZoomGlassIcon plus /> },
+          ] as const).map((b) => (
+            <button
+              key={b.label}
+              type="button"
+              aria-label={b.label}
+              title={b.label}
+              disabled={b.disabled}
+              className="ap-zoom-btn"
+              onClick={(e) => { if (e.detail === 0) applyTimelineZoom(b.factor, timelineZoomAnchorX()); }}
+              onPointerDown={(e) => startZoomHold(b.factor, e)}
+              onPointerUp={stopZoomHold}
+              onPointerLeave={stopZoomHold}
+              onPointerCancel={stopZoomHold}
+              style={{
+                width: isNarrow ? 34 : 30,
+                height: isNarrow ? 34 : 30,
+                touchAction: "manipulation",
+                borderRadius: 7,
+                border: "none",
+                background: "transparent",
+                color: b.disabled ? "rgba(255,255,255,0.25)" : "rgba(255,255,255,0.82)",
+                cursor: b.disabled ? "default" : "pointer",
+                display: "grid",
+                placeItems: "center",
+                flexShrink: 0,
+                padding: 0,
+              }}
+            >
+              {b.icon}
+            </button>
+          ))}
+          <div style={{ width: 1, height: 16, background: "rgba(255,255,255,0.1)", margin: "0 2px", flexShrink: 0 }} />
           <button
             type="button"
-            aria-label="Zoom out"
-            title="Zoom out"
-            onClick={(e) => { if (e.detail === 0) applyTimelineZoom(1 / 1.25, timelineZoomAnchorX()); }}
-            onPointerDown={(e) => startZoomHold(1 / 1.25, e)}
-            onPointerUp={stopZoomHold}
-            onPointerLeave={stopZoomHold}
-            onPointerCancel={stopZoomHold}
-            style={{
-              width: isNarrow ? 36 : 28,
-              height: isNarrow ? 36 : 28,
-              touchAction: "manipulation",
-              borderRadius: 999,
-              border: "none",
-              background: "transparent",
-              color: text,
-              cursor: "pointer",
-              display: "grid",
-              placeItems: "center",
-              fontSize: 18,
-              lineHeight: 1,
-              flexShrink: 0,
-              opacity: pxPerSec <= ZOOM_MIN + 1 ? 0.35 : 1,
-            }}
-          >
-            −
-          </button>
-          <input
-            type="range"
-            min={ZOOM_MIN}
-            max={ZOOM_MAX}
-            step={0.5}
-            value={pxPerSec}
-            aria-label="Timeline zoom"
-            onChange={(e) => {
-              const next = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Number(e.target.value) || ZOOM_DEFAULT));
-              setTimelineZoom(next, timelineZoomAnchorX());
-            }}
-            style={{
-              width: isNarrow ? 88 : 120,
-              height: 28,
-              margin: 0,
-              accentColor: brass,
-              cursor: "pointer",
-              flexShrink: 1,
-              minWidth: 64,
-            }}
-          />
-          <span
-            style={{
-              fontSize: 10,
-              fontWeight: 600,
-              color: "rgba(255,255,255,0.45)",
-              fontVariantNumeric: "tabular-nums",
-              minWidth: 32,
-              textAlign: "center",
-              flexShrink: 0,
-            }}
-          >
-            {Math.round((pxPerSec / ZOOM_DEFAULT) * 100)}%
-          </span>
-          <button
-            type="button"
-            aria-label="Zoom in"
-            title="Zoom in"
-            onClick={(e) => { if (e.detail === 0) applyTimelineZoom(1.25, timelineZoomAnchorX()); }}
-            onPointerDown={(e) => startZoomHold(1.25, e)}
-            onPointerUp={stopZoomHold}
-            onPointerLeave={stopZoomHold}
-            onPointerCancel={stopZoomHold}
-            style={{
-              width: isNarrow ? 36 : 28,
-              height: isNarrow ? 36 : 28,
-              touchAction: "manipulation",
-              borderRadius: 999,
-              border: "none",
-              background: "transparent",
-              color: text,
-              cursor: "pointer",
-              display: "grid",
-              placeItems: "center",
-              fontSize: 18,
-              lineHeight: 1,
-              flexShrink: 0,
-              opacity: pxPerSec >= ZOOM_MAX - 1 ? 0.35 : 1,
-            }}
-          >
-            +
-          </button>
-          <div
-            style={{
-              width: 1,
-              height: 18,
-              background: border,
-              margin: "0 2px",
-              flexShrink: 0,
-            }}
-          />
-          <button
-            type="button"
-            aria-label="Fit to view"
+            aria-label="Fit song to view"
             title="Fit song to view"
+            className="ap-zoom-btn"
             onClick={() => fitTimelineToView()}
             style={{
-              width: 28,
-              height: 28,
-              borderRadius: 999,
+              width: isNarrow ? 34 : 30,
+              height: isNarrow ? 34 : 30,
+              borderRadius: 7,
               border: "none",
               background: "transparent",
-              color: text,
+              color: "rgba(255,255,255,0.82)",
               cursor: "pointer",
               display: "grid",
               placeItems: "center",
               flexShrink: 0,
+              padding: 0,
+              touchAction: "manipulation",
             }}
           >
             <FitViewIcon />
           </button>
+          <style>{`.ap-zoom-btn:not(:disabled):hover{background:rgba(255,255,255,0.08)!important;color:#fff!important}.ap-zoom-btn:not(:disabled):active{background:rgba(255,255,255,0.14)!important}.ap-zoom-btn:focus-visible{outline:2px solid ${brass};outline-offset:1px}`}</style>
         </div>
         </div>
       </div>
