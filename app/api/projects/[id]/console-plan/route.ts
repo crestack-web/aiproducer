@@ -1,9 +1,13 @@
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { isBoothOwned, isConsoleOwned, normalizeEditMode, taskPlanSource } from "@/lib/edit-ownership";
-import { generateDevBlueprint } from "@/lib/blueprint";
+import { generateSongBlueprint } from "@/lib/blueprint";
+import { listenToBeat } from "@/lib/beat-listen";
+import { MIN_SECTION_MS } from "@/lib/song-form";
 import { planProduction, toDbTaskType } from "@/lib/production-planner";
 import { enhanceBlueprintWithMistral, isMistralConfigured } from "@/lib/ai/mistral-producer";
+
+export const maxDuration = 60;
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -123,8 +127,14 @@ export async function POST(req: Request, ctx: Ctx) {
       .limit(1)
       .maybeSingle();
     if (!beat) return NextResponse.json({ error: "Add a beat first" }, { status: 400 });
-    const durationMs = beat.duration_ms && Number(beat.duration_ms) > 5000 ? Number(beat.duration_ms) : 180_000;
     const bpm = beat.bpm ? Number(beat.bpm) : project.tempo ? Number(project.tempo) : 90;
+    const heard = await listenToBeat((beat as { audio_path?: string | null }).audio_path, bpm);
+    const durationMs =
+      beat.duration_ms && Number(beat.duration_ms) > 5000
+        ? Number(beat.duration_ms)
+        : heard?.durationMs && heard.durationMs > 5000
+          ? heard.durationMs
+          : 180_000;
 
     const { data: existingSections } = await supabase
       .from("song_sections")
@@ -141,9 +151,28 @@ export async function POST(req: Request, ctx: Ctx) {
       order_index: number;
       energy?: string | null;
     }>;
+    // Sections from the old weight-split planner can be a few seconds long; rebuild
+    // them on the bar grid (nothing is recorded against them on this path).
+    const tooShort =
+      sections.length > 1 && sections.some((s) => Number(s.end_ms) - Number(s.start_ms) < MIN_SECTION_MS * 0.9);
+    let persistSections = true;
+    if (tooShort) {
+      const del = await supabase.from("song_sections").delete().eq("project_id", projectId);
+      // If old rows can't be removed, still plan on the new grid but don't save duplicates.
+      if (del.error) persistSections = false;
+      sections = [];
+    }
     if (sections.length === 0) {
-      const generated = generateDevBlueprint({ genre: project.genre, mood: project.mood, bpm, durationMs });
-      const ins = await supabase
+      const generated = generateSongBlueprint({
+        genre: project.genre,
+        mood: project.mood,
+        bpm,
+        durationMs,
+        barEnergy: heard?.barEnergy ?? null,
+      }).sections;
+      const ins = !persistSections
+        ? { data: null }
+        : await supabase
         .from("song_sections")
         .insert(
           generated.map((s) => ({
@@ -154,7 +183,7 @@ export async function POST(req: Request, ctx: Ctx) {
             end_ms: s.end_ms,
             order_index: s.order_index,
             energy: s.energy,
-            metadata: { role: s.role, bpm, timed_from: "console_plan" },
+            metadata: { role: s.role, bpm, bars: s.bars ?? null, start_bar: s.start_bar ?? null, timed_from: heard ? "console_plan_listened" : "console_plan" },
           }))
         )
         .select();
@@ -164,6 +193,7 @@ export async function POST(req: Request, ctx: Ctx) {
     const plannerInput = {
       genre: project.genre as string | null,
       mood: project.mood as string | null,
+      bpm,
       sections: sections.map((s) => ({
         type: s.type,
         label: s.label,

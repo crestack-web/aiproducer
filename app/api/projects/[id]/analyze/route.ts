@@ -2,13 +2,16 @@ import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { BOOTH_PLAN_SOURCES, CONSOLE_LOCK_MESSAGE, canAiPlanRun } from "@/lib/edit-ownership";
 import { isDevMode } from "@/lib/env";
-import { generateDevBlueprint, type AnalysisSnapshot } from "@/lib/blueprint";
+import { generateSongBlueprint, type AnalysisSnapshot } from "@/lib/blueprint";
+import { listenToBeat } from "@/lib/beat-listen";
 import { planProduction, toDbTaskType } from "@/lib/production-planner";
 import {
   enhanceBlueprintWithMistral,
   isMistralConfigured,
 } from "@/lib/ai/mistral-producer";
 import { timeRangeToBarRange, parseTimeSignature } from "@/lib/audio/timing";
+
+export const maxDuration = 60;
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -217,11 +220,15 @@ export async function POST(_req: Request, ctx: Ctx) {
       throw new Error(`Could not start blueprint job: ${errMessage(bpJobErr)}`);
     }
 
-    const songSections = generateDevBlueprint({
+    // Listen to the beat (energy per bar) so sections land where the beat changes.
+    const heard = await listenToBeat((beat as { audio_path?: string | null }).audio_path, analysis.bpm);
+    if (!measuredDuration && heard?.durationMs) analysis.duration_ms = heard.durationMs;
+    const { sections: songSections, form: songForm } = generateSongBlueprint({
       genre: project.genre,
       mood: project.mood,
       bpm: analysis.bpm,
       durationMs: analysis.duration_ms,
+      barEnergy: heard?.barEnergy ?? null,
     });
 
     // Only Booth-owned parts are replaced; Console tracks are never deleted by the AI.
@@ -314,6 +321,7 @@ export async function POST(_req: Request, ctx: Ctx) {
     const plannerInput = {
       genre: project.genre as string | null,
       mood: project.mood as string | null,
+      bpm: analysis.bpm,
       sections: songSections.map((s) => ({
         type: s.type,
         label: s.label,
@@ -325,6 +333,7 @@ export async function POST(_req: Request, ctx: Ctx) {
     };
 
     let production = planProduction(plannerInput);
+    production.notes.unshift(...songForm.notes);
 
     if (isMistralConfigured()) {
       await supabase

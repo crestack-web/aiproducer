@@ -15,6 +15,7 @@ import {
 
 
 import type { SectionType } from "./blueprint";
+import { barMsFor, normalizeBpm, MIN_SECTION_MS } from "./song-form";
 
 export type ProductionTaskType =
   | "LEAD"
@@ -70,6 +71,8 @@ export interface ProductionBlueprint {
 export interface PlannerInput {
   genre?: string | null;
   mood?: string | null;
+  /** Beat tempo; layer windows snap to its bar grid when known. */
+  bpm?: number | null;
   sections: SongSectionInput[];
   lyrics_by_section?: Record<string, string>;
 }
@@ -294,15 +297,17 @@ export function planProduction(input: PlannerInput): ProductionBlueprint {
         isFinalChorus: energyPct >= 100,
         mood: input.mood,
       });
+      // Every part records over the whole section (artists drop ad-libs into the gaps
+      // as they go). Only background/sustain parts start later, on a bar line, and
+      // only when that still leaves a performable window.
       let start = sec.start_ms;
-      let end = sec.end_ms;
+      const end = sec.end_ms;
       const dur = Math.max(0, end - start);
-      if (layer.type === "ADLIB" || layer.type === "TEXTURE") {
-        start = sec.start_ms + Math.floor(dur * 0.15);
-        end = sec.end_ms - Math.floor(dur * 0.05);
-      }
       if (layer.type === "BACKGROUND" || layer.type === "SUSTAIN") {
-        start = sec.start_ms + Math.floor(dur * 0.55);
+        const barMs = input.bpm ? barMsFor(normalizeBpm(input.bpm)) : null;
+        let late = sec.start_ms + Math.floor(dur * 0.5);
+        if (barMs) late = sec.start_ms + Math.round(Math.round((late - sec.start_ms) / barMs) * barMs);
+        if (end - late >= MIN_SECTION_MS) start = late;
       }
       tasks.push({
         type: layer.type,

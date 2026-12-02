@@ -2,6 +2,7 @@
  * Deterministic song blueprint for DEV_MODE / fallback.
  * Later: replace with LLM JSON (Zod-validated).
  */
+import { planSongForm, type SongForm } from "./song-form";
 
 export type SectionType =
   | "intro"
@@ -21,6 +22,9 @@ export interface BlueprintTask {
 }
 
 export interface BlueprintSection {
+  /** Bar position on the beat grid (4/4), when known. */
+  start_bar?: number;
+  bars?: number;
   type: SectionType;
   label: string;
   role: string;
@@ -68,71 +72,60 @@ function tasks(...types: TaskType[]): BlueprintTask[] {
   return types.map((t) => ({ type: t, ...LAYER[t] }));
 }
 
+const TASKS_FOR: Record<SectionType, TaskType[]> = {
+  intro: ["hum"],
+  verse: ["lead"],
+  pre_chorus: ["lead"],
+  chorus: ["lead", "double", "adlib"],
+  bridge: ["lead", "harmony"],
+  outro: ["hum"],
+};
+
+/**
+ * Song blueprint on the beat's real bar grid (see lib/song-form.ts): genre-typical
+ * section lengths in bars, fitted to the beat's length and, when barEnergy is
+ * given, to where the beat's intro, hooks and outro actually are.
+ */
 export function generateDevBlueprint(input: {
   genre?: string | null;
   mood?: string | null;
   bpm?: number | null;
   durationMs?: number | null;
+  barEnergy?: number[] | null;
 }): BlueprintSection[] {
+  return generateSongBlueprint(input).sections;
+}
+
+export function generateSongBlueprint(input: {
+  genre?: string | null;
+  mood?: string | null;
+  bpm?: number | null;
+  durationMs?: number | null;
+  barEnergy?: number[] | null;
+}): { sections: BlueprintSection[]; form: SongForm } {
   const genre = (input.genre || "R&B").toLowerCase();
   const duration = input.durationMs && input.durationMs > 5000 ? input.durationMs : 180_000;
-
-  const templates: {
-    type: SectionType;
-    label: string;
-    role: string;
-    energy: string;
-    weight: number;
-    taskTypes: TaskType[];
-  }[] =
-    genre.includes("afro") || genre.includes("amapiano") || genre.includes("highlife")
-      ? [
-          { type: "intro", label: "Intro", role: "Set the groove", energy: "low", weight: 1, taskTypes: ["hum"] },
-          { type: "verse", label: "Verse 1", role: "Tell the story", energy: "medium", weight: 2, taskTypes: ["lead"] },
-          { type: "chorus", label: "Chorus", role: "The hook", energy: "high", weight: 2, taskTypes: ["lead", "double", "adlib"] },
-          { type: "verse", label: "Verse 2", role: "Continue the story", energy: "medium", weight: 2, taskTypes: ["lead"] },
-          { type: "chorus", label: "Chorus", role: "Hook again", energy: "high", weight: 2, taskTypes: ["lead", "harmony", "adlib"] },
-          { type: "outro", label: "Outro", role: "Land the song", energy: "low", weight: 1, taskTypes: ["hum"] },
-        ]
-      : genre.includes("hip")
-        ? [
-            { type: "intro", label: "Intro", role: "Atmosphere", energy: "low", weight: 1, taskTypes: ["adlib"] },
-            { type: "verse", label: "Verse 1", role: "Bars", energy: "medium", weight: 3, taskTypes: ["lead"] },
-            { type: "chorus", label: "Hook", role: "Catchy hook", energy: "high", weight: 2, taskTypes: ["lead", "double"] },
-            { type: "verse", label: "Verse 2", role: "More bars", energy: "medium", weight: 3, taskTypes: ["lead"] },
-            { type: "chorus", label: "Hook", role: "Hook out", energy: "high", weight: 2, taskTypes: ["lead", "adlib"] },
-            { type: "outro", label: "Outro", role: "Fade", energy: "low", weight: 1, taskTypes: ["adlib"] },
-          ]
-        : [
-            { type: "intro", label: "Intro", role: "Set the mood", energy: "low", weight: 1, taskTypes: ["hum"] },
-            { type: "verse", label: "Verse 1", role: "Tell your story — keep it relaxed", energy: "medium", weight: 2, taskTypes: ["lead"] },
-            { type: "pre_chorus", label: "Pre-Chorus", role: "Build into the hook", energy: "medium", weight: 1, taskTypes: ["lead"] },
-            { type: "chorus", label: "Chorus", role: "Your strongest melody", energy: "high", weight: 2, taskTypes: ["lead", "double", "harmony", "adlib"] },
-            { type: "verse", label: "Verse 2", role: "Second verse", energy: "medium", weight: 2, taskTypes: ["lead"] },
-            { type: "chorus", label: "Chorus", role: "Hook again", energy: "high", weight: 2, taskTypes: ["lead", "double", "adlib"] },
-            { type: "bridge", label: "Bridge", role: "Something different", energy: "medium", weight: 1.5, taskTypes: ["lead", "harmony"] },
-            { type: "chorus", label: "Final Chorus", role: "Big finish", energy: "high", weight: 2, taskTypes: ["lead", "double", "harmony", "adlib"] },
-            { type: "outro", label: "Outro", role: "Soft landing", energy: "low", weight: 1, taskTypes: ["hum"] },
-          ];
-
-  const totalWeight = templates.reduce((s, t) => s + t.weight, 0);
-  let cursor = 0;
-  return templates.map((t, i) => {
-    const len = Math.floor((t.weight / totalWeight) * duration);
-    const start_ms = cursor;
-    const end_ms = i === templates.length - 1 ? duration : cursor + len;
-    cursor = end_ms;
+  const form = planSongForm({ genre, bpm: input.bpm, durationMs: duration, barEnergy: input.barEnergy });
+  const family = form.family;
+  const sections = form.sections.map((s, i) => {
+    let types = TASKS_FOR[s.type];
+    if (s.type === "intro" && family === "hiphop") types = ["adlib"];
+    if (s.type === "chorus" && family === "rnb_pop") types = ["lead", "double", "harmony", "adlib"];
+    if (s.type === "chorus" && form.sections.length === 1) types = ["lead", "double", "adlib"];
     return {
-      type: t.type,
-      label: t.label,
-      role: t.role,
-      start_ms,
-      end_ms,
+      type: s.type,
+      label: s.label,
+      role: s.role,
+      start_ms: s.start_ms,
+      end_ms: s.end_ms,
       order_index: i,
-      energy: t.energy,
-      tasks: tasks(...t.taskTypes),
+      energy: s.energy,
+      start_bar: s.start_bar,
+      bars: s.bars,
+      tasks: tasks(...types),
     };
   });
+  return { sections, form };
 }
 
 export interface AnalysisSnapshot {
