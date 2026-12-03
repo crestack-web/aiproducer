@@ -304,6 +304,24 @@ export async function PATCH(req: Request, ctx: Ctx) {
 
   // Per-clip placements after a DAW split (same track, multiple recordings)
   if (parsed.data.console_clips && parsed.data.console_clips.length > 0) {
+    // The Console clip list is the source of truth for which takes are on this track.
+    // Takes that were split or deleted off the timeline must stop being selected,
+    // otherwise session-preview, Produce and the next reload bring them back.
+    const keepIds = parsed.data.console_clips
+      .map((c) => c.recording_id)
+      .filter((v): v is string => typeof v === "string" && v.length > 0);
+    if (keepIds.length > 0) {
+      try {
+        await service
+          .from("recordings")
+          .update({ is_selected: false })
+          .eq("task_id", id)
+          .not("id", "in", `(${keepIds.join(",")})`);
+        await service.from("recordings").update({ is_selected: true }).eq("task_id", id).in("id", keepIds);
+      } catch (e) {
+        console.error("[recording-tasks PATCH] clip selection sync", e);
+      }
+    }
     for (const clip of parsed.data.console_clips) {
       const rid = clip.recording_id;
       if (!rid) continue;

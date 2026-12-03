@@ -1115,6 +1115,23 @@ function WaveformCanvas({
     grad.addColorStop(1, "rgba(0,0,0,0.18)");
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, width, height);
+    // Fit buckets to the clip width. Drawing every bucket at >=1.5px overflowed short
+    // clips (e.g. the left half of a split), so only the first few ms (often silence)
+    // were visible and the waveform looked empty.
+    const maxBars = Math.max(1, Math.floor(width / 2));
+    if (drawPeaks.length > maxBars) {
+      const src = drawPeaks;
+      const fitted = new Float32Array(maxBars);
+      const step = src.length / maxBars;
+      for (let b = 0; b < maxBars; b++) {
+        const a0 = Math.floor(b * step);
+        const a1 = Math.max(a0 + 1, Math.floor((b + 1) * step));
+        let m = 0;
+        for (let j = a0; j < a1 && j < src.length; j++) if (src[j] > m) m = src[j];
+        fitted[b] = m;
+      }
+      drawPeaks = fitted;
+    }
     const n = drawPeaks.length;
     const barW = Math.max(1.5, width / n);
     for (let i = 0; i < n; i++) {
@@ -5111,9 +5128,17 @@ export function ProducerView({
             tr.kind === "beat" && projectId
               ? `/api/projects/${projectId}/beat/download?preview=1`
               : null;
+          // A clip part that is not saved yet (split/duplicate in progress) has its own
+          // local audio; the task proxy would return the whole selected take instead.
+          const unsavedClipPart =
+            tr.kind === "vocal" &&
+            Boolean(tr.clips && tr.clips.length > 0) &&
+            !part.recordingId &&
+            Boolean(part.url);
           // Prefer same-origin proxies so waveforms load on mobile Safari
           const primary =
             recordingProxy ||
+            (unsavedClipPart ? part.url : null) ||
             vocalProxy ||
             beatProxy ||
             part.url ||
