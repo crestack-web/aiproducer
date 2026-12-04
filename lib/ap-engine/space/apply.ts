@@ -9,8 +9,13 @@ import {
   dbToGain,
 } from "../dsp";
 import type { PcmStereo } from "../types";
-import { applyMusicalSpace } from "../production/musical-space";
+import {
+  applyMusicalSpace,
+  addEarlyReflections,
+  applyDelayThrows,
+} from "../production/musical-space";
 import type { VocalSpaceDecision } from "./decide";
+import { spaceSendsFromDecision, type SpaceSends } from "./bus";
 
 /** Soft stereo width without mid collapse */
 function applyWidth(pcm: PcmStereo, amount: number): void {
@@ -77,4 +82,31 @@ export function applyVocalSpace(
   if (peak > 0.98) applyGainStereo(out, 0.95 / peak);
 
   return { pcm: out, throws: spaced.throws };
+}
+
+/**
+ * Send/return variant: the DRY vocal is never filtered for space reasons. Only the
+ * automation ride, filtered early reflections (added, not blended), phrase-end throws
+ * and the mild width are applied per layer; reverb/delay come from the shared buses
+ * via the returned send levels (see space/bus.ts).
+ */
+export function applyVocalSpaceDry(
+  pcm: PcmStereo,
+  decision: VocalSpaceDecision
+): { pcm: PcmStereo; throws: number; sends: SpaceSends } {
+  const out = cloneStereo(pcm);
+  if (Math.abs(decision.automationGainDb) > 0.05) {
+    applyGainStereo(out, dbToGain(decision.automationGainDb));
+  }
+  addEarlyReflections(out, decision.plan.earlyMs, decision.plan.earlyWet);
+  const thrown = applyDelayThrows(out, decision.plan.delayMs, decision.plan.throwWet);
+  const res = thrown.pcm;
+  applyWidth(res, decision.width);
+  const n = Math.min(res.left.length, res.right.length);
+  let peak = 0;
+  for (let i = 0; i < n; i++) {
+    peak = Math.max(peak, Math.abs(res.left[i] || 0), Math.abs(res.right[i] || 0));
+  }
+  if (peak > 0.98) applyGainStereo(res, 0.95 / peak);
+  return { pcm: res, throws: thrown.throws, sends: spaceSendsFromDecision(decision) };
 }
