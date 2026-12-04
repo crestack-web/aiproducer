@@ -69,6 +69,10 @@ const PatchSchema = z.object({
   track_color: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional(),
   /** DAW split regions on this track (same lane, multiple clips) */
   console_clips: z.array(ConsoleClipSchema).optional(),
+  /** Console "Delete" on a whole recording: no take stays selected on this track */
+  clear_takes: z.boolean().optional(),
+  /** Console undo of a delete: this take is the track's selected take again */
+  restore_recording_id: z.string().uuid().optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
@@ -170,7 +174,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
         { status: 409 }
       );
     }
-    if (parsed.data.console_clips && !canConsoleTouch(editMode, planSource)) {
+    if ((parsed.data.console_clips || parsed.data.clear_takes || parsed.data.restore_recording_id) && !canConsoleTouch(editMode, planSource)) {
       return NextResponse.json(
         { error: "Clip edits are only allowed on Console tracks after Open in Console." },
         { status: 409 }
@@ -299,6 +303,32 @@ export async function PATCH(req: Request, ctx: Ctx) {
       await syncRecordingPlacementForTask(service, id, nextStart, nextEnd);
     } catch (e) {
       console.error("[recording-tasks PATCH] placement sync", e);
+    }
+  }
+
+  // Deleting a whole recording in the Console only cleared the lane locally; the take stayed
+  // selected, so session-preview, the task audio route and Produce restored it on reload.
+  if (parsed.data.clear_takes === true) {
+    try {
+      await service.from("recordings").update({ is_selected: false }).eq("task_id", id);
+    } catch (e) {
+      console.error("[recording-tasks PATCH] clear takes", e);
+    }
+  } else if (parsed.data.restore_recording_id) {
+    try {
+      const rid = parsed.data.restore_recording_id;
+      const { data: own } = await service
+        .from("recordings")
+        .select("id")
+        .eq("id", rid)
+        .eq("task_id", id)
+        .maybeSingle();
+      if (own) {
+        await service.from("recordings").update({ is_selected: false }).eq("task_id", id).neq("id", rid);
+        await service.from("recordings").update({ is_selected: true }).eq("id", rid);
+      }
+    } catch (e) {
+      console.error("[recording-tasks PATCH] restore take", e);
     }
   }
 

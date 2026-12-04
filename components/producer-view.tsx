@@ -3703,7 +3703,10 @@ export function ProducerView({
     }));
   }
 
-  function persistLayerStructure(layer: ProducerLayer) {
+  function persistLayerStructure(
+    layer: ProducerLayer,
+    opts?: { clearTakes?: boolean; restoreRecordingId?: string | null; backInPlan?: boolean }
+  ) {
     const clips = layer.clips && layer.clips.length > 0 ? layer.clips : null;
     const body: Record<string, unknown> = {
       start_ms: layer.startMs,
@@ -3723,6 +3726,12 @@ export function ProducerView({
     } else {
       body.console_clips = [];
     }
+    if (opts?.clearTakes) body.clear_takes = true;
+    else if (!clips && opts?.restoreRecordingId) body.restore_recording_id = opts.restoreRecordingId;
+    if (opts?.backInPlan) {
+      body.selected_in_plan = true;
+      body.active = true;
+    }
     void fetch(`/api/recording-tasks/${layer.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -3734,8 +3743,32 @@ export function ProducerView({
     const next = cloneLayersSnap(snap);
     setLayers(next);
     if (persist) {
+      // Undo/redo must also restore what is SELECTED on the server, or the reload brings back
+      // a cleared take (redo) or drops a restored one (undo).
+      const prevLayers = layersRef.current;
+      const hasAudio = (x: ProducerLayer) =>
+        Boolean(x.audioUrl || x.recordingId || (x.clips && x.clips.length));
       for (const l of next) {
-        persistLayerStructure(l);
+        const prev = prevLayers.find((p) => p.id === l.id);
+        if (l.id === "beat") continue;
+        const clearTakes = Boolean(prev && hasAudio(prev) && !hasAudio(l));
+        const restoreRecordingId =
+          !clearTakes &&
+          !(l.clips && l.clips.length) &&
+          l.recordingId &&
+          (!prev || !hasAudio(prev) || prev.recordingId !== l.recordingId)
+            ? l.recordingId
+            : null;
+        persistLayerStructure(l, { clearTakes, restoreRecordingId, backInPlan: !prev });
+      }
+      // Redo of "Remove track": take it off the plan again
+      for (const prev of prevLayers) {
+        if (prev.id === "beat" || next.some((l) => l.id === prev.id)) continue;
+        void fetch(`/api/recording-tasks/${prev.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: "skipped", selected_in_plan: false, active: false }),
+        }).catch(() => null);
       }
       onLayersChanged?.();
     }
@@ -3890,6 +3923,7 @@ export function ProducerView({
           end_ms: cleared.endMs,
           status: "pending",
           console_clips: [],
+          clear_takes: true,
         }),
       })
         .then(() => onLayersChanged?.())
