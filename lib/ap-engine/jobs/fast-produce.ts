@@ -68,6 +68,28 @@ import { autoTunePolishOptions } from "@/lib/ap-engine/pitch/autotune-params";
 import type { FxAutomationDoc } from "@/lib/ap-engine/fx-automation";
 import { smartDeess } from "@/lib/ap-engine/restoration/smart-deess";
 import { runQc } from "@/lib/ap-engine/qc/checks";
+import { processLeadDynamics } from "@/lib/ap-engine/production/lead-dynamics";
+import { applyVocalSpaceDry } from "@/lib/ap-engine/space/apply";
+import { addSpaceBusReturns, type SpaceSends } from "@/lib/ap-engine/space/bus";
+import type { VocalSpaceDecision } from "@/lib/ap-engine/space/decide";
+import { applyDynamicVocalCarve } from "@/lib/ap-engine/mix/dynamic-carve";
+
+/** Send/return space buses (AP_SPACE_BUS=0 restores the legacy per-layer reverb path). */
+function spaceBusEnabled(): boolean {
+  return process.env.AP_SPACE_BUS !== "0";
+}
+/** Lead ride + serial/parallel dynamics (AP_LEAD_DYNAMICS=0 restores the single compressor). */
+function leadDynamicsEnabled(): boolean {
+  return process.env.AP_LEAD_DYNAMICS !== "0";
+}
+/** Vocal-keyed dynamic beat carve (AP_DYNAMIC_CARVE=0 restores the static 1–5 kHz dip). */
+function dynamicCarveEnabled(): boolean {
+  return process.env.AP_DYNAMIC_CARVE !== "0";
+}
+/** Loudness-based beat level (AP_BEAT_LEVEL=0 restores the fixed 0.78). */
+function beatLevelEnabled(): boolean {
+  return process.env.AP_BEAT_LEVEL !== "0";
+}
 
 /** Trailing silence appended to each vocal before space/FX so reverb/delay tails ring out. */
 const VOCAL_TAIL_PAD_SEC = 3;
@@ -200,6 +222,57 @@ function activeRmsOf(ch: Float32Array, sampleRate: number, gateDb = -45): number
     }
   }
   return count > 0 ? Math.sqrt(sum / count) : rmsOf(ch);
+}
+
+/**
+ * BS.1770 integrated loudness of `beat` measured only over 100 ms blocks where `key`
+ * (the summed vocal) is active. Returns -70 when too little vocal-active audio exists.
+ */
+function lufsOverActiveRegions(beat: PcmStereo, key: PcmStereo): number {
+  const sr = beat.sampleRate;
+  const n = Math.min(beat.left.length, beat.right.length, key.left.length, key.right.length);
+  const block = Math.max(64, Math.floor(sr * 0.1));
+  const nB = Math.ceil(n / block);
+  const blockMs = new Float64Array(nB);
+  let sumAct = 0;
+  let cntAct = 0;
+  const absGate = Math.pow(10, -50 / 10);
+  for (let b = 0; b < nB; b++) {
+    const s = b * block;
+    const e = Math.min(n, s + block);
+    let acc = 0;
+    for (let i = s; i < e; i++) {
+      const m = 0.5 * ((key.left[i] || 0) + (key.right[i] || 0));
+      acc += m * m;
+    }
+    const ms = acc / Math.max(1, e - s);
+    blockMs[b] = ms;
+    if (ms > absGate) {
+      sumAct += ms;
+      cntAct++;
+    }
+  }
+  if (cntAct === 0) return -70;
+  const relGate = Math.max(absGate, (sumAct / cntAct) * Math.pow(10, -20 / 10));
+  let total = 0;
+  for (let b = 0; b < nB; b++) {
+    if (blockMs[b] > relGate) total += Math.min(n, (b + 1) * block) - b * block;
+  }
+  if (total < sr * 0.8) return -70;
+  const left = new Float32Array(total);
+  const right = new Float32Array(total);
+  let w = 0;
+  for (let b = 0; b < nB; b++) {
+    if (!(blockMs[b] > relGate)) continue;
+    const s = b * block;
+    const e = Math.min(n, s + block);
+    for (let i = s; i < e; i++) {
+      left[w] = beat.left[i] || 0;
+      right[w] = beat.right[i] || 0;
+      w++;
+    }
+  }
+  return measureIntegratedLufs({ left, right, sampleRate: sr });
 }
 
 /**
@@ -549,7 +622,8 @@ export async function runFastArrangement(opts: {
   const sampleRate = beat.sampleRate;
   let totalSamples = beat.left.length;
   // Leave room for vocal-forward balance; beat still present but not masking lead.
-  const beatGain = 0.78;
+  // Default 0.78; refined from measured loudness at mix time (AP_BEAT_LEVEL=0 keeps 0.78).
+  let beatGain = 0.78;
   let duckDb = 5.0;
   let spaceCharacter: string | null = null;
   let spaceNotes: string[] = [];
@@ -566,6 +640,12 @@ export async function runFastArrangement(opts: {
     duckDb?: number;
     /** Original input index — layers are re-sorted to input order before mixing. */
     order: number;
+    /** Bus send levels (send/return space mode); null = legacy per-layer space. */
+    sends?: SpaceSends | null;
+    /** Space decision kept for the emergency legacy fallback if the bus render fails. */
+    spaceDecision?: VocalSpaceDecision | null;
+    /** Lead ride range dB (null when the lead dynamics chain did not run). */
+    rideRangeDb?: number | null;
   }[] = [];
   const skipReasons: string[] = [];
   const layerDiag: Record<string, unknown>[] = [];
@@ -696,7 +776,27 @@ export async function runFastArrangement(opts: {
 
       // Role-specific tone + dynamics (not one chain for all vocals)
       applyRoleEq(pcm, role);
-      applyRoleDynamics(pcm, role);
+      // Lead-like layers: short-term ride -> serial (fast + slow) comp -> parallel crush.
+      // Skipped (old single compressor kept) when the artist set Console compression.
+      const leadLike = role === "lead" || role === "intro" || role === "outro";
+      const userComp = (Number(tf.compress) || 0) > 0.05;
+      let dynNote: string | null = null;
+      let rideRangeDb: number | null = null;
+      if (leadLike && !userComp && leadDynamicsEnabled()) {
+        try {
+          const dyn = processLeadDynamics(pcm);
+          pcm.left = dyn.pcm.left;
+          pcm.right = dyn.pcm.right;
+          rideRangeDb = dyn.report.rideRangeDb;
+          dynNote = dyn.report.notes.join(",");
+        } catch {
+          applyRoleDynamics(pcm, role);
+          dynNote = "lead_dynamics_failed_fallback";
+        }
+      } else {
+        applyRoleDynamics(pcm, role);
+        if (leadLike && userComp) dynNote = "lead_dynamics_skipped:console_compress";
+      }
       // De-esser by default on sibilance-prone roles (moderate, ~4-4.5 dB max on lead).
       // Skipped when the artist already set Console de-ess on this track.
       let deessNote: string | null = null;
@@ -753,6 +853,8 @@ export async function runFastArrangement(opts: {
       let spaceNotes: string[] = [];
       let spaceCharacter = "present";
       let duckDbLayer = 2.0;
+      let layerSends: SpaceSends | null = null;
+      let layerSpaceDecision: VocalSpaceDecision | null = null;
       try {
         // Analyze the performance on the un-padded take (silence would skew it)
         const perf = analyzePerformance(pcm);
@@ -776,9 +878,27 @@ export async function runFastArrangement(opts: {
           genre: opts.genre ?? null,
           bpm: opts.bpm ?? null,
         });
-        const applied = applyVocalSpace(pcm, space);
-        pcm.left = applied.pcm.left;
-        pcm.right = applied.pcm.right;
+        // Send/return mode: dry stays unfiltered, reverb/delay come from shared buses.
+        // Any failure falls back to the legacy per-layer path below.
+        let usedBus = false;
+        if (spaceBusEnabled()) {
+          try {
+            const dryRes = applyVocalSpaceDry(pcm, space);
+            pcm.left = dryRes.pcm.left;
+            pcm.right = dryRes.pcm.right;
+            layerSends = dryRes.sends;
+            layerSpaceDecision = space;
+            usedBus = true;
+          } catch {
+            layerSends = null;
+            usedBus = false;
+          }
+        }
+        if (!usedBus) {
+          const applied = applyVocalSpace(pcm, space);
+          pcm.left = applied.pcm.left;
+          pcm.right = applied.pcm.right;
+        }
         spaceNotes = space.notes;
         spaceCharacter = space.character;
         duckDbLayer = space.duckDb;
@@ -812,7 +932,19 @@ export async function runFastArrangement(opts: {
 
       const startMs = Math.max(0, Number(v.startMs) || 0);
       const peakPreMix = Math.max(peakOf(pcm.left), peakOf(pcm.right));
-      layers.push({ pcm, startMs, gain: fader, type, role, pan, duckDb: duckDbLayer, order: inputIdx });
+      layers.push({
+        pcm,
+        startMs,
+        gain: fader,
+        type,
+        role,
+        pan,
+        duckDb: duckDbLayer,
+        order: inputIdx,
+        sends: layerSends,
+        spaceDecision: layerSpaceDecision,
+        rideRangeDb,
+      });
       if (role === "lead" && duckDbLayer) duckDb = duckDbLayer;
       layerDiag.push({
         label,
@@ -831,6 +963,16 @@ export async function runFastArrangement(opts: {
         sectionRide: sectionRideNotes.slice(0, 6),
         pitch: pitchNotes,
         deess: deessNote,
+        dynamics: dynNote,
+        rideRangeDb,
+        spaceMode: layerSends ? "bus" : "legacy",
+        sends: layerSends
+          ? {
+              plate: Number(layerSends.plate.toFixed(3)),
+              hall: Number(layerSends.hall.toFixed(3)),
+              delay: Number(layerSends.delay.toFixed(3)),
+            }
+          : null,
         restored: v.restored === true,
         intoBusPeak: Number((peakPreMix * fader).toFixed(4)),
       });
@@ -927,6 +1069,136 @@ export async function runFastArrangement(opts: {
   await report("arranging"); // structure applied
   await report("mixing");
 
+  // --- Vocal bus: dry layers summed once, then shared space returns (plate/hall/delay) ---
+  const vocalBus: PcmStereo = {
+    left: new Float32Array(totalSamples),
+    right: new Float32Array(totalSamples),
+    sampleRate,
+  };
+  const sumLayersIntoVocalBus = (): void => {
+    vocalBus.left.fill(0);
+    vocalBus.right.fill(0);
+    for (const L of layers) {
+      const start = Math.min(totalSamples - 1, Math.floor((L.startMs / 1000) * sampleRate));
+      const len = Math.min(L.pcm.left.length, totalSamples - start);
+      const g = L.gain;
+      for (let i = 0; i < len; i++) {
+        vocalBus.left[start + i]! += (L.pcm.left[i] || 0) * g;
+        vocalBus.right[start + i]! += (L.pcm.right[i] || 0) * g;
+      }
+    }
+  };
+  sumLayersIntoVocalBus();
+
+  let spaceMode: "bus" | "legacy" = layers.some((L) => L.sends) ? "bus" : "legacy";
+  const sendsByRole: Record<string, { plate: number; hall: number; delay: number; layers: number }> = {};
+  let spaceBus: ReturnType<typeof addSpaceBusReturns> | null = null;
+  if (spaceMode === "bus") {
+    try {
+      const plateSend = new Float32Array(totalSamples);
+      const hallSend = new Float32Array(totalSamples);
+      const delaySend = new Float32Array(totalSamples);
+      let anyPlate = false;
+      let anyHall = false;
+      let anyDelay = false;
+      let leadSends: SpaceSends | null = null;
+      let firstSends: SpaceSends | null = null;
+      for (const L of layers) {
+        const s = L.sends;
+        if (!s) continue;
+        if (!firstSends) firstSends = s;
+        if (!leadSends && L.role === "lead") leadSends = s;
+        const agg = sendsByRole[L.role] || { plate: 0, hall: 0, delay: 0, layers: 0 };
+        agg.plate = Math.max(agg.plate, Number(s.plate.toFixed(3)));
+        agg.hall = Math.max(agg.hall, Number(s.hall.toFixed(3)));
+        agg.delay = Math.max(agg.delay, Number(s.delay.toFixed(3)));
+        agg.layers += 1;
+        sendsByRole[L.role] = agg;
+        const gp = L.gain * s.plate;
+        const gh = L.gain * s.hall;
+        const gd = L.gain * s.delay;
+        if (gp <= 0 && gh <= 0 && gd <= 0) continue;
+        if (gp > 0) anyPlate = true;
+        if (gh > 0) anyHall = true;
+        if (gd > 0) anyDelay = true;
+        const start = Math.min(totalSamples - 1, Math.floor((L.startMs / 1000) * sampleRate));
+        const len = Math.min(L.pcm.left.length, totalSamples - start);
+        for (let i = 0; i < len; i++) {
+          const m = 0.5 * ((L.pcm.left[i] || 0) + (L.pcm.right[i] || 0));
+          const j = start + i;
+          plateSend[j] += m * gp;
+          hallSend[j] += m * gh;
+          delaySend[j] += m * gd;
+        }
+      }
+      const delaySrc = leadSends || firstSends;
+      spaceBus = addSpaceBusReturns(
+        vocalBus,
+        {
+          plate: anyPlate ? plateSend : null,
+          hall: anyHall ? hallSend : null,
+          delay: anyDelay ? delaySend : null,
+        },
+        { bpm: opts.bpm ?? null, delayMs: delaySrc ? delaySrc.delayMs : 60000 / 96 / 2 }
+      );
+      if (spaceBus.errors.length) {
+        console.warn("[fast-produce] space bus partial", JSON.stringify(spaceBus.errors));
+      }
+    } catch (busErr) {
+      console.warn(
+        "[fast-produce] space bus failed — legacy per-layer fallback",
+        busErr instanceof Error ? busErr.message : busErr
+      );
+      spaceMode = "legacy";
+      spaceBus = null;
+      try {
+        // Re-apply the legacy reverb/delay path on bus layers (ER, throws and automation
+        // gain were already applied on the dry, so they are zeroed here).
+        for (const L of layers) {
+          const d = L.spaceDecision;
+          if (!L.sends || !d) continue;
+          const legacy = applyVocalSpace(L.pcm, {
+            ...d,
+            automationGainDb: 0,
+            plan: { ...d.plan, earlyWet: 0, throwWet: 0 },
+          });
+          L.pcm = legacy.pcm;
+        }
+        sumLayersIntoVocalBus();
+      } catch {
+        /* keep dry vocal bus */
+      }
+    }
+  }
+
+  // --- Beat level from measured loudness: lead/vocal ~+1..+3 LU above the beat ---
+  let beatLevelNote = "fixed_0.78";
+  if (beatLevelEnabled()) {
+    try {
+      const vocalLufs = measureIntegratedLufs(vocalBus);
+      const beatActiveLufs = lufsOverActiveRegions(beat, vocalBus);
+      if (
+        Number.isFinite(vocalLufs) &&
+        Number.isFinite(beatActiveLufs) &&
+        vocalLufs > -60 &&
+        beatActiveLufs > -60
+      ) {
+        const base = 0.78;
+        const diff0 = vocalLufs - (beatActiveLufs + 20 * Math.log10(base));
+        const desired = Math.max(1, Math.min(3, diff0));
+        const g = base * Math.pow(10, (diff0 - desired) / 20);
+        beatGain = Math.max(0.55, Math.min(0.95, g));
+        beatLevelNote = `lufs:vocal=${vocalLufs.toFixed(1)},beat_active=${beatActiveLufs.toFixed(1)},diff_at_0.78=${diff0.toFixed(1)}`;
+      } else {
+        beatGain = 0.78;
+        beatLevelNote = "fixed_0.78:unmeasurable";
+      }
+    } catch {
+      beatGain = 0.78;
+      beatLevelNote = "fixed_0.78:measure_failed";
+    }
+  }
+
   // --- Sum beat + vocals with envelope ducking ---
   const mix: PcmStereo = {
     left: new Float32Array(totalSamples),
@@ -963,19 +1235,62 @@ export async function runFastArrangement(opts: {
     e = e * envSmooth + (vocalEnv[i] || 0) * (1 - envSmooth);
     vocalEnv[i] = e;
   }
-  // Band-limited, vocal-keyed dip on the beat (1–5 kHz, max 3 dB). Replaces the old
-  // broadband duck that pulled the whole beat (kick and bass included) down under vocals.
-  applyVocalBandDip(mix, vocalEnv, Math.min(3, duckDb * 0.5));
-
-  // Add vocals
-  for (const L of layers) {
-    const start = Math.min(totalSamples - 1, Math.floor((L.startMs / 1000) * sampleRate));
-    const len = Math.min(L.pcm.left.length, totalSamples - start);
-    const g = L.gain;
-    for (let i = 0; i < len; i++) {
-      mix.left[start + i]! += (L.pcm.left[i] || 0) * g;
-      mix.right[start + i]! += (L.pcm.right[i] || 0) * g;
+  // Vocal-keyed dynamic EQ carve on the beat: ~2.8 kHz up to -3 dB (-4 dB in choruses)
+  // + ~320 Hz up to -1.5 dB, keyed by the lead envelope (10 ms / 150 ms).
+  // Falls back to the previous static 1–5 kHz band dip on error or when disabled.
+  let carveMode = "static";
+  let carveMaxDb = 0;
+  let carveLowMidMaxDb = 0;
+  let carved = false;
+  if (dynamicCarveEnabled()) {
+    try {
+      const leadKey = new Float32Array(totalSamples);
+      let anyLead = false;
+      for (const L of layers) {
+        if (!(L.role === "lead" || L.role === "intro" || L.role === "outro")) continue;
+        anyLead = true;
+        const start = Math.min(totalSamples - 1, Math.floor((L.startMs / 1000) * sampleRate));
+        const len = Math.min(L.pcm.left.length, totalSamples - start);
+        const g = L.gain;
+        for (let i = 0; i < len; i++) {
+          leadKey[start + i]! +=
+            0.5 * (Math.abs(L.pcm.left[i] || 0) + Math.abs(L.pcm.right[i] || 0)) * g;
+        }
+      }
+      const chorusRanges = arrangement
+        ? arrangement.sections
+            .filter((s) => s.type === "chorus")
+            .map((s) => ({
+              start: (s.startMs / 1000) * sampleRate,
+              end: (s.endMs / 1000) * sampleRate,
+            }))
+        : [];
+      const carve = applyDynamicVocalCarve(mix, anyLead ? leadKey : vocalEnv, { chorusRanges });
+      carveMode = carve.applied
+        ? "dynamic"
+        : `dynamic_skipped:${carve.skippedReason || "no_dip"}`;
+      carveMaxDb = carve.maxPresenceDipDb;
+      carveLowMidMaxDb = carve.maxLowMidDipDb;
+      carved = true;
+    } catch (carveErr) {
+      console.warn(
+        "[fast-produce] dynamic carve failed — static dip fallback",
+        carveErr instanceof Error ? carveErr.message : carveErr
+      );
+      carved = false;
     }
+  }
+  if (!carved) {
+    // Band-limited, vocal-keyed dip on the beat (1–5 kHz, max 3 dB).
+    applyVocalBandDip(mix, vocalEnv, Math.min(3, duckDb * 0.5));
+    carveMode = "static";
+    carveMaxDb = Math.min(3, duckDb * 0.5);
+  }
+
+  // Add the vocal bus (dry layers + shared space returns) once
+  for (let i = 0; i < totalSamples; i++) {
+    mix.left[i]! += vocalBus.left[i] || 0;
+    mix.right[i]! += vocalBus.right[i] || 0;
   }
 
   // --- MIX bus (pre-master): light glue only — preserve headroom; avoid pumping on vocal peaks ---
@@ -1156,6 +1471,17 @@ export async function runFastArrangement(opts: {
     layerCount: layers.length,
     durationMs,
     beatGain,
+    beat_gain: Math.round(beatGain * 1000) / 1000,
+    beat_level: beatLevelNote,
+    space_mode: spaceMode,
+    space_sends_by_role: sendsByRole,
+    space_bus: spaceBus,
+    ride_range_db: layers
+      .filter((L) => typeof L.rideRangeDb === "number")
+      .map((L) => ({ role: L.role, startMs: L.startMs, rangeDb: L.rideRangeDb })),
+    carve_mode: carveMode,
+    carve_max_depth_db: Math.round(carveMaxDb * 100) / 100,
+    carve_low_mid_max_depth_db: Math.round(carveLowMidMaxDb * 100) / 100,
     duckDb,
     spaceCharacter,
     spaceNotes,
