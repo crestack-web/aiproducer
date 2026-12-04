@@ -1309,6 +1309,11 @@ export function ProducerView({
   }, []);
 
   const [layers, setLayers] = useState(layersProp);
+  // Live layers for async work (split uploads, window drag listeners) that must not act on a stale render.
+  const layersRef = useRef(layers);
+  layersRef.current = layers;
+  /** Local split clip id -> saved clip, so edits that race the upload still save the real take ids. */
+  const clipIdRemapRef = useRef(new Map<string, ProducerClip>());
   const [durationMs, setDurationMs] = useState(durationProp || 0);
   const [playheadMs, setPlayheadMs] = useState(0);
   const playheadMsRef = useRef(0);
@@ -2563,13 +2568,18 @@ export function ProducerView({
     const sep = id.indexOf("::");
     const layerId = sep >= 0 ? id.slice(0, sep) : id;
     const clipId = sep >= 0 ? id.slice(sep + 2) : null;
-    const layer = layers.find((l) => l.id === layerId);
+    const layer = layersRef.current.find((l) => l.id === layerId);
     if (clipId && layer?.clips && layer.clips.length > 0) {
-      const clips = layer.clips.map((c) =>
-        c.id === clipId
-          ? { ...c, startMs: lastStart, endMs: lastEnd, offsetMs: lastOffset }
-          : c
-      );
+      const remap = clipIdRemapRef.current;
+      const clips = layer.clips.map((c) => {
+        const saved = remap.get(c.id);
+        const base = saved
+          ? { ...c, id: saved.id, audioUrl: saved.audioUrl, recordingId: saved.recordingId }
+          : c;
+        return c.id === clipId || base.id === clipId
+          ? { ...base, startMs: lastStart, endMs: lastEnd, offsetMs: lastOffset }
+          : base;
+      });
       void saveClipGeometry(layerId, {
           start_ms: Math.min(...clips.map((c) => c.startMs)),
           end_ms: Math.max(...clips.map((c) => c.endMs)),
@@ -4399,42 +4409,66 @@ export function ProducerView({
             return next;
           });
 
-          const nextClips = [
-            ...existing.filter((c) => c.id !== target.id),
-            leftSaved,
-            rightSaved,
-          ].sort((a, b) => a.startMs - b.startMs);
+          // Merge the saved ids into the CURRENT clips. The halves are editable while they upload,
+          // so a drag, trim, delete or undo made meanwhile must survive the save (rebuilding from
+          // the split-time positions snapped dragged pieces back and could restore deleted ones).
+          const swap = new Map<string, ProducerClip>([
+            [leftClip.id, leftSaved],
+            [rightClip.id, rightSaved],
+          ]);
+          for (const [localId, saved] of swap) clipIdRemapRef.current.set(localId, saved);
+          const remapClip = (c: ProducerClip): ProducerClip => {
+            const saved = swap.get(c.id);
+            return saved
+              ? { ...c, id: saved.id, audioUrl: saved.audioUrl, recordingId: saved.recordingId }
+              : c;
+          };
+          const current = layersRef.current.find((l) => l.id === id);
+          const curClips = current?.clips || [];
+          const stillOnTimeline = curClips.some((c) => swap.has(c.id));
+          const nextClips = curClips.map(remapClip).sort((a, b) => a.startMs - b.startMs);
 
-          await fetch(`/api/recording-tasks/${id}`, {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              start_ms: nextClips[0].startMs,
-              end_ms: nextClips[nextClips.length - 1].endMs,
-              status: "completed",
-              console_clips: nextClips.map((c) => ({
-                id: c.id,
-                start_ms: c.startMs,
-                end_ms: c.endMs,
-                recording_id: c.recordingId || null,
-              })),
-            }),
-          }).catch(() => null);
+          // A drag in progress on a half keeps going under its saved id
+          const drag = dragRef.current;
+          if (drag) {
+            for (const [localId, saved] of swap) {
+              if (drag.id === `${id}::${localId}`) drag.id = `${id}::${saved.id}`;
+            }
+          }
+          setSelectedClipId((cur) => (cur && swap.has(cur) ? swap.get(cur)!.id : cur));
+
+          if (!stillOnTimeline || nextClips.length === 0) {
+            // Split was undone or both halves deleted while uploading: do not re-apply it
+            setEditMsg("Split undone — nothing to save");
+            return;
+          }
 
           setLayers((prev) =>
             prev.map((l) => {
               if (l.id !== id) return l;
+              const clips = (l.clips || []).map(remapClip);
               return {
                 ...l,
-                clips: nextClips,
-                startMs: nextClips[0]?.startMs ?? l.startMs,
-                endMs: nextClips[nextClips.length - 1]?.endMs ?? l.endMs,
-                audioUrl: leftSaved.audioUrl || l.audioUrl,
+                clips,
+                audioUrl: l.audioUrl === leftLocalUrl ? leftSaved.audioUrl || l.audioUrl : l.audioUrl,
                 recordingId: leftSaved.recordingId || l.recordingId,
               };
             })
           );
-          setSelectedClipId(rightSaved.id);
+
+          // Same per-track save chain as clip drags, so saves land in order
+          await saveClipGeometry(id, {
+            start_ms: nextClips[0].startMs,
+            end_ms: nextClips[nextClips.length - 1].endMs,
+            status: "completed",
+            console_clips: nextClips.map((c) => ({
+              id: c.id,
+              start_ms: c.startMs,
+              end_ms: c.endMs,
+              recording_id: c.recordingId || null,
+              offset_ms: c.offsetMs || 0,
+            })),
+          });
           setEditMsg("Split saved — both clips kept on this track");
         } catch (e) {
           setEditMsg(
