@@ -14,6 +14,10 @@ export type ApRestoredLayerMeta = {
   /** Console Track FX — carried through restore so produce applies artist settings */
   trackFx?: Record<string, number> | null;
   taskId?: string | null;
+  /** Full-song take (metadata.vocal_scope) — carried across ticks for role/space decisions */
+  fullSong?: boolean;
+  /** User-set role (metadata.role_user_set) — carried across ticks */
+  roleLocked?: boolean;
   noiseFloorBeforeDb?: number;
   noiseFloorAfterDb?: number;
   restoreConfidence?: string;

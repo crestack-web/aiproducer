@@ -58,6 +58,86 @@ export const ROLE_PRIORITY: Record<VocalRole, number> = {
   outro: 8,
 };
 
+/** Extra role context carried from recording_tasks.metadata. */
+export type VocalRoleOptions = {
+  /** metadata.vocal_scope === "full_song" — the take is the whole song. */
+  fullSong?: boolean;
+  /** metadata.role_user_set === true — the user explicitly chose the type. */
+  roleLocked?: boolean;
+};
+
+/** Planner types (toDbTaskType) that are explicit roles, not generic upload labels. */
+const EXPLICIT_PLANNER_TYPES = new Set<string>([
+  "lead",
+  "main",
+  "double",
+  "high_harmony",
+  "low_harmony",
+  "harmony",
+  "background",
+  "call_response",
+  "adlib",
+  "hum",
+  "chant",
+  "whisper",
+  "texture",
+  "spoken",
+  "transition",
+  "sustain",
+  "emotional_take",
+  "intro_vocal",
+  "outro_vocal",
+]);
+
+/** True when the type string is an explicit planner role (explicit type wins over name guessing). */
+export function isExplicitPlannerType(taskType: string | null | undefined): boolean {
+  const t = asStr(taskType).trim().toLowerCase().replace(/-/g, "_");
+  return EXPLICIT_PLANNER_TYPES.has(t);
+}
+
+/** Make underscores / dashes word boundaries so \b matches "choir_layer" etc. */
+function wordText(v: unknown): string {
+  return asStr(v).toLowerCase().replace(/[_\-]+/g, " ");
+}
+
+const CHOIR_TITLE_RE = /\b(choirs?|oo+h+|ah{2,}|bgvs?|backing)\b/;
+const STACK_WORDS_RE = /\b(choirs?|oo+h+|ah{2,}|bgvs?|backing|stacks?|pads?)\b/;
+const LEAD_WORDS_RE = /\b(lead|main|melody)\b/;
+
+/** Whole-word choir/backing detection on a task title (never a storage path). */
+export function isChoirTitle(title: string | null | undefined): boolean {
+  return CHOIR_TITLE_RE.test(wordText(title));
+}
+
+export type LayerRoleInput = {
+  taskType?: string | null;
+  type?: string | null;
+  role?: string | null;
+  sectionLabel?: string | null;
+  fullSong?: boolean;
+  roleLocked?: boolean;
+};
+
+/**
+ * Role for a mix layer. Explicit / user-set / full-song roles are never demoted by
+ * name guessing; generic types fall back to whole-word stack detection on
+ * type + section label only (storage paths are never inspected).
+ */
+export function resolveLayerRole(v: LayerRoleInput): VocalRole {
+  const raw = asStr(v.taskType || v.type || v.role || "");
+  const opts: VocalRoleOptions = {
+    fullSong: v.fullSong === true,
+    roleLocked: v.roleLocked === true,
+  };
+  if (opts.fullSong || opts.roleLocked) return resolveVocalRole(raw, null, opts);
+  const label = v.sectionLabel || null;
+  if (!isExplicitPlannerType(raw)) {
+    const text = `${wordText(raw)} ${wordText(label)}`;
+    if (STACK_WORDS_RE.test(text) && !LEAD_WORDS_RE.test(text)) return "background";
+  }
+  return resolveVocalRole(raw, label);
+}
+
 /**
  * Map recording_tasks.type (and titles) → mix hierarchy.
  * Covers AP-generated plan types (toDbTaskType lowercases ProductionTaskType):
@@ -65,9 +145,17 @@ export const ROLE_PRIORITY: Record<VocalRole, number> = {
  *   whisper, call_response, chant, sustain, intro_vocal, outro_vocal, …
  * plus Console uploads / choir stack labels.
  */
-export function resolveVocalRole(taskType: string | null | undefined, sectionLabel?: string | null): VocalRole {
+export function resolveVocalRole(
+  taskType: string | null | undefined,
+  sectionLabel?: string | null,
+  opts?: VocalRoleOptions | null
+): VocalRole {
+  // Full-song takes are the lead unless the user explicitly chose another role.
+  if (opts?.fullSong === true && opts.roleLocked !== true) return "lead";
   const t = asStr(taskType).toLowerCase().replace(/-/g, "_");
-  const sec = asStr(sectionLabel).toLowerCase();
+  // Full-song / user-set roles: section text must never change the role.
+  const sec =
+    opts?.fullSong === true || opts?.roleLocked === true ? "" : asStr(sectionLabel).toLowerCase();
   const blob = `${t} ${sec}`;
 
   // Intro / outro plan types (intro_vocal, outro_vocal)

@@ -36,6 +36,8 @@ export async function runFullProduceWithCheckpoints(opts: {
   beatPath: string;
   vocals: ApVocalLayerInput[];
   genre?: string | null;
+  /** Project tempo (projects.tempo) — section map falls back to 100 when missing/invalid. */
+  bpm?: number | null;
   productionDirection?: import("../direction/types").ProductionDirection | null;
   placementLog: PlacementLog[];
   report: ReportFn;
@@ -50,6 +52,8 @@ export async function runFullProduceWithCheckpoints(opts: {
   metaExtra?: Record<string, unknown>;
 }> {
   const { jobId, projectId, userId, beatPath, vocals, genre, productionDirection, placementLog, report, patch } = opts;
+  const bpm =
+    typeof opts.bpm === "number" && Number.isFinite(opts.bpm) && opts.bpm > 0 ? opts.bpm : null;
 
   let fxAutomation = parseFxAutomation(null);
   try {
@@ -161,6 +165,8 @@ export async function runFullProduceWithCheckpoints(opts: {
             pathHint: v.pathHint,
             trackFx: v.trackFx || null,
             taskId: v.taskId,
+            fullSong: v.fullSong === true,
+            roleLocked: v.roleLocked === true,
             noiseFloorBeforeDb,
             noiseFloorAfterDb,
             restoreConfidence,
@@ -255,6 +261,8 @@ export async function runFullProduceWithCheckpoints(opts: {
           startMs: layer.startMs,
           trackFx: layer.trackFx || null,
           taskId: layer.taskId || undefined,
+          fullSong: layer.fullSong === true,
+          roleLocked: layer.roleLocked === true,
         });
       } catch (e) {
         console.warn("[ap-tick] load restored layer failed", layer.index, e);
@@ -428,6 +436,8 @@ export async function runFullProduceWithCheckpoints(opts: {
           role: v.taskType,
           trackFx: v.trackFx || null,
           taskId: v.taskId,
+          fullSong: v.fullSong === true,
+          roleLocked: v.roleLocked === true,
         })),
         onStage: async (s) => {
           // Per-layer vocal processing: "processing_vocals:3/7" → 80..86% + "Processing vocal 3/7…"
@@ -455,6 +465,7 @@ export async function runFullProduceWithCheckpoints(opts: {
           );
         },
         genre: genre || null,
+        bpm,
         productionDirection: productionDirection || null,
         fxAutomation,
       });
@@ -504,6 +515,8 @@ export async function runFullProduceWithCheckpoints(opts: {
             role: v.taskType,
             trackFx: v.trackFx || null,
             taskId: v.taskId,
+            fullSong: v.fullSong === true,
+            roleLocked: v.roleLocked === true,
           })),
           onStage: async (s) => {
             await reportWithProgress(
@@ -512,6 +525,7 @@ export async function runFullProduceWithCheckpoints(opts: {
             );
           },
           genre: genre || null,
+          bpm,
           productionDirection: productionDirection || null,
           fxAutomation,
         });
