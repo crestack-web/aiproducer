@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { createServiceClient } from "@/lib/supabase/service";
 import { isStoragePath, resolveAudioUrl } from "@/lib/storage";
+import { contentRangeHeader, parseRange, unsatisfiedRangeHeader } from "@/lib/http/range";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -158,17 +159,52 @@ export async function GET(req: Request, ctx: Ctx) {
 
   if (wantStream) {
     try {
-      const upstream = await fetch(signed);
+      const rangeHeader = (req.headers.get("range") || "").trim() || null;
+      const upstream = await fetch(
+        signed,
+        rangeHeader ? { headers: { Range: rangeHeader } } : undefined
+      );
+      const headers = new Headers();
+      headers.set("Content-Type", contentType);
+      headers.set("Cache-Control", "private, max-age=300");
+      headers.set("Accept-Ranges", "bytes");
+
+      if (rangeHeader && upstream.status === 416) {
+        const cr = upstream.headers.get("content-range");
+        if (cr) headers.set("Content-Range", cr);
+        return new NextResponse(null, { status: 416, headers });
+      }
       if (!upstream.ok || !upstream.body) {
         return NextResponse.json(
           { error: "Could not fetch master from storage", status: upstream.status },
           { status: 502 }
         );
       }
-      const headers = new Headers();
-      headers.set("Content-Type", contentType);
-      headers.set("Cache-Control", "private, max-age=300");
-      headers.set("Accept-Ranges", "none");
+
+      if (rangeHeader && upstream.status === 206) {
+        // Storage honoured the range — pass the partial body straight through.
+        const cr = upstream.headers.get("content-range");
+        if (cr) headers.set("Content-Range", cr);
+        const len = upstream.headers.get("content-length");
+        if (len) headers.set("Content-Length", len);
+        return new NextResponse(upstream.body, { status: 206, headers });
+      }
+
+      if (rangeHeader) {
+        // Storage ignored the range (200) — slice the full body ourselves.
+        const full = await upstream.arrayBuffer();
+        const size = full.byteLength;
+        const range = parseRange(rangeHeader, size);
+        if (!range) {
+          headers.set("Content-Range", unsatisfiedRangeHeader(size));
+          return new NextResponse(null, { status: 416, headers });
+        }
+        const part = full.slice(range.start, range.end + 1);
+        headers.set("Content-Range", contentRangeHeader(range, size));
+        headers.set("Content-Length", String(part.byteLength));
+        return new NextResponse(part, { status: 206, headers });
+      }
+
       const len = upstream.headers.get("content-length");
       if (len) headers.set("Content-Length", len);
       return new NextResponse(upstream.body, { status: 200, headers });

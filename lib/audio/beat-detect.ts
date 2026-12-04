@@ -276,14 +276,48 @@ export function analyzeWavArrayBuffer(ab: ArrayBuffer): BeatAnalysis | null {
     }
     offset += 8 + size + (size % 2);
   }
-  if (dataOffset < 0 || bits !== 16) return null;
+  if (dataOffset < 0 || channels < 1) return null;
+  if (bits !== 16 && bits !== 24 && bits !== 32) return null;
 
-  const nSamples = Math.floor(dataSize / (channels * 2));
+  const bytesPer = bits / 8;
+  // 32-bit: assume IEEE float (format 3 / extensible float) unless fmt says PCM int.
+  let fmtCode = 1;
+  {
+    let o2 = 12;
+    while (o2 + 8 <= view.byteLength) {
+      const cid = String.fromCharCode(
+        view.getUint8(o2),
+        view.getUint8(o2 + 1),
+        view.getUint8(o2 + 2),
+        view.getUint8(o2 + 3)
+      );
+      const csize = view.getUint32(o2 + 4, true);
+      if (cid === "fmt ") {
+        fmtCode = view.getUint16(o2 + 8, true);
+        if (fmtCode === 0xfffe && csize >= 26 && o2 + 8 + 26 <= view.byteLength) {
+          fmtCode = view.getUint16(o2 + 8 + 24, true);
+        }
+        break;
+      }
+      o2 += 8 + csize + (csize % 2);
+    }
+  }
+  const readSample = (o: number): number => {
+    if (bits === 16) return view.getInt16(o, true) / 32768;
+    if (bits === 24) {
+      let v = view.getUint8(o) | (view.getUint8(o + 1) << 8) | (view.getUint8(o + 2) << 16);
+      if (v & 0x800000) v |= ~0xffffff;
+      return v / 8388608;
+    }
+    return fmtCode === 1 ? view.getInt32(o, true) / 2147483648 : view.getFloat32(o, true);
+  };
+  const available = Math.max(0, Math.min(dataSize, view.byteLength - dataOffset));
+  const nSamples = Math.floor(available / (channels * bytesPer));
   const mono = new Float32Array(nSamples);
   for (let i = 0; i < nSamples; i++) {
     let s = 0;
     for (let c = 0; c < channels; c++) {
-      s += view.getInt16(dataOffset + (i * channels + c) * 2, true) / 32768;
+      s += readSample(dataOffset + (i * channels + c) * bytesPer);
     }
     mono[i] = s / channels;
   }
