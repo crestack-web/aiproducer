@@ -36,6 +36,7 @@ export function BoothPlanStep({
   onMake,
   onAddLayer,
   addingLayer,
+  onRelabelPart,
 }: {
   title: string;
   parts: BoothPart[];
