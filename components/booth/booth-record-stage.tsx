@@ -36,6 +36,7 @@ export function BoothRecordStage({
   coach,
   setupTips,
   setupHint,
+  onRelabel,
 }: {
   phase: Phase;
   sectionLabel: string;
@@ -64,6 +65,8 @@ export function BoothRecordStage({
   setupTips?: string[] | null;
   /** One gentle hint after a take when the capture suggests the setup may be affecting it. */
   setupHint?: SetupHint | null;
+  /** When provided, the take review offers "What is this take?" (relabel the saved take). */
+  onRelabel?: () => void;
 }) {
   const busy = phase === "recording" || phase === "countdown";
   const [guide, setGuide] = useState<"none" | "how" | "tips">("none");
@@ -158,6 +161,13 @@ export function BoothRecordStage({
                   <p className="bx-stage-meta" style={{ textAlign: "center" }}>
                     {saving ? "Saving your take…" : "Take saved. Keep it or try again."}
                   </p>
+                  {onRelabel && !saving ? (
+                    <div style={{ display: "flex", justifyContent: "center", marginTop: 6 }}>
+                      <button type="button" className="bx-guide-tab" onClick={onRelabel}>
+                        What is this take?
+                      </button>
+                    </div>
+                  ) : null}
                   {setupHint ? (
                     <div className="bx-guide-card bx-guide-hint" role="note">
                       <p className="bx-guide-what">{setupHint.title}</p>

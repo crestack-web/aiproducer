@@ -130,6 +130,59 @@ import {
   type BoothMenuItem,
   layerKind,
 } from "@/components/booth";
+import {
+  LongTakePrompt,
+  RelabelTakePicker,
+  RelabelToast,
+  relabelConfirmation,
+  relabelTake,
+  type RelabelChoice,
+} from "@/components/console/relabel-take";
+
+/** Best-effort duration of an uploaded audio file (ms), or null when it cannot be read. */
+function probeAudioFileDurationMs(file: File): Promise<number | null> {
+  return new Promise((resolve) => {
+    if (typeof window === "undefined") {
+      resolve(null);
+      return;
+    }
+    let url: string | null = null;
+    let settled = false;
+    const a = new Audio();
+    const finish = (ms: number | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        a.removeAttribute("src");
+        a.load();
+      } catch {
+        /* ignore */
+      }
+      if (url) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          /* ignore */
+        }
+      }
+      resolve(ms);
+    };
+    const timer = setTimeout(() => finish(null), 4000);
+    try {
+      url = URL.createObjectURL(file);
+      a.preload = "metadata";
+      a.onloadedmetadata = () => {
+        const d = Number(a.duration);
+        finish(Number.isFinite(d) && d > 0 ? Math.round(d * 1000) : null);
+      };
+      a.onerror = () => finish(null);
+      a.src = url;
+    } catch {
+      finish(null);
+    }
+  });
+}
 
 /** User-facing produce progress — never show raw pipeline tokens alone. */
 function humanProduceStage(stage: string | null | undefined): string {
@@ -182,7 +235,13 @@ type Task = {
   start_ms: number | null;
   end_ms: number | null;
   section_id?: string | null;
-  metadata?: { section_label?: string; vocal_part?: string; section_id?: string };
+  metadata?: {
+    section_label?: string;
+    vocal_part?: string;
+    section_id?: string;
+    vocal_scope?: string;
+    role_user_set?: boolean;
+  };
 };
 
 type ProjectMeta = {
@@ -1927,6 +1986,7 @@ export default function ProjectDetailPage() {
         if (!res.ok) throw new Error(j.error || "Upload failed");
         if (!j.recording?.id) throw new Error("Upload succeeded but no recording id returned");
         setSavedRecordingId(j.recording.id);
+        maybeAskLongTake(task, String(j.recording.id), recordedMs);
         // Server already marks the task completed — mirror that in local plan state
         // so the section shows as saved without requiring an extra "Keep" tap.
         setTasks((prev) =>
@@ -2457,6 +2517,29 @@ export default function ProjectDetailPage() {
     mediaRecorderRef.current?.stop();
   }
 
+  /**
+   * Long-take check: when a saved take runs well past its part (> 1.5x the section),
+   * ask once per recording whether it is really the full song.
+   */
+  function maybeAskLongTake(task: Task, recordingId: string, durationMs: number | null | undefined) {
+    if (!recordingId || longTakeAskedRef.current.has(recordingId)) return;
+    const dur = Number(durationMs);
+    if (!Number.isFinite(dur) || dur <= 0) return;
+    if (task.metadata?.vocal_scope === "full_song") return;
+    const startMs = task.start_ms;
+    const endMs = task.end_ms;
+    let windowMs: number | null =
+      startMs != null && endMs != null && endMs > startMs ? endMs - startMs : null;
+    if (windowMs == null) windowMs = resolveTaskWindow(task).durationMs;
+    if (windowMs == null || windowMs <= 0) return;
+    if (dur <= windowMs * 1.5) return;
+    longTakeAskedRef.current.add(recordingId);
+    setLongTake({
+      taskId: task.id,
+      sectionLabel: task.metadata?.section_label?.trim() || sectionLabel(task),
+    });
+  }
+
   async function uploadForTask(file: File | null) {
     if (!current || !file) return;
     setError(null);
@@ -2488,6 +2571,17 @@ export default function ProjectDetailPage() {
         body: JSON.stringify({ reset_console_clips: true }),
       }).catch(() => undefined);
       void loadTaskTakes(current.id);
+      {
+        const uploadTask: Task = current;
+        const uploadedFile: File = file;
+        const uploadRecId = String(j.recording.id);
+        const serverDurMs: number | null =
+          typeof j.recording.duration_ms === "number" ? j.recording.duration_ms : null;
+        void (async () => {
+          const ms = serverDurMs != null ? serverDurMs : await probeAudioFileDurationMs(uploadedFile);
+          maybeAskLongTake(uploadTask, uploadRecId, ms);
+        })();
+      }
       const rec = await fetchProducerRecommendation(current.id, j.recording.id);
       if (rec.tip) setProducerTip(rec.tip);
       if (rec.layerSuggestion) setLayerSuggestion(rec.layerSuggestion);
@@ -3110,6 +3204,16 @@ export default function ProjectDetailPage() {
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [handingOff, setHandingOff] = useState(false);
   const boothUploadRef = useRef<HTMLInputElement | null>(null);
+  // Booth "What is this take?" relabel + long-take prompt
+  const [relabelTaskId, setRelabelTaskId] = useState<string | null>(null);
+  const [relabelBusy, setRelabelBusy] = useState(false);
+  const [relabelError, setRelabelError] = useState<string | null>(null);
+  const [relabelToast, setRelabelToast] = useState<string | null>(null);
+  const [longTake, setLongTake] = useState<{ taskId: string; sectionLabel: string } | null>(null);
+  const [longTakeBusy, setLongTakeBusy] = useState(false);
+  const clearRelabelToast = useCallback(() => setRelabelToast(null), []);
+  /** Recording ids we already asked "is this the full song?" about (ask once per recording). */
+  const longTakeAskedRef = useRef<Set<string>>(new Set());
 
 
   if (loading) {
@@ -3140,6 +3244,96 @@ export default function ProjectDetailPage() {
   );
   const stageVisible = screen === "session" && Boolean(current) && (stageOpen || phase !== "ready");
   const boothBusy = phase === "recording" || phase === "countdown";
+
+  // ── "What is this take?" (relabel) ─────────────────────────────────────
+  const relabelTask: Task | null = relabelTaskId
+    ? tasks.find((t) => t.id === relabelTaskId) ||
+      (planSourceRows.find((t) => t.id === relabelTaskId) as unknown as Task | undefined) ||
+      null
+    : null;
+  const relabelSections: string[] = Array.from(
+    new Set(
+      (tasks.length > 0 ? tasks : (planSourceRows as unknown as Task[]))
+        .map((t) => String(t.metadata?.section_label || "").trim())
+        .filter((s) => s.length > 0)
+    )
+  );
+
+  function applyRelabelLocally(taskId: string, choice: RelabelChoice, title: string | null) {
+    const nextSection = choice.vocalScope === "full_song" ? undefined : choice.sectionLabel ?? undefined;
+    setTasks((prev) =>
+      prev.map((t) =>
+        t.id === taskId
+          ? {
+              ...t,
+              type: choice.type,
+              title: title ?? t.title,
+              metadata: {
+                ...(t.metadata || {}),
+                section_label: nextSection,
+                vocal_scope: choice.vocalScope,
+                role_user_set: true,
+              },
+            }
+          : t
+      )
+    );
+    setPlanTasks((prev) =>
+      prev.map((t) =>
+        t.id === taskId
+          ? ({
+              ...t,
+              type: choice.type,
+              title: title ?? t.title,
+              metadata: {
+                ...((t.metadata as Record<string, unknown> | null | undefined) || {}),
+                section_label: nextSection ?? null,
+                vocal_scope: choice.vocalScope,
+                role_user_set: true,
+              },
+            } as PlanEditorTask)
+          : t
+      )
+    );
+  }
+
+  function openRelabel(taskId: string) {
+    if (boothBusy) return;
+    setRelabelError(null);
+    setRelabelTaskId(taskId);
+  }
+
+  async function saveRelabel(choice: RelabelChoice) {
+    const taskId = relabelTaskId;
+    if (!taskId || relabelBusy) return;
+    setRelabelBusy(true);
+    setRelabelError(null);
+    const res = await relabelTake(taskId, choice);
+    setRelabelBusy(false);
+    if (!res.ok) {
+      setRelabelError(res.error);
+      return;
+    }
+    applyRelabelLocally(taskId, choice, res.title);
+    setRelabelTaskId(null);
+    setRelabelToast(relabelConfirmation(choice));
+  }
+
+  async function confirmLongTakeFullSong() {
+    if (!longTake || longTakeBusy) return;
+    const target = longTake;
+    const choice: RelabelChoice = { type: "lead", vocalScope: "full_song", sectionLabel: null };
+    setLongTakeBusy(true);
+    const res = await relabelTake(target.taskId, choice);
+    setLongTakeBusy(false);
+    setLongTake(null);
+    if (!res.ok) {
+      setError(res.error);
+      return;
+    }
+    applyRelabelLocally(target.taskId, choice, res.title);
+    setRelabelToast(relabelConfirmation(choice));
+  }
 
   function openAdvanced(panel: "menu" | "audio" | "plan" = "menu") {
     setAdvancedPanel(panel);
@@ -3438,6 +3632,7 @@ export default function ProjectDetailPage() {
             onMake={openPreview}
             onAddLayer={(leadId, taskType, hint) => void addBoothLayer(leadId, taskType, hint)}
             addingLayer={addingLayerFor}
+            onRelabelPart={openRelabel}
           />
         ) : null}
 
@@ -3450,6 +3645,9 @@ export default function ProjectDetailPage() {
               monitorKindFromMode(classifyMonitorMode(selectedSpeakerId))
             )}
             setupHint={takeSetupHint}
+            onRelabel={
+              savedRecordingId || isTaskDone(current) ? () => openRelabel(current.id) : undefined
+            }
             sectionLabel={sectionLabel(current)}
             partTitle={current.title?.trim() || humanTitle(current.type)}
             lyric={current.instruction?.trim() || null}
@@ -3626,6 +3824,35 @@ export default function ProjectDetailPage() {
           onConfirm={() => void confirmConsoleHandoff()}
           onCancel={() => setHandoffOpen(false)}
         />
+
+        <RelabelTakePicker
+          open={Boolean(relabelTask)}
+          trackLabel={relabelTask ? relabelTask.title?.trim() || humanTitle(relabelTask.type) : ""}
+          currentType={relabelTask?.type ?? null}
+          currentSection={
+            relabelTask ? relabelTask.metadata?.section_label || sectionLabel(relabelTask) : null
+          }
+          currentScope={relabelTask?.metadata?.vocal_scope ?? null}
+          sections={relabelSections}
+          busy={relabelBusy}
+          error={relabelError}
+          onSave={(choice) => void saveRelabel(choice)}
+          onClose={() => {
+            if (relabelBusy) return;
+            setRelabelTaskId(null);
+            setRelabelError(null);
+          }}
+        />
+
+        <LongTakePrompt
+          open={Boolean(longTake) && !boothBusy}
+          sectionLabel={longTake?.sectionLabel || "this part"}
+          busy={longTakeBusy}
+          onYes={() => void confirmLongTakeFullSong()}
+          onNo={() => setLongTake(null)}
+        />
+
+        <RelabelToast message={relabelToast} onDone={clearRelabelToast} />
 
       {paywallOpen && (
         <ApPaywall
