@@ -39,56 +39,45 @@ function applyBrightnessFrame(
 
 /**
  * Apply arrangement map. roleScale < 1 for doubles/harmonies.
+ * Only gain + brightness rides (the old 15 ms cross-channel "width" and 80 ms
+ * single-comb "reverb" were removed — they caused metallic/phasey artifacts;
+ * width and space are owned by mix/width + AP Space).
  */
 export function applySectionAutomation(
   pcm: PcmStereo,
   plan: VocalArrangementMap,
-  opts?: { roleScale?: number; layerStartMs?: number }
+  opts?: { roleScale?: number; layerStartMs?: number; bpm?: number | null }
 ): void {
   const roleScale = opts?.roleScale ?? 1;
   const layerStartMs = opts?.layerStartMs ?? 0;
+  const bpm = opts?.bpm;
   const sr = pcm.sampleRate;
   const n = pcm.left.length;
 
   const gainEnv = new Float32Array(n);
   const brightEnv = new Float32Array(n);
-  const widthEnv = new Float32Array(n);
-  const reverbEnv = new Float32Array(n);
 
   // ~120ms smoothing → no clicks at section boundaries
   const smooth = Math.exp(-1 / (0.12 * sr));
   let gSm = 1;
   let bSm = 0;
-  let wSm = 0.1;
-  let rSm = 0.14;
 
   for (let i = 0; i < n; i++) {
     const songMs = layerStartMs + (i / sr) * 1000;
     const t = treatmentAt(plan, songMs);
     const targetG = dbToGain(t.gainDb * roleScale);
     const targetB = (t.brightnessDb / 6) * roleScale;
-    const targetW = t.width * roleScale;
-    const targetR = t.reverb * roleScale;
     gSm = gSm * smooth + targetG * (1 - smooth);
     bSm = bSm * smooth + targetB * (1 - smooth);
-    wSm = wSm * smooth + targetW * (1 - smooth);
-    rSm = rSm * smooth + targetR * (1 - smooth);
     gainEnv[i] = gSm;
     brightEnv[i] = bSm;
-    widthEnv[i] = wSm;
-    reverbEnv[i] = rSm;
   }
 
-  const delaySamp = Math.min(n - 1, Math.floor(sr * 0.015));
   const leftCopy = new Float32Array(pcm.left);
   const rightCopy = new Float32Array(pcm.right);
 
   let prevL = 0;
   let prevR = 0;
-  const revLen = Math.max(8, Math.floor(sr * 0.08));
-  const revBufL = new Float32Array(revLen);
-  const revBufR = new Float32Array(revLen);
-  let revPos = 0;
 
   for (let i = 0; i < n; i++) {
     let l = leftCopy[i]!;
@@ -101,30 +90,17 @@ export function applySectionAutomation(
     l = bl.y;
     r = br.y;
 
-    const w = widthEnv[i]!;
-    if (w > 0.02 && i >= delaySamp) {
-      const dL = rightCopy[i - delaySamp]!;
-      const dR = leftCopy[i - delaySamp]!;
-      l = l * (1 - w * 0.32) + dL * w * 0.32;
-      r = r * (1 - w * 0.32) + dR * w * 0.32;
-    }
-
-    const send = reverbEnv[i]!;
-    const rL = revBufL[revPos]!;
-    const rR = revBufR[revPos]!;
-    const wet = send * 0.26;
-    l = l * (1 - wet * 0.45) + rL * wet;
-    r = r * (1 - wet * 0.45) + rR * wet;
-    revBufL[revPos] = l * 0.32 + rL * 0.55;
-    revBufR[revPos] = r * 0.32 + rR * 0.55;
-    revPos = (revPos + 1) % revLen;
-
     pcm.left[i] = l * gainEnv[i]!;
     pcm.right[i] = r * gainEnv[i]!;
   }
 
-  // Phrase-end delay throws: only high-confidence non-breath phrases, every 2nd in chorus
-  const throwDelayS = Math.floor(0.32 * sr);
+  // Phrase-end delay throws: only high-confidence non-breath phrases, every 2nd in chorus.
+  // Tempo-synced (dotted 1/8 = 0.75 beat) when bpm is known; otherwise 0.32 s.
+  const throwSec =
+    typeof bpm === "number" && Number.isFinite(bpm) && bpm > 50 && bpm < 220
+      ? 0.75 * (60 / bpm)
+      : 0.32;
+  const throwDelayS = Math.floor(throwSec * sr);
   let chorusPhraseIdx = 0;
   for (const phrase of plan.phrases) {
     if (phrase.isBreathLike || phrase.confidence < 0.55) continue;

@@ -29,7 +29,7 @@ export async function normalizeToInternalPcm(
   let originalFormat = isWavBuffer(buffer) ? "wav" : "unknown";
 
   if (!isWavBuffer(buffer)) {
-    const conv = await convertBufferToWav(buffer, pathHint);
+    const conv = await convertBufferToWav(buffer, pathHint, { bitDepth: 24 });
     wav = conv.buffer;
     originalFormat = (pathHint || "").toLowerCase().includes("mp3") ? "mp3" : "converted";
   }
