@@ -170,7 +170,7 @@ export async function POST(req: Request, ctx: Ctx) {
             const { ensureStereoWavForRoex, isWavBuffer } = await import("@/lib/audio/wav");
             let buf = await downloadStorageObject(path);
             if (!isWavBuffer(buf)) {
-              const conv = await convertBufferToWav(buf, path);
+              const conv = await convertBufferToWav(buf, path, { bitDepth: 24 });
               buf = Buffer.from(ensureStereoWavForRoex(Buffer.from(conv.buffer)));
             } else {
               buf = Buffer.from(ensureStereoWavForRoex(buf));
@@ -286,7 +286,7 @@ export async function POST(req: Request, ctx: Ctx) {
     const { convertBufferToWav } = await import("@/lib/audio/convert-to-wav");
     const { ensureStereoWavForRoex, isWavBuffer } = await import("@/lib/audio/wav");
     if (!isWavBuffer(buf)) {
-      const conv = await convertBufferToWav(buf, filename);
+      const conv = await convertBufferToWav(buf, filename, { bitDepth: 24 });
       buf = Buffer.from(ensureStereoWavForRoex(Buffer.from(conv.buffer)));
     } else {
       buf = Buffer.from(ensureStereoWavForRoex(buf));

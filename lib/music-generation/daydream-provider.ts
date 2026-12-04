@@ -299,8 +299,9 @@ export class DaydreamMusicProvider implements MusicGenerationProvider {
     }
 
     const take = song.takes?.[0];
-    const mp3 = take?.mp3_url;
-    if (!mp3) {
+    const mp3 = typeof take?.mp3_url === "string" && take.mp3_url.startsWith("http") ? take.mp3_url : null;
+    const wav = typeof take?.wav_url === "string" && take.wav_url.startsWith("http") ? take.wav_url : null;
+    if (!take || (!mp3 && !wav)) {
       throw new MusicGenerationError(
         "PROVIDER_ERROR",
         "Daydream finished but returned no audio URL",
@@ -308,7 +309,32 @@ export class DaydreamMusicProvider implements MusicGenerationProvider {
       );
     }
 
-    const buffer = await downloadUrl(mp3);
+    // Prefer the lossless WAV take; fall back to the MP3 if the WAV is missing or fails.
+    let buffer: Buffer | null = null;
+    let audioFormat: "wav" | "mp3" = "mp3";
+    if (wav) {
+      try {
+        buffer = await downloadUrl(wav);
+        audioFormat = "wav";
+      } catch (wavErr) {
+        console.warn(
+          "[daydream] WAV download failed; falling back to MP3",
+          wavErr instanceof Error ? wavErr.message : wavErr
+        );
+        buffer = null;
+      }
+    }
+    if (!buffer) {
+      if (!mp3) {
+        throw new MusicGenerationError(
+          "PROVIDER_ERROR",
+          "Could not download Daydream WAV audio and no MP3 was returned",
+          { provider: "daydream", retryable: true, details: { songId } }
+        );
+      }
+      buffer = await downloadUrl(mp3);
+      audioFormat = "mp3";
+    }
     const outDurationSec =
       typeof take.duration === "number" && take.duration > 0
         ? take.duration
@@ -324,8 +350,8 @@ export class DaydreamMusicProvider implements MusicGenerationProvider {
 
     return {
       buffer,
-      contentType: "audio/mpeg",
-      extension: "mp3",
+      contentType: audioFormat === "wav" ? "audio/wav" : "audio/mpeg",
+      extension: audioFormat,
       providerPredictionId: songId,
       model: "daydream_music",
       durationSec: outDurationSec,

@@ -512,16 +512,27 @@ export async function tickMusicGenerationJob(jobId: string) {
     await supabase.from("music_generation_jobs").update({ status: "PROCESSING", progress: 85, stage: "store" }).eq("id", jobId);
 
     // RoEx mix requires stereo WAV — convert generated MP3 at store time when ffmpeg is available
+    const originalBuf = result.buffer;
+    const originalExt = result.extension || "mp3";
+    const originalCt = result.contentType || "audio/mpeg";
     let storeBuf = result.buffer;
-    let storeExt = result.extension || "mp3";
-    let storeCt = result.contentType || "audio/mpeg";
+    let storeExt = originalExt;
+    let storeCt = originalCt;
     try {
       const { convertBufferToWav } = await import("@/lib/audio/convert-to-wav");
       const { ensureStereoWavForRoex, isWavBuffer } = await import("@/lib/audio/wav");
       if (!isWavBuffer(storeBuf)) {
-        const conv = await convertBufferToWav(storeBuf, `generated.${storeExt}`);
+        // 24-bit PCM: lib/audio/wav.ts + beat-detect decode 24-bit (incl. ffmpeg's extensible WAV header)
+        let conv: { buffer: Buffer };
+        try {
+          conv = await convertBufferToWav(storeBuf, `generated.${storeExt}`, { bitDepth: 24 });
+        } catch (conv24Err) {
+          console.warn("[music-gen] 24-bit WAV convert failed; retrying 16-bit", conv24Err);
+          conv = await convertBufferToWav(storeBuf, `generated.${storeExt}`);
+        }
         storeBuf = ensureStereoWavForRoex(conv.buffer);
       } else {
+        // Stereo 16/24-bit WAV passes through untouched; mono / >2ch become real stereo
         storeBuf = ensureStereoWavForRoex(storeBuf);
       }
       storeExt = "wav";
@@ -529,9 +540,26 @@ export async function tickMusicGenerationJob(jobId: string) {
     } catch (convErr) {
       console.warn("[music-gen] beat WAV convert deferred", convErr);
       // keep original; produce will try again
+      storeBuf = originalBuf;
+      storeExt = originalExt;
+      storeCt = originalCt;
     }
-    const path = beatPath(job.user_id, job.project_id, `generated-${job.kind}-${jobId.slice(0, 8)}.${storeExt}`);
+    const storeBase = `generated-${job.kind}-${jobId.slice(0, 8)}`;
+    const path = beatPath(job.user_id, job.project_id, `${storeBase}.${storeExt}`);
     await uploadBuffer(path, storeBuf, storeCt);
+
+    // Keep the untouched provider original next to the stored beat (best effort, never fails the job)
+    let originalPath: string | null = null;
+    if (storeBuf !== originalBuf && !storeBuf.equals(originalBuf)) {
+      try {
+        const safeExt = /^[a-z0-9]{2,5}$/i.test(originalExt) ? originalExt.toLowerCase() : "bin";
+        const origPath = beatPath(job.user_id, job.project_id, `${storeBase}-orig.${safeExt}`);
+        await uploadBuffer(origPath, originalBuf, originalCt);
+        originalPath = origPath;
+      } catch (origErr) {
+        console.warn("[music-gen] original beat upload skipped", origErr);
+      }
+    }
 
     // Daydream (and future providers): persist instrumental stems next to the mix
     const stemPaths: Record<string, string> = {};
@@ -595,6 +623,9 @@ export async function tickMusicGenerationJob(jobId: string) {
         kind: job.kind,
         music_generation_job_id: jobId,
         provider_prediction_id: result.providerPredictionId,
+        ...(originalPath
+          ? { original_path: originalPath, original_content_type: originalCt }
+          : {}),
         ...(Object.keys(stemPaths).length
           ? {
               stems: stemPaths,

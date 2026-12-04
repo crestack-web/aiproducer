@@ -170,10 +170,22 @@ export function normalizeChoices(choices: MurekaTask["choices"]): MurekaChoice[]
   return [choices];
 }
 
+function httpUrl(u: unknown): string | null {
+  return typeof u === "string" && u.startsWith("http") ? u : null;
+}
+
+/** Best-quality audio URL: lossless WAV/FLAC when present, else the default (MP3) url. */
 export function pickAudioUrl(choice: MurekaChoice | undefined): string | null {
   if (!choice) return null;
-  const url = choice.url || choice.wav_url || choice.flac_url;
-  return typeof url === "string" && url.startsWith("http") ? url : null;
+  return httpUrl(choice.wav_url) || httpUrl(choice.flac_url) || httpUrl(choice.url);
+}
+
+/** The default (MP3) url, used as a fallback when the lossless download fails. */
+export function pickFallbackAudioUrl(choice: MurekaChoice | undefined): string | null {
+  if (!choice) return null;
+  const best = pickAudioUrl(choice);
+  const def = httpUrl(choice.url);
+  return def && def !== best ? def : null;
 }
 
 export function isTerminalStatus(status: string | undefined): boolean {

@@ -19,6 +19,7 @@ import {
   murekaPost,
   normalizeChoices,
   pickAudioUrl,
+  pickFallbackAudioUrl,
   type MurekaTask,
 } from "./mureka-client";
 import { buildInstrumentalPrompt } from "./producer-spec";
@@ -185,6 +186,7 @@ export class MurekaMusicProvider implements MusicGenerationProvider {
         trace_id: task.trace_id,
         duration_sec: duration,
         choice_count: choices.length,
+        fallback_url: pickFallbackAudioUrl(choices[0]),
       },
     };
   }
@@ -206,9 +208,30 @@ export class MurekaMusicProvider implements MusicGenerationProvider {
         );
       }
       const ab = await res.arrayBuffer();
-      const ct = res.headers.get("content-type") || "audio/mpeg";
-      const ext = ct.includes("wav") ? "wav" : ct.includes("flac") ? "flac" : "mp3";
-      return { buffer: Buffer.from(ab), contentType: ct, extension: ext };
+      const buf = Buffer.from(ab);
+      const rawCt = (res.headers.get("content-type") || "").toLowerCase();
+      const urlPath = outputUrl.toLowerCase().split("?")[0] || "";
+      // Magic bytes first (lossless URLs are often served as octet-stream), then header/URL hints.
+      const magic = buf.length >= 12 ? buf.toString("ascii", 0, 4) : "";
+      const ext =
+        magic === "RIFF" && buf.toString("ascii", 8, 12) === "WAVE"
+          ? "wav"
+          : magic === "fLaC"
+            ? "flac"
+            : rawCt.includes("wav") || urlPath.endsWith(".wav")
+              ? "wav"
+              : rawCt.includes("flac") || urlPath.endsWith(".flac")
+                ? "flac"
+                : "mp3";
+      const ct =
+        ext === "wav"
+          ? "audio/wav"
+          : ext === "flac"
+            ? "audio/flac"
+            : rawCt.includes("audio")
+              ? rawCt.split(";")[0] || "audio/mpeg"
+              : "audio/mpeg";
+      return { buffer: buf, contentType: ct, extension: ext };
     } finally {
       clearTimeout(t);
     }
@@ -221,7 +244,20 @@ export class MurekaMusicProvider implements MusicGenerationProvider {
     while (Date.now() < deadline) {
       last = await this.pollPrediction(submitted.providerPredictionId);
       if (last.status === "succeeded" && last.outputUrl) {
-        const dl = await this.downloadOutput(last.outputUrl);
+        const fallbackUrl =
+          typeof last.metadata?.fallback_url === "string" ? String(last.metadata.fallback_url) : null;
+        let dl: { buffer: Buffer; contentType: string; extension: string };
+        try {
+          dl = await this.downloadOutput(last.outputUrl);
+          if (dl.buffer.length < 1000 && fallbackUrl) throw new Error("lossless audio too small");
+        } catch (dlErr) {
+          if (!fallbackUrl) throw dlErr;
+          console.warn(
+            "[mureka] lossless download failed; falling back to default url",
+            dlErr instanceof Error ? dlErr.message : dlErr
+          );
+          dl = await this.downloadOutput(fallbackUrl);
+        }
         const durationSec =
           typeof last.metadata?.duration_sec === "number"
             ? Number(last.metadata.duration_sec)
