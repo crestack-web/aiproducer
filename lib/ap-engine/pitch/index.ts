@@ -6,6 +6,7 @@ import { decideNoteCorrections, decideVocalPolish } from "./decision";
 import { applyPitchCorrection } from "./correction";
 import { polishTiming } from "./timing";
 import { applyFormantPreserve, selectFormantStrategy } from "./formant";
+import { gentlePitchEnabled, polishVocalLayerGentle, type GentlePolishOptions } from "./gentle";
 import type { CorrectionProfile, PitchQC, PolishResult, VocalPolishDecision } from "./types";
 
 export * from "./types";
@@ -17,7 +18,23 @@ function stabilityFromMono(mono: Float32Array, sampleRate: number): number {
   return analyzePitch(mono, sampleRate).meanStability;
 }
 
-export function polishVocalLayer(opts: {
+/**
+ * Vocal pitch polish. Gentle path by default (pitch/gentle.ts: <= 0.35 strength,
+ * <= 40 cents, vibrato + stereo preserved, stable takes skipped). AP_GENTLE_PITCH=0
+ * or any error in the gentle path falls back to the legacy behaviour below.
+ */
+export function polishVocalLayer(opts: GentlePolishOptions): PolishResult {
+  if (gentlePitchEnabled()) {
+    try {
+      return polishVocalLayerGentle(opts);
+    } catch (e) {
+      console.warn("[pitch] gentle polish failed — legacy path", e instanceof Error ? e.message : e);
+    }
+  }
+  return polishVocalLayerLegacy(opts);
+}
+
+function polishVocalLayerLegacy(opts: {
   pcm: PcmStereo;
   role: VocalRole;
   genre?: string | null;

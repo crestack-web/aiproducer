@@ -68,6 +68,16 @@ import { autoTunePolishOptions } from "@/lib/ap-engine/pitch/autotune-params";
 import type { FxAutomationDoc } from "@/lib/ap-engine/fx-automation";
 import { smartDeess } from "@/lib/ap-engine/restoration/smart-deess";
 import { runQc } from "@/lib/ap-engine/qc/checks";
+import {
+  qcActEnabled,
+  clipRatio,
+  measureQcState,
+  decideQcAction,
+  buildQualitySummary,
+  type QcActState,
+  type QcActDecision,
+  type QualitySummary,
+} from "@/lib/ap-engine/qc/act";
 import { processLeadDynamics } from "@/lib/ap-engine/production/lead-dynamics";
 import { applyVocalSpaceDry } from "@/lib/ap-engine/space/apply";
 import { addSpaceBusReturns, type SpaceSends } from "@/lib/ap-engine/space/bus";
@@ -1287,10 +1297,29 @@ export async function runFastArrangement(opts: {
     carveMaxDb = Math.min(3, duckDb * 0.5);
   }
 
+  // QC-act: keep the carved beat bus so a balance/clipping fix can re-sum without
+  // re-processing any layer (AP_QC_ACT=0 skips the copy and the whole step).
+  let beatBusForQc: PcmStereo | null = null;
+  if (qcActEnabled()) {
+    try {
+      beatBusForQc = cloneStereo(mix);
+    } catch {
+      beatBusForQc = null;
+    }
+  }
+
   // Add the vocal bus (dry layers + shared space returns) once
   for (let i = 0; i < totalSamples; i++) {
     mix.left[i]! += vocalBus.left[i] || 0;
     mix.right[i]! += vocalBus.right[i] || 0;
+  }
+  let preMixClipRatio = 0;
+  if (beatBusForQc) {
+    try {
+      preMixClipRatio = clipRatio(mix);
+    } catch {
+      preMixClipRatio = 0;
+    }
   }
 
   // --- MIX bus (pre-master): light glue only — preserve headroom; avoid pumping on vocal peaks ---
@@ -1309,7 +1338,7 @@ export async function runFastArrangement(opts: {
   }
   const mixPeak = Math.max(peakOf(mix.left), peakOf(mix.right), 1e-9);
   const mixRmsProxyDb = estimateLoudnessProxyDb(mix);
-  const mixWav = encodeStereoWav(mix);
+  let mixWav = encodeStereoWav(mix);
 
   await report("mixing"); // bus glue done — keep UI moving past 80%
   await report("mastering");
@@ -1418,11 +1447,11 @@ export async function runFastArrangement(opts: {
 
   // Strict true-peak ceiling (−1.0 dBTP) for AAC/MP3 inter-sample safety
   truePeakLimit(master, CEILING_DB, 0.35);
-  const masterPeak = Math.max(peakOf(master.left), peakOf(master.right), 1e-9);
+  let masterPeak = Math.max(peakOf(master.left), peakOf(master.right), 1e-9);
   if (masterPeak > dbToGain(-0.8)) {
     truePeakLimit(master, -1.2, 0.2);
   }
-  const masterTruePeakDbApprox = 20 * Math.log10(
+  let masterTruePeakDbApprox = 20 * Math.log10(
     Math.max(peakOf(master.left), peakOf(master.right), 1e-12)
   );
 
@@ -1432,6 +1461,108 @@ export async function runFastArrangement(opts: {
     if (master.left[i]! < -1) master.left[i] = -1;
     if (master.right[i]! > 1) master.right[i] = 1;
     if (master.right[i]! < -1) master.right[i] = -1;
+  }
+
+  // --- QC that acts (AP_QC_ACT): one bounded bus-gain fix, then re-sum + re-master ONCE ---
+  // Reuses the processed vocal bus and carved beat bus; never re-processes layers.
+  // Any failure keeps the first master unchanged.
+  let qcBefore: QcActState | null = null;
+  let qcAfter: QcActState | null = null;
+  let qcActionDecision: QcActDecision | null = null;
+  let qcActApplied = false;
+  let qcActError: string | null = null;
+  if (beatBusForQc) {
+    try {
+      const vocalLufsQc = measureIntegratedLufs(vocalBus);
+      const beatActiveLufsQc = lufsOverActiveRegions(beatBusForQc, vocalBus);
+      qcBefore = measureQcState({
+        vocalLufs: vocalLufsQc,
+        beatActiveLufs: beatActiveLufsQc,
+        preMixClipRatio,
+        master,
+      });
+      qcActionDecision = decideQcAction(qcBefore);
+      qcAfter = qcBefore;
+      if (qcActionDecision.action !== "none" && qcActionDecision.gainDb !== 0) {
+        const gLin = dbToGain(qcActionDecision.gainDb);
+        const gb = qcActionDecision.action === "beat_gain" ? gLin : 1;
+        const gv = qcActionDecision.action === "vocal_gain" ? gLin : 1;
+        const mix2: PcmStereo = {
+          left: new Float32Array(totalSamples),
+          right: new Float32Array(totalSamples),
+          sampleRate,
+        };
+        for (let i = 0; i < totalSamples; i++) {
+          mix2.left[i] = (beatBusForQc.left[i] || 0) * gb + (vocalBus.left[i] || 0) * gv;
+          mix2.right[i] = (beatBusForQc.right[i] || 0) * gb + (vocalBus.right[i] || 0) * gv;
+        }
+        const preClip2 = clipRatio(mix2);
+        // Same bus glue + safety limit as the first pass
+        compressStereo(mix2, {
+          thresholdDb: -14,
+          ratio: Math.max(1.2, Math.min(2.2, vibeDeltas.busCompressionRatio)),
+          attackMs: Math.max(10, Math.min(60, vibeDeltas.busAttackMs)),
+          releaseMs: 180,
+          makeupDb: 0.6,
+        });
+        if (Math.max(peakOf(mix2.left), peakOf(mix2.right), 1e-9) > dbToGain(-1.0)) {
+          limitStereo(mix2, -1.0);
+        }
+        const agent2 = runMasteringAgent(mix2, masterDecision, {
+          genre: opts.genre ?? null,
+          vocalSit: "forward",
+          platform: "both",
+          bpm: opts.bpm ?? null,
+          targetLufs: masterCtx.targetLufs,
+        });
+        const master2 = agent2.pcm;
+        truePeakLimit(master2, CEILING_DB, 0.35);
+        if (Math.max(peakOf(master2.left), peakOf(master2.right), 1e-9) > dbToGain(-0.8)) {
+          truePeakLimit(master2, -1.2, 0.2);
+        }
+        for (let i = 0; i < master2.left.length; i++) {
+          if (master2.left[i]! > 1) master2.left[i] = 1;
+          if (master2.left[i]! < -1) master2.left[i] = -1;
+          if (master2.right[i]! > 1) master2.right[i] = 1;
+          if (master2.right[i]! < -1) master2.right[i] = -1;
+        }
+        const after = measureQcState({
+          vocalLufs: vocalLufsQc,
+          beatActiveLufs: beatActiveLufsQc,
+          vocalGainDb: qcActionDecision.action === "vocal_gain" ? qcActionDecision.gainDb : 0,
+          beatGainDb: qcActionDecision.action === "beat_gain" ? qcActionDecision.gainDb : 0,
+          preMixClipRatio: preClip2,
+          master: master2,
+        });
+        const master2Peak = Math.max(peakOf(master2.left), peakOf(master2.right), 1e-9);
+        if (
+          Number.isFinite(after.loudnessLufs) &&
+          after.loudnessLufs > -60 &&
+          master2Peak > 0.001 &&
+          master2.left.length === master.left.length
+        ) {
+          master = master2;
+          mixWav = encodeStereoWav(mix2);
+          loudnessReport = agent2.loudness ?? loudnessReport;
+          masterSummary = agent2.summary;
+          masterSteps = [...agent2.steps.slice(0, 11), "qc_act_remaster"];
+          proxyAfterDb = agent2.after.integratedDb;
+          loudness = {
+            ...loudness,
+            afterDb: agent2.after.integratedDb,
+            totalGainDb: agent2.after.integratedDb - agent2.before.integratedDb,
+          };
+          masterPeak = master2Peak;
+          masterTruePeakDbApprox = 20 * Math.log10(master2Peak);
+          if (qcActionDecision.action === "beat_gain") beatGain = beatGain * gb;
+          qcAfter = after;
+          qcActApplied = true;
+        }
+      }
+    } catch (qcActErr) {
+      qcActError = qcActErr instanceof Error ? qcActErr.message : String(qcActErr);
+      console.warn("[fast-produce] qc act skipped", qcActError);
+    }
   }
 
   // 24-bit master (was 16-bit dithered). lib/audio/wav.ts, browsers and ffmpeg decode it;
@@ -1462,8 +1593,34 @@ export async function runFastArrangement(opts: {
     qc = null;
   }
 
+  let quality: QualitySummary | null = null;
+  if (beatBusForQc) {
+    try {
+      quality = buildQualitySummary({
+        state: qcAfter,
+        decision: qcActionDecision,
+        applied: qcActApplied,
+        loudnessLufs: finalMasterLufs,
+        truePeakDb: finalMasterTruePeakDb,
+        warnings: qc?.warnings ?? [],
+      });
+    } catch {
+      quality = null;
+    }
+  }
+
   const diagnostics: Record<string, unknown> = {
     path: "fast-space",
+    ...(beatBusForQc
+      ? {
+          qc_before: qcBefore,
+          qc_after: qcAfter,
+          qc_action: qcActionDecision
+            ? { ...qcActionDecision, applied: qcActApplied, error: qcActError }
+            : { action: "none", gainDb: 0, reasons: [], applied: false, error: qcActError },
+          quality,
+        }
+      : {}),
     ...masterLoudnessFlat,
     master_wav_bit_depth: 24,
     master_sample_rate: master.sampleRate,
