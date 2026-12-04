@@ -72,8 +72,26 @@ function modelCandidates(): string[] {
   return list.filter((v, i, a) => v && a.indexOf(v) === i);
 }
 
-function outputFormat(): string {
-  return cleanKey(process.env.ELEVENLABS_MUSIC_OUTPUT_FORMAT) || "mp3_44100_128";
+/**
+ * Output formats to try, best first. Higher formats are plan-gated on ElevenLabs
+ * (WAV/PCM 44.1 kHz needs Pro, MP3 192 kbps needs Creator); a rejected format falls
+ * through to the next one, ending at the always-available mp3_44100_128.
+ * ELEVENLABS_MUSIC_OUTPUT_FORMAT pins the first choice.
+ */
+function outputFormatCandidates(): string[] {
+  const override = cleanKey(process.env.ELEVENLABS_MUSIC_OUTPUT_FORMAT);
+  const list = override
+    ? [override, "mp3_44100_128"]
+    : ["wav_44100", "mp3_44100_192", "mp3_44100_128"];
+  return list.filter((v, i, a) => v && a.indexOf(v) === i);
+}
+
+function isRiffWav(buffer: Buffer): boolean {
+  return (
+    buffer.length >= 12 &&
+    buffer.toString("ascii", 0, 4) === "RIFF" &&
+    buffer.toString("ascii", 8, 12) === "WAVE"
+  );
 }
 
 function classifyHttpError(status: number, body: string, base: string): MusicGenerationError {
@@ -316,6 +334,7 @@ export class ElevenLabsMusicProvider implements MusicGenerationProvider {
     const musicLengthMs = Math.round(durationSec * 1000);
     const key = apiKey();
     const models = modelCandidates();
+    const formats = outputFormatCandidates();
     const usePlan = (process.env.ELEVENLABS_MUSIC_USE_COMPOSITION_PLAN || "").trim() === "1";
 
     const prompt = /instrumental|no vocals|no lyrics/i.test(req.prompt)
@@ -346,85 +365,103 @@ export class ElevenLabsMusicProvider implements MusicGenerationProvider {
           }
         }
 
-        const url = `${base}/v1/music?output_format=${encodeURIComponent(outputFormat())}`;
-        let res: Response;
-        try {
-          res = await fetch(url, {
-            method: "POST",
-            headers: {
-              "xi-api-key": key,
-              "Content-Type": "application/json",
-              Accept: "audio/mpeg, application/json",
-            },
-            body: JSON.stringify(body),
-          });
-        } catch (netErr) {
-          lastErr = new MusicGenerationError(
-            "PROVIDER_ERROR",
-            `Network error reaching ${base}: ${netErr instanceof Error ? netErr.message : String(netErr)}`,
-            { provider: "elevenlabs", retryable: true, details: { base } }
-          );
-          continue;
-        }
-
-        if (res.ok) {
-          const songId = res.headers.get("song-id") || res.headers.get("Song-Id") || `el-${Date.now()}`;
-          const contentType = res.headers.get("content-type") || "audio/mpeg";
-          const buffer = Buffer.from(await res.arrayBuffer());
-          if (buffer.length < 500) {
-            throw new MusicGenerationError(
-              "AUDIO_VALIDATION_ERROR",
-              "ElevenLabs returned empty or tiny audio",
-              { provider: "elevenlabs", details: { bytes: buffer.length, base, model } }
+        let authFailed = false;
+        for (let fi = 0; fi < formats.length; fi++) {
+          const format = formats[fi];
+          const url = `${base}/v1/music?output_format=${encodeURIComponent(format)}`;
+          let res: Response;
+          try {
+            res = await fetch(url, {
+              method: "POST",
+              headers: {
+                "xi-api-key": key,
+                "Content-Type": "application/json",
+                Accept: "audio/*, application/json",
+              },
+              body: JSON.stringify(body),
+            });
+          } catch (netErr) {
+            lastErr = new MusicGenerationError(
+              "PROVIDER_ERROR",
+              `Network error reaching ${base}: ${netErr instanceof Error ? netErr.message : String(netErr)}`,
+              { provider: "elevenlabs", retryable: true, details: { base } }
             );
+            // Network problem — move on to the next model/base.
+            break;
           }
-          const isWav =
-            contentType.includes("wav") || contentType.includes("pcm") || contentType.includes("octet");
-          const extension = isWav && !contentType.includes("mpeg") ? "wav" : "mp3";
-          return {
-            buffer,
-            contentType: contentType.includes("audio") ? contentType : "audio/mpeg",
-            extension,
-            durationSec,
-            providerPredictionId: songId,
-            model: `elevenlabs/${model}`,
-            metadata: {
-              music_length_ms: musicLengthMs,
-              force_instrumental: true,
+
+          if (res.ok) {
+            const songId = res.headers.get("song-id") || res.headers.get("Song-Id") || `el-${Date.now()}`;
+            const headerType = res.headers.get("content-type") || "audio/mpeg";
+            const buffer = Buffer.from(await res.arrayBuffer());
+            if (buffer.length < 500) {
+              throw new MusicGenerationError(
+                "AUDIO_VALIDATION_ERROR",
+                "ElevenLabs returned empty or tiny audio",
+                { provider: "elevenlabs", details: { bytes: buffer.length, base, model, output_format: format } }
+              );
+            }
+            // Trust the bytes over the header: a RIFF/WAVE file is WAV; otherwise keep the old rule.
+            const isWav =
+              isRiffWav(buffer) ||
+              ((headerType.includes("wav") || headerType.includes("pcm") || headerType.includes("octet")) &&
+                !headerType.includes("mpeg"));
+            const extension = isWav ? "wav" : "mp3";
+            const contentType = isWav
+              ? "audio/wav"
+              : headerType.includes("audio")
+                ? headerType
+                : "audio/mpeg";
+            return {
+              buffer,
+              contentType,
+              extension,
+              durationSec,
+              providerPredictionId: songId,
+              model: `elevenlabs/${model}`,
+              metadata: {
+                music_length_ms: musicLengthMs,
+                force_instrumental: true,
+                base,
+                model,
+                output_format: format,
+                song_id: songId,
+                keyLen: key.length,
+                keyLast4: key.slice(-4),
+              },
+            };
+          }
+
+          const errBody = await readErrorBody(res);
+          console.error(
+            "[elevenlabs-music]",
+            JSON.stringify({
+              status: res.status,
+              body: errBody.slice(0, 300),
               base,
               model,
-              song_id: songId,
+              output_format: format,
               keyLen: key.length,
               keyLast4: key.slice(-4),
-            },
-          };
-        }
+              music_length_ms: musicLengthMs,
+            })
+          );
+          lastErr = classifyHttpError(res.status, errBody, base);
 
-        const errBody = await readErrorBody(res);
-        console.error(
-          "[elevenlabs-music]",
-          JSON.stringify({
-            status: res.status,
-            body: errBody.slice(0, 300),
-            base,
-            model,
-            keyLen: key.length,
-            keyLast4: key.slice(-4),
-            music_length_ms: musicLengthMs,
-          })
-        );
-        lastErr = classifyHttpError(res.status, errBody, base);
-
-        // Auth on this base — try next base (region). Don't keep trying models on same base if 401.
-        if (res.status === 401) break;
-        // 403 might be model-specific — try next model
-        if (res.status === 403) continue;
-        // Other hard errors — still try other models/bases once
-        if (res.status >= 500) continue;
-        if (res.status === 422 || res.status === 400) {
-          // invalid request for this model — try next model
-          continue;
+          // Auth on this base — try next base (region). Don't keep trying models on same base if 401.
+          if (res.status === 401) {
+            authFailed = true;
+            break;
+          }
+          // Plan-gated format (WAV/PCM 44.1k needs Pro, MP3 192 needs Creator) is rejected with a
+          // 4xx — step down to the next format on the same model before trying another model.
+          if ((res.status === 400 || res.status === 403 || res.status === 422) && fi < formats.length - 1) {
+            continue;
+          }
+          // Anything else (or out of formats) — try the next model, as before.
+          break;
         }
+        if (authFailed) break;
       }
     }
 
