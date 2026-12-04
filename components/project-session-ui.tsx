@@ -757,7 +757,11 @@ export default function ProjectDetailPage() {
       try {
         const res = await fetch(
           `/api/recording-tasks/${taskId}/recordings/${recordingId}/select`,
-          { method: "POST" }
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ reset_console_clips: true }),
+          }
         );
         if (!res.ok) {
           const j = await res.json().catch(() => ({}));
@@ -1930,6 +1934,8 @@ export default function ProjectDetailPage() {
         );
         await fetch(`/api/recording-tasks/${task.id}/recordings/${j.recording.id}/select`, {
           method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ reset_console_clips: true }),
         }).catch(() => undefined);
         void loadTaskTakes(task.id);
         const rec = await fetchProducerRecommendation(task.id, j.recording.id);
@@ -2478,6 +2484,8 @@ export default function ProjectDetailPage() {
       if (j.recording.audio_url) setLocalBlobUrl(j.recording.audio_url);
       await fetch(`/api/recording-tasks/${current.id}/recordings/${j.recording.id}/select`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reset_console_clips: true }),
       }).catch(() => undefined);
       void loadTaskTakes(current.id);
       const rec = await fetchProducerRecommendation(current.id, j.recording.id);
