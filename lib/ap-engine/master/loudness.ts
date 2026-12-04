@@ -1,6 +1,12 @@
-import { applyGainStereo, dbToGain, peakOf, rmsOf, stereoToMono, limitStereo, cloneStereo } from "../dsp";
+import { applyGainStereo, dbToGain, peakOf, rmsOf, stereoToMono } from "../dsp";
 import type { PcmStereo } from "../types";
 import { measureIntegratedLufs, truePeakLinear } from "./lufs";
+import {
+  DEFAULT_MASTER_TARGET_LUFS,
+  masterToLoudnessTarget,
+  truePeakLimitLookahead,
+  type MasterLoudnessReport,
+} from "./master-loudness";
 
 /**
  * Integrated loudness in LUFS (ITU-R BS.1770-4, gated).
@@ -15,17 +21,14 @@ function truePeakApprox(pcm: PcmStereo): number {
 }
 
 /**
- * True-peak limiter: lookahead limiting toward the ceiling, then a final
- * 4x-oversampled true-peak check so nothing exceeds the ceiling after encoding.
+ * True-peak limiter: inter-sample-aware lookahead limiter (3 ms lookahead, 80 ms
+ * release) verified with the 4x-oversampled meter. Previously a 2 ms sample-peak
+ * limiter followed by scaling the WHOLE song down on any inter-sample over.
+ * `marginDb` is kept for call compatibility (the new limiter targets the ceiling exactly).
  */
 export function truePeakLimit(pcm: PcmStereo, ceilingDb = -1, marginDb = 0.5): void {
-  const target = ceilingDb - Math.max(0, marginDb * 0.25);
-  limitStereo(pcm, target);
-  const ceil = dbToGain(ceilingDb);
-  const tp = truePeakLinear(pcm);
-  if (tp > ceil && tp > 1e-9) {
-    applyGainStereo(pcm, ceil / tp);
-  }
+  void marginDb;
+  truePeakLimitLookahead(pcm, ceilingDb);
 }
 
 /**
@@ -57,6 +60,8 @@ export type LoudnessNormalizeResult = {
   targetDb: number;
   passes: number;
   totalGainDb: number;
+  /** Full mastering-loudness report (target, true peak, limiter GR, capping). */
+  report?: MasterLoudnessReport;
 };
 
 /**
@@ -73,36 +78,19 @@ export function normalizeToStreamingTarget(
   ceilingDb = -1.0,
   marginDb = 0.35
 ): LoudnessNormalizeResult {
-  // Measured in real LUFS. Clamp to a sane streaming range: louder than -8 only adds
-  // distortion (platforms turn it down), quieter than -14 sounds weak next to releases.
-  const target = Math.max(-14, Math.min(-8, Number.isFinite(targetLufs) ? targetLufs : -11));
-  const beforeDb = measureIntegratedLufs(pcm);
-  let totalGainDb = 0;
-  let passes = 0;
-  const maxPasses = 5;
-  const maxTotalBoostDb = 14;
-
-  for (let i = 0; i < maxPasses; i++) {
-    const cur = i === 0 ? beforeDb : measureIntegratedLufs(pcm);
-    if (cur <= -69) break; // silence
-    const err = target - cur;
-    if (Math.abs(err) < 0.3) break;
-    let step = Math.max(-8, Math.min(8, err));
-    if (totalGainDb + step > maxTotalBoostDb) step = maxTotalBoostDb - totalGainDb;
-    if (Math.abs(step) < 0.1) break;
-    applyGainStereo(pcm, dbToGain(step));
-    totalGainDb += step;
-    truePeakLimit(pcm, ceilingDb, marginDb);
-    passes++;
-  }
-
-  truePeakLimit(pcm, ceilingDb, marginDb);
-
+  // Measured in real LUFS (BS.1770-4). Commercial range: -14 (very dynamic) to -7.5.
+  void marginDb;
+  const target = Math.max(
+    -14,
+    Math.min(-7.5, Number.isFinite(targetLufs) ? targetLufs : DEFAULT_MASTER_TARGET_LUFS)
+  );
+  const report = masterToLoudnessTarget(pcm, target, ceilingDb);
   return {
-    beforeDb,
-    afterDb: measureIntegratedLufs(pcm),
+    beforeDb: report.beforeLufs,
+    afterDb: report.afterLufs,
     targetDb: target,
-    passes,
-    totalGainDb,
+    passes: report.passes,
+    totalGainDb: report.gainDb,
+    report,
   };
 }

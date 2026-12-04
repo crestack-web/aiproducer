@@ -796,7 +796,12 @@ export function bandEnergy(buf: Float32Array, sampleRate: number, lo: number, hi
   return rmsOf(tmp);
 }
 
-export function encodeStereoWav(s: PcmStereo): Buffer {
+/**
+ * PCM WAV encoder. Default 16-bit with TPDF dither (unchanged for all existing callers);
+ * pass bitDepth 24 for the final master (no dither needed at 24-bit).
+ */
+export function encodeStereoWav(s: PcmStereo, bitDepth: 16 | 24 = 16): Buffer {
+  if (bitDepth === 24) return encodeStereoWav24(s);
   const channels = 2;
   const bits = 16;
   const block = (channels * bits) / 8;
@@ -824,6 +829,41 @@ export function encodeStereoWav(s: PcmStereo): Buffer {
       const v = c < 0 ? Math.round(c * 32768) : Math.round(c * 32767);
       buf.writeInt16LE(Math.max(-32768, Math.min(32767, v)), o);
       o += 2;
+    }
+  }
+  return buf;
+}
+
+/** 24-bit PCM stereo WAV (plain RIFF / WAVE_FORMAT_PCM — decoded by lib/audio/wav.ts, browsers, ffmpeg). */
+function encodeStereoWav24(s: PcmStereo): Buffer {
+  const channels = 2;
+  const bits = 24;
+  const bytes = 3;
+  const block = channels * bytes;
+  const frames = Math.min(s.left.length, s.right.length);
+  const dataSize = frames * block;
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write("RIFF", 0);
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write("WAVE", 8);
+  buf.write("fmt ", 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(channels, 22);
+  buf.writeUInt32LE(s.sampleRate, 24);
+  buf.writeUInt32LE(s.sampleRate * block, 28);
+  buf.writeUInt16LE(block, 32);
+  buf.writeUInt16LE(bits, 34);
+  buf.write("data", 36);
+  buf.writeUInt32LE(dataSize, 40);
+  let o = 44;
+  for (let i = 0; i < frames; i++) {
+    for (let c = 0; c < 2; c++) {
+      const x = c === 0 ? s.left[i] || 0 : s.right[i] || 0;
+      const cl = Math.max(-1, Math.min(1, x));
+      const v = Math.max(-8388608, Math.min(8388607, cl < 0 ? Math.round(cl * 8388608) : Math.round(cl * 8388607)));
+      buf.writeIntLE(v, o, 3);
+      o += 3;
     }
   }
   return buf;
