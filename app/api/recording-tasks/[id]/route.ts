@@ -56,7 +56,57 @@ const ConsoleClipSchema = z.object({
   offset_ms: z.number().min(0).optional(),
 });
 
+/** Planner task types (lowercase, see lib/production-planner.ts toDbTaskType). */
+const RELABEL_TASK_TYPES = [
+  "lead",
+  "double",
+  "high_harmony",
+  "low_harmony",
+  "background",
+  "call_response",
+  "adlib",
+  "hum",
+  "chant",
+  "whisper",
+  "texture",
+  "spoken",
+  "transition",
+  "sustain",
+  "emotional_take",
+  "intro_vocal",
+  "outro_vocal",
+] as const;
+
+const RELABEL_ROLE_NAMES: Record<string, string> = {
+  lead: "Lead",
+  double: "Double",
+  high_harmony: "Harmony",
+  low_harmony: "Low harmony",
+  background: "Background",
+  call_response: "Call & response",
+  adlib: "Adlib",
+  hum: "Hum",
+  chant: "Chant",
+  whisper: "Whisper",
+  texture: "Texture",
+  spoken: "Spoken",
+  transition: "Transition",
+  sustain: "Sustain",
+  emotional_take: "Emotional take",
+  intro_vocal: "Intro vocal",
+  outro_vocal: "Outro vocal",
+};
+
+/** Keys that make up a "What is this take?" relabel request. */
+const RELABEL_KEYS = new Set(["type", "section_label", "vocal_scope", "title"]);
+
 const PatchSchema = z.object({
+  /** Relabel: what this take is (planner type). */
+  type: z.enum(RELABEL_TASK_TYPES).optional(),
+  /** Relabel: section the take belongs to (metadata.section_label). */
+  section_label: z.string().trim().max(60).nullable().optional(),
+  /** Relabel: whole song in one take vs one section (metadata.vocal_scope). */
+  vocal_scope: z.enum(["full_song", "section"]).optional(),
   start_ms: z.number().min(0).optional(),
   end_ms: z.number().min(0).optional(),
   status: z.enum(["completed", "pending", "skipped", "cancelled"]).optional(),
@@ -105,6 +155,17 @@ export async function PATCH(req: Request, ctx: Ctx) {
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
   }
+
+  // "What is this take?" — a request carrying only relabel fields (plus optional title).
+  // Relabel is allowed on any part the user can edit, including Booth parts that are
+  // otherwise locked after Open in Console (it changes no audio or clip placement).
+  const hasRelabelFields =
+    parsed.data.type !== undefined ||
+    parsed.data.section_label !== undefined ||
+    parsed.data.vocal_scope !== undefined;
+  const isRelabelOnly =
+    hasRelabelFields &&
+    Object.entries(parsed.data).every(([k, v]) => v === undefined || RELABEL_KEYS.has(k));
 
   const service = createServiceClient();
   type TaskRow = {
@@ -157,8 +218,8 @@ export async function PATCH(req: Request, ctx: Ctx) {
   }
 
   // Ownership: once Console owns a song, Booth parts are frozen; Console clip
-  // edits only ever touch Console-owned parts.
-  {
+  // edits only ever touch Console-owned parts. Relabel-only requests skip the lock.
+  if (!isRelabelOnly) {
     const editMode = normalizeEditMode((project as { edit_mode?: string | null }).edit_mode);
     const { data: srcRow } = await service
       .from("recording_tasks")
@@ -233,6 +294,37 @@ export async function PATCH(req: Request, ctx: Ctx) {
   if (parsed.data.metadata && typeof parsed.data.metadata === "object") {
     Object.assign(prevMeta, parsed.data.metadata);
     patch.metadata = prevMeta;
+  }
+
+  // Relabel ("What is this take?"): type column + section_label / vocal_scope / role_user_set.
+  if (hasRelabelFields) {
+    const nextType =
+      parsed.data.type ?? (typeof task.type === "string" && task.type ? task.type.toLowerCase() : "lead");
+    if (parsed.data.type !== undefined) patch.type = parsed.data.type;
+    if (parsed.data.section_label !== undefined) {
+      if (parsed.data.section_label === null || parsed.data.section_label === "") {
+        delete prevMeta.section_label;
+      } else {
+        prevMeta.section_label = parsed.data.section_label;
+      }
+    }
+    if (parsed.data.vocal_scope !== undefined) prevMeta.vocal_scope = parsed.data.vocal_scope;
+    prevMeta.role_user_set = true;
+    prevMeta.role_user_set_at = new Date().toISOString();
+    patch.metadata = prevMeta;
+
+    if (parsed.data.title === undefined) {
+      const roleName = RELABEL_ROLE_NAMES[nextType] || "Vocal";
+      const scope =
+        parsed.data.vocal_scope ?? (typeof prevMeta.vocal_scope === "string" ? prevMeta.vocal_scope : undefined);
+      const section =
+        typeof prevMeta.section_label === "string" && prevMeta.section_label.trim()
+          ? prevMeta.section_label.trim()
+          : "";
+      const autoTitle =
+        scope === "full_song" ? `Full song - ${roleName}` : section ? `${section} ${roleName}` : roleName;
+      patch.title = autoTitle.slice(0, 80);
+    }
   }
 
   if (patch.start_ms != null && patch.end_ms != null && (patch.end_ms as number) <= (patch.start_ms as number)) {
