@@ -51,6 +51,8 @@ export function BoothPlanStep({
   onAddLayer?: (leadId: string, taskType: string, hint: string) => void;
   /** Lead id currently creating a layer (disables its chips). */
   addingLayer?: string | null;
+  /** When provided, recorded parts offer "What is this take?" (relabel what the take really is). */
+  onRelabelPart?: (id: string) => void;
 }) {
   const [openLayersFor, setOpenLayersFor] = useState<string | null>(null);
   const groups = groupBoothParts(parts);
@@ -121,6 +123,19 @@ export function BoothPlanStep({
                 <span className="bx-part-len">{fmtSeconds(g.durationSec)}</span>
               </button>
 
+              {onRelabelPart && g.state === "done" ? (
+                <button
+                  type="button"
+                  className="bx-addlayer-toggle"
+                  style={{ display: "block" }}
+                  disabled={busy}
+                  aria-label={`What is this take? ${g.label}`}
+                  onClick={() => onRelabelPart(g.id)}
+                >
+                  What is this take?
+                </button>
+              ) : null}
+
               {g.layers.length > 0 ? (
                 <ul className="bx-layers" aria-label={`Layers for ${g.label}`}>
                   {g.layers.map((l) => (
@@ -139,6 +154,18 @@ export function BoothPlanStep({
                           {l.state === "done" ? "Recorded" : l.state === "skipped" ? "Skipped" : "Tap to record"}
                         </span>
                       </button>
+                      {onRelabelPart && l.state === "done" ? (
+                        <button
+                          type="button"
+                          className="bx-addlayer-toggle"
+                          style={{ display: "block", margin: "2px 0 4px 36px", fontSize: 12 }}
+                          disabled={busy}
+                          aria-label={`What is this take? ${LAYER_LABEL[l.kind ?? "lead"]} for ${g.label}`}
+                          onClick={() => onRelabelPart(l.id)}
+                        >
+                          What is this take?
+                        </button>
+                      ) : null}
                     </li>
                   ))}
                 </ul>
