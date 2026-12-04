@@ -47,8 +47,45 @@ type TaskRow = {
     section_label?: string;
     section_id?: string;
     track_fx?: Record<string, number>;
+    console_clips?: unknown;
   } | null;
 };
+
+type ConsoleClip = { recordingId: string; startMs: number; endMs: number; offsetMs: number };
+
+/**
+ * Console clips (split / trimmed / moved / deleted regions) for a task, when they are
+ * usable for Produce. Returns null to fall back to automatic take selection.
+ * Only used when every clip points at a saved take that is still selected, so a take
+ * picked later in Booth (which deselects the clip takes) wins over stale clips.
+ */
+function consoleClipsForTask(task: TaskRow, recById: Map<string, RecRow>): ConsoleClip[] | null {
+  const raw = (task.metadata as { console_clips?: unknown } | null | undefined)?.console_clips;
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const out: ConsoleClip[] = [];
+  for (const c of raw as Array<Record<string, unknown>>) {
+    const rid = typeof c.recording_id === "string" && c.recording_id ? c.recording_id : null;
+    if (!rid) return null;
+    const rec = recById.get(rid);
+    if (!rec || rec.task_id !== task.id || rec.is_selected !== true || !pickPath(rec)) return null;
+    const startMs = Math.max(0, Number(c.start_ms) || 0);
+    const endMs = Math.max(0, Number(c.end_ms) || 0);
+    if (!(endMs > startMs)) return null;
+    out.push({ recordingId: rid, startMs, endMs, offsetMs: Math.max(0, Number(c.offset_ms) || 0) });
+  }
+  return out.sort((a, b) => a.startMs - b.startMs);
+}
+
+function slicePcm<P extends { left: Float32Array; right: Float32Array; sampleRate: number }>(
+  pcm: P,
+  offsetMs: number,
+  durationMs: number
+): P {
+  const sr = pcm.sampleRate;
+  const a = Math.min(pcm.left.length, Math.max(0, Math.round((offsetMs / 1000) * sr)));
+  const b = Math.min(pcm.left.length, a + Math.max(0, Math.round((durationMs / 1000) * sr)));
+  return { ...pcm, left: pcm.left.slice(a, b), right: pcm.right.slice(a, b) };
+}
 
 export type PlacementLog = {
   taskId: string;
@@ -73,6 +110,65 @@ function pickPath(rec: RecRow): string | null {
     if (isStoragePath(s) || s.startsWith("http://") || s.startsWith("https://")) return s;
   }
   return null;
+}
+
+
+function buildTrackFx(task: TaskRow): ApVocalLayerInput["trackFx"] {
+  const fxRaw =
+      (task.track_fx && typeof task.track_fx === "object" ? task.track_fx : null) ||
+    (task.metadata?.track_fx && typeof task.metadata.track_fx === "object"
+      ? task.metadata.track_fx
+      : null);
+  if (!fxRaw) return null;
+  return {
+      // Keep every numeric Track FX value (detailed editor knobs: compressor attack,
+      // reverb decay, delay time, limiter ceiling, gate hold, …). The explicit list
+      // below used to be the whole object, so Produce never saw those settings.
+      ...Object.fromEntries(
+        Object.entries(fxRaw as Record<string, unknown>)
+          .map(([k, v]) => [k, Number(v)] as const)
+          .filter(([, v]) => Number.isFinite(v))
+      ),
+      gainDb: Number(fxRaw.gainDb) || 0,
+      pan: Number(fxRaw.pan) || 0,
+      eqLowDb: Number(fxRaw.eqLowDb) || 0,
+      eqMidDb: Number(fxRaw.eqMidDb) || 0,
+      eqHighDb: Number(fxRaw.eqHighDb) || 0,
+      compress: Number(fxRaw.compress) || 0,
+      reverb: Number(fxRaw.reverb) || 0,
+      delay: Number(fxRaw.delay) || 0,
+      saturation: Number(fxRaw.saturation) || 0,
+      width: Number(fxRaw.width) || 0,
+      air: Number(fxRaw.air) || 0,
+      rotorMix: Number(fxRaw.rotorMix) || 0,
+      rotorSpeed: Number(fxRaw.rotorSpeed) || 0,
+      rotorDepth: Number(fxRaw.rotorDepth) || 0,
+      rotorWarmth: Number(fxRaw.rotorWarmth) || 0,
+      rotorFast: Number(fxRaw.rotorFast) || 0,
+      springMix: Number(fxRaw.springMix) || 0,
+      springDelay: Number(fxRaw.springDelay) || 0,
+      springTension: Number(fxRaw.springTension) || 0,
+      springDamp: Number(fxRaw.springDamp) || 0,
+      springMod: Number(fxRaw.springMod) || 0,
+      deEss: Number(fxRaw.deEss) || 0,
+      autoTuneEnabled: Number(fxRaw.autoTuneEnabled) || 0,
+      autoTuneAmount: Number(fxRaw.autoTuneAmount) || 0,
+      autoTuneMode: Number(fxRaw.autoTuneMode) || 0,
+      gate: Number(fxRaw.gate) || 0,
+      noiseReduce: Number(fxRaw.noiseReduce) || 0,
+      phraseCleanup: Number(fxRaw.phraseCleanup) || 0,
+      voiceChanger: Number(fxRaw.voiceChanger) || 0,
+      voicePitchSemis: Number(fxRaw.voicePitchSemis) || 0,
+      voiceCharacter: Number(fxRaw.voiceCharacter) || 0,
+      highPassHz: Number(fxRaw.highPassHz) || 0,
+      lowPassHz: Number(fxRaw.lowPassHz) || 0,
+      limiter: Number(fxRaw.limiter) || 0,
+      chorus: Number(fxRaw.chorus) || 0,
+      telephone: Number(fxRaw.telephone) || 0,
+      doubler: Number(fxRaw.doubler) || 0,
+      slapDelay: Number(fxRaw.slapDelay) || 0,
+      plateReverb: Number(fxRaw.plateReverb) || 0,
+  };
 }
 
 export async function collectVocalsForProduce(
@@ -228,6 +324,8 @@ export async function collectVocalsForProduce(
     if (!byTask.has(tid)) byTask.set(tid, [t]);
   }
 
+  const recById = new Map(recordings.map((r) => [r.id, r]));
+
   for (const [tid, recs] of byTask) {
     const task =
       taskById.get(tid) ||
@@ -266,6 +364,56 @@ export async function collectVocalsForProduce(
       (isChoirLayer ? "Choir background" : null) ||
       task.type ||
       null;
+
+    // Console clips are what the artist hears in the Console: split pieces, trims, moves,
+    // and deleted regions. Render exactly those instead of auto-picking one take per task,
+    // which dropped half of a split and could bring back a deleted piece or old take.
+    const clips = taskById.has(tid) ? consoleClipsForTask(task, recById) : null;
+    if (clips) {
+      const taskType = isChoirLayer
+        ? taskMeta.choir_role === "double"
+          ? "double"
+          : "background"
+        : task.type;
+      const trackFx = buildTrackFx(task);
+      let pushed = 0;
+      for (const clip of clips) {
+        const rec = recById.get(clip.recordingId)!;
+        const path = pickPath(rec)!;
+        try {
+          const buffer = await downloadStorageOrUrl(path);
+          const norm = await normalizeToInternalPcm(buffer, path);
+          const piece = slicePcm(norm.pcm, clip.offsetMs, clip.endMs - clip.startMs);
+          if (piece.left.length === 0) {
+            diagnostics.push(`console_clip_empty task=${tid} rec=${rec.id}`);
+            continue;
+          }
+          vocals.push({
+            buffer: encodeStereoWav(piece),
+            pathHint: `${path}#clip${clip.offsetMs}-${clip.endMs - clip.startMs}`,
+            taskType,
+            sectionLabel,
+            startMs: clip.startMs,
+            taskId: task.id,
+            trackFx,
+          });
+          placementLog.push({
+            taskId: task.id,
+            type: String(task.type || ""),
+            startMs: clip.startMs,
+            path,
+            title: task.title,
+          });
+          pushed++;
+        } catch (e) {
+          diagnostics.push(
+            `console_clip_fail task=${tid} rec=${rec.id}: ${e instanceof Error ? e.message : String(e)}`
+          );
+        }
+      }
+      diagnostics.push(`console_clips task=${tid} clips=${clips.length} rendered=${pushed}`);
+      if (pushed > 0) continue;
+    }
 
     type Cand = { rec: RecRow; path: string; pcm: Awaited<ReturnType<typeof normalizeToInternalPcm>>["pcm"]; buffer: Buffer };
     const loaded: Cand[] = [];
@@ -337,11 +485,6 @@ export async function collectVocalsForProduce(
 
     diagnostics.push(`comp task=${tid} ${compNote} candidates=${loaded.length}`);
 
-    const fxRaw =
-      (task.track_fx && typeof task.track_fx === "object" ? task.track_fx : null) ||
-      (task.metadata?.track_fx && typeof task.metadata.track_fx === "object"
-        ? task.metadata.track_fx
-        : null);
     vocals.push({
       buffer: chosen.buffer,
       pathHint: chosen.path,
@@ -354,57 +497,7 @@ export async function collectVocalsForProduce(
       sectionLabel,
       startMs,
       taskId: task.id,
-      trackFx: fxRaw
-        ? {
-            // Keep every numeric Track FX value (detailed editor knobs: compressor attack,
-            // reverb decay, delay time, limiter ceiling, gate hold, …). The explicit list
-            // below used to be the whole object, so Produce never saw those settings.
-            ...Object.fromEntries(
-              Object.entries(fxRaw as Record<string, unknown>)
-                .map(([k, v]) => [k, Number(v)] as const)
-                .filter(([, v]) => Number.isFinite(v))
-            ),
-            gainDb: Number(fxRaw.gainDb) || 0,
-            pan: Number(fxRaw.pan) || 0,
-            eqLowDb: Number(fxRaw.eqLowDb) || 0,
-            eqMidDb: Number(fxRaw.eqMidDb) || 0,
-            eqHighDb: Number(fxRaw.eqHighDb) || 0,
-            compress: Number(fxRaw.compress) || 0,
-            reverb: Number(fxRaw.reverb) || 0,
-            delay: Number(fxRaw.delay) || 0,
-            saturation: Number(fxRaw.saturation) || 0,
-            width: Number(fxRaw.width) || 0,
-            air: Number(fxRaw.air) || 0,
-            rotorMix: Number(fxRaw.rotorMix) || 0,
-            rotorSpeed: Number(fxRaw.rotorSpeed) || 0,
-            rotorDepth: Number(fxRaw.rotorDepth) || 0,
-            rotorWarmth: Number(fxRaw.rotorWarmth) || 0,
-            rotorFast: Number(fxRaw.rotorFast) || 0,
-            springMix: Number(fxRaw.springMix) || 0,
-            springDelay: Number(fxRaw.springDelay) || 0,
-            springTension: Number(fxRaw.springTension) || 0,
-            springDamp: Number(fxRaw.springDamp) || 0,
-            springMod: Number(fxRaw.springMod) || 0,
-            deEss: Number(fxRaw.deEss) || 0,
-            autoTuneEnabled: Number(fxRaw.autoTuneEnabled) || 0,
-            autoTuneAmount: Number(fxRaw.autoTuneAmount) || 0,
-            autoTuneMode: Number(fxRaw.autoTuneMode) || 0,
-            gate: Number(fxRaw.gate) || 0,
-            noiseReduce: Number(fxRaw.noiseReduce) || 0,
-            phraseCleanup: Number(fxRaw.phraseCleanup) || 0,
-            voiceChanger: Number(fxRaw.voiceChanger) || 0,
-            voicePitchSemis: Number(fxRaw.voicePitchSemis) || 0,
-            voiceCharacter: Number(fxRaw.voiceCharacter) || 0,
-            highPassHz: Number(fxRaw.highPassHz) || 0,
-            lowPassHz: Number(fxRaw.lowPassHz) || 0,
-            limiter: Number(fxRaw.limiter) || 0,
-            chorus: Number(fxRaw.chorus) || 0,
-            telephone: Number(fxRaw.telephone) || 0,
-            doubler: Number(fxRaw.doubler) || 0,
-            slapDelay: Number(fxRaw.slapDelay) || 0,
-            plateReverb: Number(fxRaw.plateReverb) || 0,
-          }
-        : null,
+      trackFx: buildTrackFx(task),
     });
     placementLog.push({
       taskId: task.id,
