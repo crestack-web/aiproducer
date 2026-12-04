@@ -5,6 +5,7 @@
 import {
   cloneStereo,
   addReverbStereo,
+  addDelayStereo,
   applyGainStereo,
   dbToGain,
   applyBiquadInPlace,
@@ -117,36 +118,43 @@ export function planMusicalSpace(
   return { earlyMs, earlyWet, shortWet, longWet, delayMs, delayWet, throwWet, notes };
 }
 
-/** Simple early-reflection tap (short pre-delay echo, filtered). */
-function addEarlyReflections(s: PcmStereo, delayMs: number, wet: number): void {
+/**
+ * Simple early-reflection taps (short pre-delay echo). Only the reflections are
+ * low-passed — the dry vocal stays full-band so ER no longer dulls the whole take.
+ */
+export function addEarlyReflections(s: PcmStereo, delayMs: number, wet: number): void {
   if (wet < 0.02) return;
   const d = Math.max(1, Math.floor((delayMs / 1000) * s.sampleRate));
-  const n = s.left.length;
+  const n = Math.min(s.left.length, s.right.length);
+  if (n <= d) return;
   const wetG = wet * 0.7;
-  for (let i = n - 1; i >= d; i--) {
-    s.left[i] = (s.left[i] || 0) + (s.left[i - d] || 0) * wetG * 0.55;
-    s.right[i] = (s.right[i] || 0) + (s.right[i - d] || 0) * wetG * 0.45;
+  const erL = new Float32Array(n);
+  const erR = new Float32Array(n);
+  for (let i = d; i < n; i++) {
+    erL[i] = (s.left[i - d] || 0) * wetG * 0.55;
+    erR[i] = (s.right[i - d] || 0) * wetG * 0.45;
   }
-  // Soft lowpass on the whole to glue ER (gentle)
-  applyBiquadInPlace(s.left, "lowpass", 7000, s.sampleRate, 0, 0.7);
-  applyBiquadInPlace(s.right, "lowpass", 7000, s.sampleRate, 0, 0.7);
+  // Soft lowpass on the reflections only (gentle glue)
+  applyBiquadInPlace(erL, "lowpass", 7000, s.sampleRate, 0, 0.7);
+  applyBiquadInPlace(erR, "lowpass", 7000, s.sampleRate, 0, 0.7);
+  for (let i = 0; i < n; i++) {
+    s.left[i] = (s.left[i] || 0) + erL[i]!;
+    s.right[i] = (s.right[i] || 0) + erR[i]!;
+  }
 }
 
-function addTempoDelay(s: PcmStereo, delayMs: number, wet: number, feedback = 0.28): void {
+/**
+ * Tempo delay bed: filtered ping-pong (HPF 300 Hz / LPF 5 kHz) via dsp.addDelayStereo,
+ * locked to a 1/8 note when bpm is known (otherwise delayMs). Replaces the old
+ * unfiltered in-place recursive copy that smeared full-range energy.
+ */
+function addTempoDelay(s: PcmStereo, delayMs: number, wet: number, bpm?: number | null): void {
   if (wet < 0.02) return;
-  const d = Math.max(1, Math.floor((delayMs / 1000) * s.sampleRate));
-  const n = s.left.length;
-  const fb = Math.min(0.45, feedback);
-  for (let i = d; i < n; i++) {
-    const dl = (s.left[i - d] || 0) * wet;
-    const dr = (s.right[i - d] || 0) * wet;
-    s.left[i] = (s.left[i] || 0) + dl;
-    s.right[i] = (s.right[i] || 0) + dr;
-    // light feedback into buffer
-    if (i + d < n) {
-      s.left[i] += dl * fb * 0.5;
-      s.right[i] += dr * fb * 0.5;
-    }
+  try {
+    // addDelayStereo mixes echoes at 0.5 * send; scale so levels stay close to before.
+    addDelayStereo(s, Math.min(0.25, wet * 1.6), delayMs, bpm ?? null);
+  } catch {
+    /* delay is optional — leave dry on failure */
   }
 }
 
@@ -224,8 +232,9 @@ export function applyMusicalSpace(
   // 3. Long tail (selective)
   if (plan.longWet > 0.02) addReverbStereo(out, plan.longWet);
 
-  // 4. Tempo-synced delay bed
-  if (plan.delayWet > 0.02) addTempoDelay(out, plan.delayMs, plan.delayWet, 0.3);
+  // 4. Tempo-synced delay bed (plan.delayMs is already derived from the real bpm:
+  //    1/8 note, or 1/4 for bridge/outro/adlib) — filtered ping-pong
+  if (plan.delayWet > 0.02) addTempoDelay(out, plan.delayMs, plan.delayWet, null);
 
   // 5. Delay throws on phrase ends
   const thrown = applyDelayThrows(out, plan.delayMs, plan.throwWet);

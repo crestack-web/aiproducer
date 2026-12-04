@@ -453,7 +453,8 @@ export async function collectVocalsForProduce(
             continue;
           }
           vocals.push({
-            buffer: encodeStereoWav(piece),
+            // 24-bit intermediate: no extra quantization before restoration/mix
+            buffer: encodeStereoWav(piece, 24),
             pathHint: `${path}#clip${clip.offsetMs}-${clip.endMs - clip.startMs}`,
             taskType,
             sectionLabel,
@@ -533,7 +534,7 @@ export async function collectVocalsForProduce(
             450
           );
           if (stitched.switches >= 1) {
-            const wavBuf = encodeStereoWav(stitched.pcm);
+            const wavBuf = encodeStereoWav(stitched.pcm, 24);
             chosen = {
               ...chosen,
               pcm: stitched.pcm,

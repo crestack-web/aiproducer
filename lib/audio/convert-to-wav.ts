@@ -101,8 +101,12 @@ export async function ffmpegAvailable(): Promise<boolean> {
 
 export async function convertBufferToWav(
   input: Buffer,
-  pathHint?: string
+  pathHint?: string,
+  opts?: { bitDepth?: 16 | 24 }
 ): Promise<{ buffer: Buffer; converted: boolean; method: string }> {
+  // Default stays 16-bit (RoEx / upload callers). The Produce engine passes 24 —
+  // lib/audio/wav.ts decodeWav/decodeWavStereo both decode 24-bit PCM.
+  const pcmCodec = opts?.bitDepth === 24 ? "pcm_s24le" : "pcm_s16le";
   if (isWavBuffer(input)) {
     return { buffer: input, converted: false, method: "already_wav" };
   }
@@ -160,7 +164,7 @@ export async function convertBufferToWav(
       "-ar",
       "44100",
       "-c:a",
-      "pcm_s16le",
+      pcmCodec,
       outPath,
     ]);
     const out = await readFile(outPath);

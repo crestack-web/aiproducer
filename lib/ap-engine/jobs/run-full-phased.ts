@@ -152,7 +152,8 @@ export async function runFullProduceWithCheckpoints(opts: {
             );
             console.warn("[ap-tick] restore DSP failed, using normalized PCM", idx, re);
           }
-          const wav = encodeStereoWav(pcm);
+          // 24-bit intermediate (lib/audio/wav.ts decodes 24-bit PCM) — no 16-bit requantize
+          const wav = encodeStereoWav(pcm, 24);
           const storagePath = restoredLayerPath(userId, projectId, jobId, idx);
           await uploadBuffer(storagePath, wav, "audio/wav");
           cp.layers.push({
@@ -250,6 +251,9 @@ export async function runFullProduceWithCheckpoints(opts: {
     });
     const tArr = Date.now();
     const arrangedVocals: ApVocalLayerInput[] = [];
+    // Parallel to arrangedVocals: true when the layer actually went through restoration DSP
+    // (restoreConfidence is only set on success). Lets the mixer skip a second gate/HPF.
+    const restoredFlags: boolean[] = [];
     for (const layer of cp.layers) {
       try {
         const buf = await downloadStorageOrUrl(layer.storagePath);
@@ -264,6 +268,7 @@ export async function runFullProduceWithCheckpoints(opts: {
           fullSong: layer.fullSong === true,
           roleLocked: layer.roleLocked === true,
         });
+        restoredFlags.push(typeof layer.restoreConfidence === "string");
       } catch (e) {
         console.warn("[ap-tick] load restored layer failed", layer.index, e);
       }
@@ -426,7 +431,7 @@ export async function runFullProduceWithCheckpoints(opts: {
       await reportWithProgress("arranging", { sub: "stack", progressHint: 78 });
       const fast = await runFastArrangement({
         beatPath,
-        vocals: arrangedVocals.map((v) => ({
+        vocals: arrangedVocals.map((v, i) => ({
           buffer: v.buffer,
           pathHint: v.pathHint,
           taskType: v.taskType,
@@ -438,6 +443,7 @@ export async function runFullProduceWithCheckpoints(opts: {
           taskId: v.taskId,
           fullSong: v.fullSong === true,
           roleLocked: v.roleLocked === true,
+          restored: restoredFlags[i] === true,
         })),
         onStage: async (s) => {
           // Per-layer vocal processing: "processing_vocals:3/7" → 80..86% + "Processing vocal 3/7…"
@@ -488,6 +494,7 @@ export async function runFullProduceWithCheckpoints(opts: {
         masterWav: masterBuf,
         mixWav: mixBuf,
         engineVersion: fast.engineVersion || "ap-fast-space-4",
+        qc: fast.qc ?? null,
         meta: {
           path: "fast_arrange",
           layerCount: fast.layerCount,
@@ -505,7 +512,7 @@ export async function runFullProduceWithCheckpoints(opts: {
         await reportWithProgress("arranging", { sub: "stack", progressHint: 78 });
         const fast = await runFastArrangement({
           beatPath,
-          vocals: arrangedVocals.map((v) => ({
+          vocals: arrangedVocals.map((v, i) => ({
             buffer: v.buffer,
             pathHint: v.pathHint,
             taskType: v.taskType,
@@ -517,6 +524,7 @@ export async function runFullProduceWithCheckpoints(opts: {
             taskId: v.taskId,
             fullSong: v.fullSong === true,
             roleLocked: v.roleLocked === true,
+            restored: restoredFlags[i] === true,
           })),
           onStage: async (s) => {
             await reportWithProgress(
@@ -543,6 +551,7 @@ export async function runFullProduceWithCheckpoints(opts: {
           masterWav: masterBuf,
           mixWav: mixBuf,
           engineVersion: fast.engineVersion || "ap-fast-space-4",
+          qc: fast.qc ?? null,
           meta: {
             path: "fast_arrange_fallback",
             layerCount: fast.layerCount,

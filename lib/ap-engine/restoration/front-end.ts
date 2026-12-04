@@ -38,6 +38,33 @@ export type RestorationFrontEndResult = {
   report: RestorationReport;
 };
 
+/**
+ * RMS over active (non-silent) 50 ms blocks only (above gateDb). Falls back to
+ * whole-signal RMS when no block passes the gate.
+ */
+export function activeRmsOf(mono: Float32Array, sampleRate: number, gateDb = -45): number {
+  const block = Math.max(64, Math.floor((sampleRate || 44100) * 0.05));
+  const gate = Math.pow(10, gateDb / 20);
+  const gateSq = gate * gate;
+  let sum = 0;
+  let count = 0;
+  for (let s = 0; s < mono.length; s += block) {
+    const e = Math.min(mono.length, s + block);
+    const n = e - s;
+    if (n <= 0) continue;
+    let bs = 0;
+    for (let i = s; i < e; i++) {
+      const x = mono[i] || 0;
+      bs += x * x;
+    }
+    if (bs / n > gateSq) {
+      sum += bs;
+      count += n;
+    }
+  }
+  return count > 0 ? Math.sqrt(sum / count) : rmsOf(mono);
+}
+
 function estimateNoiseFloorDb(mono: Float32Array, sr: number): number {
   const frame = Math.max(64, Math.floor(sr * 0.02));
   const energies: number[] = [];
@@ -93,13 +120,15 @@ function adaptiveNoiseReduce(
   const mono = stereoToMono(out);
   const thr = Math.pow(10, noiseBeforeDb / 20) * 1.8;
   const strength = Math.min(0.85, maxNrDb / 14);
+  // ~6 ms one-pole smoothing on the gain so it never modulates per-sample (no grit)
+  const smooth = Math.exp(-1 / (0.006 * out.sampleRate));
+  let gSm = 1;
   for (let i = 0; i < mono.length; i++) {
     const a = Math.abs(mono[i] || 0);
-    if (a < thr) {
-      const g = 1 - strength * (1 - a / Math.max(thr, 1e-9));
-      out.left[i] = (out.left[i] || 0) * g;
-      out.right[i] = (out.right[i] || 0) * g;
-    }
+    const target = a < thr ? 1 - strength * (1 - a / Math.max(thr, 1e-9)) : 1;
+    gSm = gSm * smooth + target * (1 - smooth);
+    out.left[i] = (out.left[i] || 0) * gSm;
+    out.right[i] = (out.right[i] || 0) * gSm;
   }
   return { pcm: out };
 }
@@ -113,16 +142,18 @@ function lightDeReverb(pcm: PcmStereo, amount: number): PcmStereo {
   highPassInPlace(out.left, sr, 60);
   highPassInPlace(out.right, sr, 60);
   const frame = Math.max(64, Math.floor(sr * 0.01));
+  // Per-frame target gain, applied through an ~8 ms one-pole so frame edges never click.
+  const smooth = Math.exp(-1 / (0.008 * sr));
+  let gSm = 1;
   for (let i = 0; i + frame < mono.length; i += frame) {
     let e = 0;
     for (let j = 0; j < frame; j++) e += (mono[i + j] || 0) ** 2;
     e = Math.sqrt(e / frame);
-    if (e < 0.04) {
-      const g = 1 - amount * 0.35;
-      for (let j = 0; j < frame; j++) {
-        out.left[i + j] = (out.left[i + j] || 0) * g;
-        out.right[i + j] = (out.right[i + j] || 0) * g;
-      }
+    const target = e < 0.04 ? 1 - amount * 0.35 : 1;
+    for (let j = 0; j < frame; j++) {
+      gSm = gSm * smooth + target * (1 - smooth);
+      out.left[i + j] = (out.left[i + j] || 0) * gSm;
+      out.right[i + j] = (out.right[i + j] || 0) * gSm;
     }
   }
   return out;
@@ -141,12 +172,22 @@ export function runRestorationFrontEnd(raw: PcmStereo): RestorationFrontEndResul
   if (noiseBeforeDb > -42) flags.push("heavy_room_noise");
   else if (noiseBeforeDb > -52) flags.push("noticeable_noise");
 
-  const rms0 = rmsOf(mono0);
+  // Measure level on sung (active) blocks only so sparse takes are not over-boosted.
+  const rms0 = activeRmsOf(mono0, pcm.sampleRate);
   const targetRms = 0.12;
   let levelGainDb = 0;
   if (rms0 > 1e-6) {
     levelGainDb = Math.max(-12, Math.min(18, gainToDb(targetRms / rms0)));
     if (flags.includes("clipping_detected")) levelGainDb = Math.min(levelGainDb, 3);
+    // Never push the sample peak above -1 dBFS (restored WAV must not clip).
+    const stereoPeak0 = Math.max(peakOf(pcm.left), peakOf(pcm.right));
+    if (stereoPeak0 > 1e-9) {
+      const peakCapDb = -1 - gainToDb(stereoPeak0);
+      if (levelGainDb > peakCapDb) {
+        levelGainDb = peakCapDb;
+        flags.push("level_peak_capped");
+      }
+    }
     applyGainStereo(pcm, dbToGain(levelGainDb));
   }
   plain.push(`leveled ${levelGainDb >= 0 ? "+" : ""}${levelGainDb.toFixed(1)} dB`);
@@ -158,25 +199,45 @@ export function runRestorationFrontEnd(raw: PcmStereo): RestorationFrontEndResul
   pcm = cleanTakeEdges(pcm, { fadeInMs: 25, fadeOutMs: 40, maxLeadMs: 200, maxTailMs: 250 });
   flags.push("space_preserved");
 
+  // Clean takes (noise floor below -60 dBFS): skip sample-domain NR / de-reverb entirely.
+  const cleanTake = noiseBeforeDb < -60;
   let maxNrDb = 8;
-  if (noiseBeforeDb > -40) maxNrDb = 12;
+  if (cleanTake) maxNrDb = 0;
+  else if (noiseBeforeDb > -40) maxNrDb = 12;
   else if (noiseBeforeDb > -48) maxNrDb = 10;
   else if (noiseBeforeDb < -58) maxNrDb = 5;
 
-  const nr = adaptiveNoiseReduce(pcm, noiseBeforeDb, maxNrDb);
-  pcm = nr.pcm;
+  if (maxNrDb > 0) {
+    try {
+      const nr = adaptiveNoiseReduce(pcm, noiseBeforeDb, maxNrDb);
+      pcm = nr.pcm;
+    } catch {
+      /* keep un-reduced take */
+    }
+  }
   const gateDb = Math.min(-58, noiseBeforeDb - 4);
   gateInPlace(pcm.left, pcm.sampleRate, gateDb);
   gateInPlace(pcm.right, pcm.sampleRate, gateDb);
-  plain.push(`noise reduced (~${maxNrDb.toFixed(0)} dB ceiling); space preserved`);
+  if (cleanTake) {
+    flags.push("clean_take_nr_skipped");
+    plain.push("clean source — noise reduction skipped; space preserved");
+  } else {
+    plain.push(`noise reduced (~${maxNrDb.toFixed(0)} dB ceiling); space preserved`);
+  }
 
   let reverbAmount = 0;
-  if (noiseBeforeDb > -50 || flags.includes("heavy_room_noise")) {
+  if (cleanTake) {
+    reverbAmount = 0;
+  } else if (noiseBeforeDb > -50 || flags.includes("heavy_room_noise")) {
     reverbAmount = flags.includes("heavy_room_noise") ? 0.35 : 0.22;
   } else {
     reverbAmount = 0.1;
   }
-  pcm = lightDeReverb(pcm, reverbAmount);
+  try {
+    pcm = lightDeReverb(pcm, reverbAmount);
+  } catch {
+    /* keep take without de-reverb */
+  }
   if (reverbAmount > 0.12) plain.push("light room reduction");
 
   const mouth = treatMouthNoise({ pcm, role: "lead", intensity: 0.55 });

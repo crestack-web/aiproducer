@@ -110,13 +110,35 @@ export function cleanTakeEdges(pcm: PcmStereo, options?: EdgeFadeOptions): PcmSt
   const mono = stereoToMono(out);
   const { start, end } = findContentBounds(mono, out.sampleRate, opts);
 
-  // Silence leading mouth-noise
+  const n = out.left.length;
+  // Only zero true near-silence (< -60 dBFS) — breaths / soft onsets and endings
+  // above the floor survive. Fades move to the first/last audible sample.
+  const floor = Math.pow(10, -60 / 20);
+  const audible = (i: number): boolean =>
+    Math.abs(out.left[i] || 0) >= floor || Math.abs(out.right[i] || 0) >= floor;
+
+  let leadStart = start;
   for (let i = 0; i < start; i++) {
+    if (audible(i)) {
+      leadStart = i;
+      break;
+    }
+  }
+  let tailEnd = end;
+  for (let i = n - 1; i >= end; i--) {
+    if (audible(i)) {
+      tailEnd = i + 1;
+      break;
+    }
+  }
+
+  // Silence leading near-silence only
+  for (let i = 0; i < leadStart; i++) {
     out.left[i] = 0;
     out.right[i] = 0;
   }
-  // Silence trailing mouth-close
-  for (let i = end; i < out.left.length; i++) {
+  // Silence trailing near-silence only
+  for (let i = tailEnd; i < n; i++) {
     out.left[i] = 0;
     out.right[i] = 0;
   }
@@ -124,10 +146,10 @@ export function cleanTakeEdges(pcm: PcmStereo, options?: EdgeFadeOptions): PcmSt
   const fadeIn = Math.max(1, Math.floor((opts.fadeInMs / 1000) * out.sampleRate));
   const fadeOut = Math.max(1, Math.floor((opts.fadeOutMs / 1000) * out.sampleRate));
 
-  applyLinearFadeIn(out.left, start, fadeIn);
-  applyLinearFadeIn(out.right, start, fadeIn);
-  applyLinearFadeOut(out.left, end, fadeOut);
-  applyLinearFadeOut(out.right, end, fadeOut);
+  applyLinearFadeIn(out.left, leadStart, fadeIn);
+  applyLinearFadeIn(out.right, leadStart, fadeIn);
+  applyLinearFadeOut(out.left, tailEnd, fadeOut);
+  applyLinearFadeOut(out.right, tailEnd, fadeOut);
 
   return out;
 }

@@ -66,6 +66,11 @@ import { applyWidth } from "@/lib/ap-engine/mix/width";
 import { polishVocalLayer } from "@/lib/ap-engine/pitch";
 import { autoTunePolishOptions } from "@/lib/ap-engine/pitch/autotune-params";
 import type { FxAutomationDoc } from "@/lib/ap-engine/fx-automation";
+import { smartDeess } from "@/lib/ap-engine/restoration/smart-deess";
+import { runQc } from "@/lib/ap-engine/qc/checks";
+
+/** Trailing silence appended to each vocal before space/FX so reverb/delay tails ring out. */
+const VOCAL_TAIL_PAD_SEC = 3;
 
 export type FastTrackFx = {
   gainDb?: number;
@@ -135,6 +140,8 @@ export type FastVocalLayer = {
   fullSong?: boolean;
   /** metadata.role_user_set: the user chose the type — never re-guess the role from names. */
   roleLocked?: boolean;
+  /** Layer already went through runRestorationFrontEnd (normal phased Produce) — skip the extra gate/HPF cleanup. */
+  restored?: boolean;
 };
 
 /** Fast path engine id — bump when mix/master separation or loudness changes. */
@@ -518,6 +525,8 @@ export async function runFastArrangement(opts: {
   path: "fast-space" | "fast-stopgap";
   diagnostics: Record<string, unknown>;
   engineVersion: string;
+  /** Record-only QC of the final master (null when QC could not run). */
+  qc: ReturnType<typeof runQc> | null;
 }> {
   const report = opts.onStage || (async () => undefined);
 
@@ -555,13 +564,22 @@ export async function runFastArrangement(opts: {
     role: VocalRole;
     pan: number;
     duckDb?: number;
+    /** Original input index — layers are re-sorted to input order before mixing. */
+    order: number;
   }[] = [];
   const skipReasons: string[] = [];
   const layerDiag: Record<string, unknown>[] = [];
 
+  // Process lead layer(s) first so their pitch-polished PCM can serve as the timing
+  // reference for doubles/harmonies. Input order is restored after processing.
+  const processOrder = opts.vocals
+    .map((v, idx) => ({ v, idx, isLead: layerRole(v) === "lead" }))
+    .sort((a, b) => (a.isLead === b.isLead ? a.idx - b.idx : a.isLead ? -1 : 1));
+  const leadRefs: { startMs: number; pcm: PcmStereo }[] = [];
+
   const vocalTotal = opts.vocals.length;
   let vocalIndex = 0;
-  for (const v of opts.vocals) {
+  for (const { v, idx: inputIdx } of processOrder) {
     vocalIndex += 1;
     // Per-layer progress + yield: vocal DSP below is synchronous, so without this the
     // job showed no change for minutes on big sessions and the UI declared "stalled at 80%".
@@ -589,7 +607,12 @@ export async function runFastArrangement(opts: {
         (Number(tf.gate) || 0) > 0.2 ||
         (Number(tf.phraseCleanup) || 0) > 0.2 ||
         (Number(tf.deEss) || 0) > 0.25;
-      if (!artistCleanup) {
+      if (v.restored === true) {
+        // Already restored (noise/level/gate) in the restoring phase — a second gate
+        // would chop soft tails. Minimal rumble HPF only; role EQ adds its own HPF.
+        highPassInPlace(pcm.left, pcm.sampleRate, 70);
+        highPassInPlace(pcm.right, pcm.sampleRate, 70);
+      } else if (!artistCleanup) {
         lightCleanVocal(pcm);
         // Choir / background: tighter gate so room noise isn't amplified into the master
         if (role === "background" || role.startsWith("harmony")) {
@@ -621,10 +644,18 @@ export async function runFastArrangement(opts: {
           const fxAt = (v as { trackFx?: Record<string, number> }).trackFx || {};
           // Same mapping Console playback uses (lib/ap-engine/pitch/autotune-params.ts)
           const atOpts = autoTunePolishOptions(fxAt, role);
+          // Support layers align to a processed lead that starts at (about) the same
+          // song position. Without a matching lead, behaviour is unchanged.
+          const layerStart = Math.max(0, Number(v.startMs) || 0);
+          const leadRef =
+            role !== "lead"
+              ? leadRefs.find((r) => Math.abs(r.startMs - layerStart) <= 100)?.pcm ?? null
+              : null;
           const polished = polishVocalLayer({
             pcm,
             role,
             genre: opts.genre ?? null,
+            leadReference: leadRef,
             ...atOpts,
           });
           if (polished.applied && polished.pcm) {
@@ -654,10 +685,42 @@ export async function runFastArrangement(opts: {
       } else {
         pitchNotes = ["pitch_bypass_stack"];
       }
+      // Keep the processed (pitch-polished) lead as the timing reference for support layers.
+      if (role === "lead") {
+        try {
+          leadRefs.push({ startMs: Math.max(0, Number(v.startMs) || 0), pcm: cloneStereo(pcm) });
+        } catch {
+          /* reference optional */
+        }
+      }
 
       // Role-specific tone + dynamics (not one chain for all vocals)
       applyRoleEq(pcm, role);
       applyRoleDynamics(pcm, role);
+      // De-esser by default on sibilance-prone roles (moderate, ~4-4.5 dB max on lead).
+      // Skipped when the artist already set Console de-ess on this track.
+      let deessNote: string | null = null;
+      if (
+        (role === "lead" ||
+          role === "double" ||
+          role === "adlib" ||
+          role === "intro" ||
+          role === "outro") &&
+        !((Number(tf.deEss) || 0) > 0.05)
+      ) {
+        try {
+          const de = smartDeess({ pcm, role, amount: 0.38 });
+          if (de.qc.applied) {
+            pcm.left = de.pcm.left;
+            pcm.right = de.pcm.right;
+            deessNote = `deess_applied:max_duck=${de.qc.maxDuck.toFixed(2)}`;
+          } else {
+            deessNote = `deess_skipped:${de.qc.skippedReason || "not_needed"}`;
+          }
+        } catch {
+          deessNote = "deess_failed";
+        }
+      }
       // Vibe chip → lead tone (presence / air / mud)
       if (role === "lead" && vibeDeltas) {
         applyEqStereo(pcm, [
@@ -691,7 +754,21 @@ export async function runFastArrangement(opts: {
       let spaceCharacter = "present";
       let duckDbLayer = 2.0;
       try {
+        // Analyze the performance on the un-padded take (silence would skew it)
         const perf = analyzePerformance(pcm);
+        // Pad ~3 s of trailing silence so reverb/delay tails ring out instead of
+        // being cut at the end of the take.
+        try {
+          const tailPad = Math.floor(VOCAL_TAIL_PAD_SEC * pcm.sampleRate);
+          const nl = new Float32Array(pcm.left.length + tailPad);
+          const nr = new Float32Array(pcm.right.length + tailPad);
+          nl.set(pcm.left);
+          nr.set(pcm.right);
+          pcm.left = nl;
+          pcm.right = nr;
+        } catch {
+          /* padding optional */
+        }
         const space = decideVocalSpace({
           performance: perf,
           roleType: role,
@@ -735,7 +812,7 @@ export async function runFastArrangement(opts: {
 
       const startMs = Math.max(0, Number(v.startMs) || 0);
       const peakPreMix = Math.max(peakOf(pcm.left), peakOf(pcm.right));
-      layers.push({ pcm, startMs, gain: fader, type, role, pan, duckDb: duckDbLayer });
+      layers.push({ pcm, startMs, gain: fader, type, role, pan, duckDb: duckDbLayer, order: inputIdx });
       if (role === "lead" && duckDbLayer) duckDb = duckDbLayer;
       layerDiag.push({
         label,
@@ -753,6 +830,8 @@ export async function runFastArrangement(opts: {
         spaceNotes: spaceNotes.slice(0, 8),
         sectionRide: sectionRideNotes.slice(0, 6),
         pitch: pitchNotes,
+        deess: deessNote,
+        restored: v.restored === true,
         intoBusPeak: Number((peakPreMix * fader).toFixed(4)),
       });
       console.info("[fast-produce] layer", JSON.stringify(layerDiag[layerDiag.length - 1]));
@@ -768,6 +847,8 @@ export async function runFastArrangement(opts: {
       `Could not decode any vocal takes${skipReasons.length ? ` (${skipReasons.join("; ")})` : ""}`
     );
   }
+  // Restore original input order (leads were processed first for timing reference).
+  layers.sort((a, b) => a.order - b.order);
 
   for (const L of layers) {
     const end = Math.floor((L.startMs / 1000) * sampleRate) + L.pcm.left.length;
@@ -820,6 +901,7 @@ export async function runFastArrangement(opts: {
       applySectionAutomation(L.pcm, arrangement, {
         roleScale: roleScale * vibeRideScale,
         layerStartMs: L.startMs,
+        bpm: opts.bpm ?? null,
       });
     }
     console.info(
@@ -1056,6 +1138,15 @@ export async function runFastArrangement(opts: {
       };
   console.info("[fast-produce] master loudness", JSON.stringify(masterLoudnessFlat));
 
+  // Record-only QC on the final master (no auto-remix). Never fails the render.
+  let qc: ReturnType<typeof runQc> | null = null;
+  try {
+    qc = runQc(master, mix);
+  } catch (qcErr) {
+    console.warn("[fast-produce] qc skipped", qcErr instanceof Error ? qcErr.message : qcErr);
+    qc = null;
+  }
+
   const diagnostics: Record<string, unknown> = {
     path: "fast-space",
     ...masterLoudnessFlat,
@@ -1120,6 +1211,7 @@ export async function runFastArrangement(opts: {
         }
       : null,
     note: "Arrangement Mind: phrase+section map on continuous vocal; mix then master loudness.",
+    qc,
   };
   console.info(
     "[fast-produce] done",
@@ -1141,5 +1233,6 @@ export async function runFastArrangement(opts: {
     path: "fast-space",
     diagnostics,
     engineVersion: FAST_ENGINE_VERSION,
+    qc,
   };
 }

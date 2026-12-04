@@ -27,7 +27,8 @@
     "test:song-form": "tsx scripts/test-song-form.mts",
     "test:produce-clips": "tsx scripts/test-produce-console-clips.mts",
     "test:produce-roles": "tsx scripts/test-produce-roles.mts",
-    "test:mastering": "tsx scripts/test-mastering-loudness.mts"
+    "test:mastering": "tsx scripts/test-mastering-loudness.mts",
+    "test:produce-quick-wins": "tsx scripts/test-produce-quick-wins.mts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.5.2",
