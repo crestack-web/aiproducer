@@ -1,4 +1,5 @@
 import { dropClearedTakes } from "@/lib/audio/active-plan-membership";
+import { partitionTasksForProduce } from "@/lib/edit-ownership";
 import { createServiceClient } from "@/lib/supabase/service";
 import { MockMixProvider } from "@/lib/providers/mock-mix";
 import { RoExMixProvider } from "@/lib/providers/roex";
@@ -288,10 +289,49 @@ export async function enqueueProduceSong(
   // Always unique per enqueue so re-produce never hits the unique index and returns an old job
   const idempotencyKey = `${baseKey}:attempt-${attempt}:${Date.now()}`;
 
-  const { data: activePlanTasks } = await supabase
-    .from("recording_tasks")
-    .select("id, active, selected_in_plan, status")
-    .eq("project_id", projectId);
+  type PlanTaskRow = {
+    id: string;
+    active?: boolean | null;
+    selected_in_plan?: boolean | null;
+    status?: string;
+    plan_source?: string | null;
+    metadata?: unknown;
+  };
+  let activePlanTasks: PlanTaskRow[] | null = null;
+  {
+    // plan_source decides Booth vs Console ownership; older schemas may lack the column.
+    const withOwner = await supabase
+      .from("recording_tasks")
+      .select("id, active, selected_in_plan, status, plan_source, metadata")
+      .eq("project_id", projectId);
+    if (!withOwner.error) {
+      activePlanTasks = (withOwner.data as unknown as PlanTaskRow[] | null) ?? null;
+    } else {
+      const slim = await supabase
+        .from("recording_tasks")
+        .select("id, active, selected_in_plan, status")
+        .eq("project_id", projectId);
+      activePlanTasks = (slim.data as unknown as PlanTaskRow[] | null) ?? null;
+    }
+  }
+
+  // Console-owned song: only Console-owned parts may be produced (what the Console shows).
+  // Booth originals stay selected/active/completed after Open in Console; without this
+  // they come back in the produced song after the artist deleted their Console copies.
+  let projectEditMode: unknown = null;
+  {
+    const { data: modeRow, error: modeErr } = await supabase
+      .from("projects")
+      .select("*")
+      .eq("id", projectId)
+      .maybeSingle();
+    if (!modeErr) {
+      projectEditMode =
+        (modeRow as unknown as { edit_mode?: string | null } | null)?.edit_mode ?? null;
+    }
+  }
+  const ownership = partitionTasksForProduce(projectEditMode, activePlanTasks || []);
+  const excludedOwnerTaskIds = ownership.excludedIds;
 
   const activeTaskIds = new Set(
     (activePlanTasks || [])
@@ -321,6 +361,15 @@ export async function enqueueProduceSong(
       activeTaskIds.add((t as { id: string }).id);
     }
   }
+  for (const id of excludedOwnerTaskIds) activeTaskIds.delete(id);
+  if (excludedOwnerTaskIds.size > 0) {
+    logProduce({
+      event: "enqueue_excluded_booth_owned_in_console",
+      projectId,
+      excludedTaskIds: [...excludedOwnerTaskIds],
+      diagnostics: ownership.diagnostics,
+    });
+  }
 
   let { data: selected, error: recErr } = await supabase
     .from("recordings")
@@ -331,6 +380,7 @@ export async function enqueueProduceSong(
 
   // Plan membership is by task_id only (not timestamps).
   let rows = ((selected || []) as RecordingRow[]).filter((r) => {
+    if (r.task_id && excludedOwnerTaskIds.has(r.task_id)) return false;
     if (!hasPlanFields) return true;
     if (activeTaskIds.size === 0) return false;
     return Boolean(r.task_id) && activeTaskIds.has(r.task_id);
@@ -354,6 +404,7 @@ export async function enqueueProduceSong(
 
     const taskIds = (completedTasks || [])
       .filter((t: { id: string; active?: boolean | null; selected_in_plan?: boolean | null }) => {
+        if (excludedOwnerTaskIds.has(t.id)) return false;
         if (t.selected_in_plan === false) return false;
         return true;
       })
@@ -414,6 +465,7 @@ export async function enqueueProduceSong(
   // Final safety: drop any row whose task is no longer active (stale cache / race)
   rows = rows.filter((r) => {
     if (!r.task_id) return false;
+    if (excludedOwnerTaskIds.has(r.task_id)) return false;
     if (hasPlanFields && activeTaskIds.size > 0 && !activeTaskIds.has(r.task_id)) {
       return false;
     }
