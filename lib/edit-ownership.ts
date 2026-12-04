@@ -67,5 +67,77 @@ export function filterAiTouchable<T extends { plan_source?: string | null; metad
   return tasks.filter((t) => canAiPlanTouch(editMode, taskPlanSource(t)));
 }
 
+export type ProduceOwnershipTask = {
+  id: string;
+  plan_source?: string | null;
+  metadata?: unknown;
+};
+
+export type ProduceOwnershipResult<T> = {
+  /** Tasks Produce may use. */
+  kept: T[];
+  /** Booth-owned tasks dropped because the song is owned by Console. */
+  excluded: T[];
+  excludedIds: Set<string>;
+  diagnostics: string[];
+};
+
+/**
+ * Produce membership by owner.
+ *
+ * Open in Console copies Booth parts to new Console-owned parts and leaves the Booth
+ * originals untouched (still selected / active / completed). Console only shows and
+ * edits Console-owned parts, so once a song is in Console, Produce must use only
+ * Console-owned parts too; otherwise the hidden Booth originals come back in the
+ * produced song after the artist deleted their Console copies.
+ *
+ * Booth-mode songs are unchanged (every task is kept).
+ * When the plan_source column was not loaded at all (older schema select) and the
+ * metadata carries no plan_source, ownership is unknown: the task is kept (never drop
+ * audio on a guess) and counted in the diagnostics.
+ */
+export function partitionTasksForProduce<T extends ProduceOwnershipTask>(
+  editMode: unknown,
+  tasks: T[]
+): ProduceOwnershipResult<T> {
+  const mode = normalizeEditMode(editMode);
+  const diagnostics: string[] = [`produce_edit_mode=${mode}`];
+  if (mode !== "console") {
+    return { kept: [...tasks], excluded: [], excludedIds: new Set<string>(), diagnostics };
+  }
+  const kept: T[] = [];
+  const excluded: T[] = [];
+  let unknownOwner = 0;
+  for (const t of tasks) {
+    const hasColumn = Object.prototype.hasOwnProperty.call(t, "plan_source");
+    const src = taskPlanSource(t);
+    if (!hasColumn && src == null) {
+      unknownOwner += 1;
+      kept.push(t);
+      continue;
+    }
+    if (isConsoleOwned(src)) {
+      kept.push(t);
+    } else {
+      excluded.push(t);
+      diagnostics.push(
+        `excluded_booth_owned_in_console task=${t.id} plan_source=${src ?? "ai(default)"}`
+      );
+    }
+  }
+  if (unknownOwner > 0) {
+    diagnostics.push(`ownership_unknown_kept=${unknownOwner} (plan_source not loaded)`);
+  }
+  if (excluded.length > 0) {
+    diagnostics.push(`excluded_booth_owned_total=${excluded.length}`);
+  }
+  return {
+    kept,
+    excluded,
+    excludedIds: new Set<string>(excluded.map((t) => t.id)),
+    diagnostics,
+  };
+}
+
 export const CONSOLE_LOCK_MESSAGE =
   "This song is being edited in Console. The AI plan no longer changes it.";

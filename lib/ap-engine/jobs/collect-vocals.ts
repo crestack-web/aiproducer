@@ -19,6 +19,7 @@ import { normalizeToInternalPcm } from "../ingestion/normalize";
 import { pickBestTake, stitchBestPhrases, scoreTake } from "../production/comping";
 import { encodeStereoWav } from "../dsp";
 import { isChoirTitle } from "../roles";
+import { partitionTasksForProduce } from "@/lib/edit-ownership";
 
 
 type RecRow = {
@@ -44,6 +45,8 @@ type TaskRow = {
   active?: boolean | null;
   selected_in_plan?: boolean | null;
   status?: string | null;
+  /** Owner (lib/edit-ownership): present only when the column was selected */
+  plan_source?: string | null;
   track_fx?: Record<string, number> | null;
   metadata?: {
     section_label?: string;
@@ -193,6 +196,8 @@ export async function collectVocalsForProduce(
       : null;
 
   const taskSelects = [
+    "id, type, title, start_ms, end_ms, status, active, selected_in_plan, section_id, plan_source, track_fx, metadata",
+    "id, type, title, start_ms, end_ms, status, active, selected_in_plan, plan_source, track_fx, metadata",
     "id, type, title, start_ms, end_ms, status, active, selected_in_plan, section_id, track_fx, metadata",
     "id, type, title, start_ms, end_ms, status, active, selected_in_plan, track_fx, metadata",
     "id, type, title, start_ms, end_ms, status, track_fx, metadata",
@@ -213,6 +218,29 @@ export async function collectVocalsForProduce(
       break;
     }
     if (error) diagnostics.push(`tasks_err: ${error.message}`);
+  }
+
+  // Console-owned song: Produce uses exactly the parts the Console shows (Console-owned
+  // only). Booth originals stay selected/active/completed after Open in Console, so
+  // without this they come back in the produced song after the artist deleted their
+  // Console copies. Booth-mode songs keep every task (unchanged behavior).
+  let excludedOwnerTaskIds = new Set<string>();
+  {
+    let editMode: unknown = null;
+    const { data: projRow, error: projErr } = await service
+      .from("projects")
+      .select("*")
+      .eq("id", projectId)
+      .maybeSingle();
+    if (projErr) {
+      diagnostics.push(`edit_mode_err: ${projErr.message}`);
+    } else {
+      editMode = (projRow as unknown as { edit_mode?: string | null } | null)?.edit_mode ?? null;
+    }
+    const ownership = partitionTasksForProduce(editMode, allTasks);
+    diagnostics.push(...ownership.diagnostics);
+    allTasks = ownership.kept;
+    excludedOwnerTaskIds = ownership.excludedIds;
   }
 
   // Active plan + every completed task still on the plan (incl. legacy active:false uploads)
@@ -276,6 +304,16 @@ export async function collectVocalsForProduce(
       recordings = data as unknown as RecRow[];
       diagnostics.push(`recordings_by_task=${recordings.length}`);
     }
+  }
+
+  if (excludedOwnerTaskIds.size > 0) {
+    const before = recordings.length;
+    recordings = recordings.filter(
+      (r) => !(r.task_id && excludedOwnerTaskIds.has(r.task_id))
+    );
+    diagnostics.push(
+      `recordings_dropped_booth_owned_in_console=${before - recordings.length}`
+    );
   }
 
   recordings = dropClearedTakes(recordings, allTasks);
