@@ -691,6 +691,10 @@ export async function runFullProduceWithCheckpoints(opts: {
     if (fastDiag && typeof fastDiag === "object") {
       for (const [k, v] of Object.entries(fastDiag as Record<string, unknown>)) {
         if (k.startsWith("master_") || k.startsWith("limiter_")) masterLoudnessMeta[k] = v;
+        // QC-act results + compact artist-facing summary (output_data.quality)
+        if (k === "quality" || k === "qc_before" || k === "qc_after" || k === "qc_action") {
+          masterLoudnessMeta[k] = v;
+        }
       }
     }
     const metaExtra: Record<string, unknown> = {

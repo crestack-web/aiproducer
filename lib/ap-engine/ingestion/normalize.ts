@@ -2,6 +2,19 @@ import { convertBufferToWav } from "@/lib/audio/convert-to-wav";
 import { decodeWavStereo, isWavBuffer } from "@/lib/audio/wav";
 import { resampleMono } from "../dsp";
 import type { PcmStereo } from "../types";
+import { resampleSinc, sincResampleEnabled } from "./resample-sinc";
+
+/** Windowed-sinc resample (AP_SINC_RESAMPLE=0 or any error -> legacy linear). */
+function resampleChannel(ch: Float32Array, fromRate: number, toRate: number): Float32Array {
+  if (sincResampleEnabled()) {
+    try {
+      return resampleSinc(ch, fromRate, toRate);
+    } catch (e) {
+      console.warn("[normalize] sinc resample failed — linear fallback", e instanceof Error ? e.message : e);
+    }
+  }
+  return resampleMono(ch, fromRate, toRate);
+}
 
 const TARGET_SR = 44100;
 const MAX_DURATION_MS = 8 * 60 * 1000;
@@ -44,8 +57,8 @@ export async function normalizeToInternalPcm(
   let right = decoded.right;
   let sr = decoded.sampleRate;
   if (sr !== TARGET_SR) {
-    left = resampleMono(left, sr, TARGET_SR);
-    right = resampleMono(right, sr, TARGET_SR);
+    left = resampleChannel(left, sr, TARGET_SR);
+    right = resampleChannel(right, sr, TARGET_SR);
     sr = TARGET_SR;
   }
   const mono = left;
