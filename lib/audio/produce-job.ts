@@ -1,3 +1,4 @@
+import { dropClearedTakes } from "@/lib/audio/active-plan-membership";
 import { createServiceClient } from "@/lib/supabase/service";
 import { MockMixProvider } from "@/lib/providers/mock-mix";
 import { RoExMixProvider } from "@/lib/providers/roex";
@@ -408,6 +409,23 @@ export async function enqueueProduceSong(
     throw new Error(
       "No vocal on your current plan. Removed tracks are excluded from Produce."
     );
+  }
+
+  // Tracks whose recording was deleted in the Console: never auto-select an old take there
+  {
+    const taskIds = [...new Set(rows.map((r) => r.task_id).filter(Boolean))];
+    if (taskIds.length) {
+      const { data: metaRows } = await supabase
+        .from("recording_tasks")
+        .select("id, metadata")
+        .in("id", taskIds);
+      rows = dropClearedTakes(rows, (metaRows || []) as Array<{ id: string; metadata?: unknown }>);
+      if (rows.length === 0) {
+        throw new Error(
+          "No vocal on your current plan. Add or record a track that is still on the timeline, then Produce. Removed parts are not included."
+        );
+      }
+    }
   }
 
   const hasSelected = rows.some((r) => Boolean(r.is_selected));

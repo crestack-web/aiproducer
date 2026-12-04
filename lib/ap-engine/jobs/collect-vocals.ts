@@ -9,6 +9,7 @@ import {
   matchRecordingsToActivePlan,
   oneTakePerTask,
   recoverMissingTaskTakes,
+  dropClearedTakes,
 } from "@/lib/audio/active-plan-membership";
 import { resolvePlacementStartMs } from "@/lib/audio/session-timeline";
 import { downloadStorageOrUrl } from "@/lib/audio/roex-assets";
@@ -272,6 +273,7 @@ export async function collectVocalsForProduce(
     }
   }
 
+  recordings = dropClearedTakes(recordings, allTasks);
   const matched = matchRecordingsToActivePlan(allTasks, recordings);
   let takes = oneTakePerTask(matched);
   takes = recoverMissingTaskTakes({

@@ -71,5 +71,19 @@ export async function POST(req: Request, ctx: Ctx) {
       console.error("[select take] reset console clips", e);
     }
   }
+  await unmarkTakesCleared(supabase, taskId);
   return NextResponse.json({ recording: updated });
+}
+
+async function unmarkTakesCleared(db: { from: (t: string) => any }, taskId: string) {
+  try {
+    const { data } = await db.from("recording_tasks").select("metadata").eq("id", taskId).maybeSingle();
+    const meta = data?.metadata && typeof data.metadata === "object" ? { ...data.metadata } : null;
+    if (meta && meta.takes_cleared) {
+      delete meta.takes_cleared;
+      await db.from("recording_tasks").update({ metadata: meta }).eq("id", taskId);
+    }
+  } catch {
+    /* best effort */
+  }
 }

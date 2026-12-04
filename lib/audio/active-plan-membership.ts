@@ -83,6 +83,24 @@ function hasUsablePath(r: RecordingTaskRef): boolean {
  * Always keeps ONE entry per distinct task_id so multi-section songs retain
  * verse + chorus + bridge (etc.) instead of collapsing to a single vocal.
  */
+/** Set when the artist deletes the recording on a track in the Console. Until a new take is
+ *  recorded or a take is picked again, readers must not fall back to an unselected take. */
+export function isTakesCleared(meta: unknown): boolean {
+  return Boolean(
+    meta && typeof meta === "object" && (meta as { takes_cleared?: unknown }).takes_cleared === true
+  );
+}
+
+/** Drop unselected takes on tracks whose recording was deleted (see isTakesCleared). */
+export function dropClearedTakes<T extends RecordingTaskRef>(
+  recordings: T[],
+  tasks: Array<{ id: string; metadata?: unknown }>
+): T[] {
+  const cleared = new Set(tasks.filter((t) => isTakesCleared(t.metadata)).map((t) => t.id));
+  if (cleared.size === 0) return recordings;
+  return recordings.filter((r) => !(r.task_id && cleared.has(r.task_id) && !r.is_selected));
+}
+
 export function oneTakePerTask<T extends RecordingTaskRef>(recordings: T[]): T[] {
   const byTask = new Map<string, T>();
   for (const t of recordings) {

@@ -21,7 +21,7 @@ export async function GET(_req: Request, ctx: Ctx) {
   const service = createServiceClient();
   const { data: task } = await service
     .from("recording_tasks")
-    .select("id, project_id")
+    .select("id, project_id, metadata")
     .eq("id", taskId)
     .maybeSingle();
 
@@ -49,7 +49,11 @@ export async function GET(_req: Request, ctx: Ctx) {
       .maybeSingle();
     rec = data;
   }
-  if (!rec?.audio_path) {
+  const takesCleared = Boolean(
+    (task as { metadata?: { takes_cleared?: unknown } | null }).metadata?.takes_cleared === true
+  );
+  // Recording deleted in the Console: do not fall back to the latest take
+  if (!rec?.audio_path && !takesCleared) {
     const { data } = await service
       .from("recordings")
       .select("audio_path, original_audio_path, take_number")

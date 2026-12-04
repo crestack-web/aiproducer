@@ -219,6 +219,17 @@ export async function PATCH(req: Request, ctx: Ctx) {
     prevMeta.console_clips = parsed.data.console_clips;
     patch.metadata = prevMeta;
   }
+  if (parsed.data.clear_takes === true) {
+    prevMeta.takes_cleared = true;
+    patch.metadata = prevMeta;
+  } else if (
+    prevMeta.takes_cleared &&
+    (parsed.data.restore_recording_id ||
+      (parsed.data.console_clips || []).some((c) => Boolean(c.recording_id)))
+  ) {
+    delete prevMeta.takes_cleared;
+    patch.metadata = prevMeta;
+  }
   if (parsed.data.metadata && typeof parsed.data.metadata === "object") {
     Object.assign(prevMeta, parsed.data.metadata);
     patch.metadata = prevMeta;

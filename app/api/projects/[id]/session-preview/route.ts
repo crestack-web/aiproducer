@@ -4,7 +4,7 @@ import { resolveProjectAccess } from "@/lib/sessions/project-access";
 import { createServiceClient } from "@/lib/supabase/server";
 import { createSignedDownloadUrl } from "@/lib/storage";
 import { resolvePlacementStartMs } from "@/lib/audio/session-timeline";
-import {
+import { dropClearedTakes,
   activePlanTaskIds,
   isCompletedTaskStatus,
   oneTakePerTask,
@@ -253,6 +253,8 @@ export async function GET(_req: Request, ctx: Ctx) {
 
   // Match against the expanded selectedTaskIds set (active plan + completed plan tasks),
   // not a second recomputation of activePlanTaskIds that could drop completed rows.
+  // Deleted recordings must not come back via the newest-take fallback below
+  recordings = dropClearedTakes(recordings, allTasks);
   const selectedIdSet = new Set(selectedTaskIds);
   const planRecordings = recordings.filter(
     (r) => Boolean(r.task_id) && selectedIdSet.has(r.task_id as string)
