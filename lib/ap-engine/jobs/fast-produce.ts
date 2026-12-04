@@ -50,7 +50,7 @@ import {
 } from "@/lib/ap-engine/arrangement";
 import { resolveGenreProfile } from "@/lib/ap-engine/profiles/genre-profiles";
 import {
-  resolveVocalRole,
+  resolveLayerRole,
   DEFAULT_ROLE_GAIN_DB,
   DEFAULT_ROLE_WIDTH,
   DEFAULT_ROLE_PAN,
@@ -125,6 +125,10 @@ export type FastVocalLayer = {
   sectionLabel?: string | null;
   /** Console Track FX — affects produced master, not only live preview */
   trackFx?: FastTrackFx | null;
+  /** metadata.vocal_scope === "full_song": whole song in one take (no label-driven section treatment). */
+  fullSong?: boolean;
+  /** metadata.role_user_set: the user chose the type — never re-guess the role from names. */
+  roleLocked?: boolean;
 };
 
 /** Fast path engine id — bump when mix/master separation or loudness changes. */
@@ -141,19 +145,48 @@ function roleGainLinear(role: VocalRole): number {
   return Math.pow(10, db / 20) * leadPush;
 }
 
-/** Resolve role from any of the layer's type fields + title/section. */
+/**
+ * Resolve role from the layer's type fields + section label.
+ * Whole-word stack detection only, never on the storage path; explicit / user-set /
+ * full-song roles are never demoted by name guessing (see resolveLayerRole).
+ */
 function layerRole(v: FastVocalLayer): VocalRole {
-  const raw = v.taskType || v.type || v.role || "";
-  const label = v.sectionLabel || null;
-  // Stack/choir layers: titles like "Choir center" / generated_by metadata path
-  const blob = `${raw} ${label || ""} ${v.pathHint || ""}`.toLowerCase();
-  if (
-    /choir|ooh|ahh|bgv|backing|stack|pad/.test(blob) &&
-    !/lead|main|melody/.test(blob)
-  ) {
-    return "background";
+  return resolveLayerRole({
+    taskType: v.taskType,
+    type: v.type,
+    role: v.role,
+    sectionLabel: v.sectionLabel,
+    fullSong: v.fullSong === true,
+    roleLocked: v.roleLocked === true,
+  });
+}
+
+/**
+ * RMS over active (non-silent) 50 ms blocks only, so sparse or long takes are not
+ * under-measured by their silence. Falls back to whole-signal RMS when nothing
+ * passes the gate.
+ */
+function activeRmsOf(ch: Float32Array, sampleRate: number, gateDb = -45): number {
+  const block = Math.max(64, Math.floor((sampleRate || 48000) * 0.05));
+  const gate = Math.pow(10, gateDb / 20);
+  const gateSq = gate * gate;
+  let sum = 0;
+  let count = 0;
+  for (let s = 0; s < ch.length; s += block) {
+    const e = Math.min(ch.length, s + block);
+    const n = e - s;
+    if (n <= 0) continue;
+    let bs = 0;
+    for (let i = s; i < e; i++) {
+      const x = ch[i] || 0;
+      bs += x * x;
+    }
+    if (bs / n > gateSq) {
+      sum += bs;
+      count += n;
+    }
   }
-  return resolveVocalRole(raw, label);
+  return count > 0 ? Math.sqrt(sum / count) : rmsOf(ch);
 }
 
 /**
@@ -354,7 +387,13 @@ function duckBeatUnderVocalEnvelope(
  * Lead sits above the beat; support roles target lower ratios so they don't compete.
  */
 function levelMatchToBeat(vocal: PcmStereo, beatRms: number, role: VocalRole): void {
-  const vRms = Math.max(rmsOf(vocal.left), rmsOf(vocal.right), 1e-8);
+  // Measure only the sung (above -45 dBFS) portions so long/sparse takes are not
+  // under-measured and over-boosted. Caps / targets below are unchanged.
+  const vRms = Math.max(
+    activeRmsOf(vocal.left, vocal.sampleRate),
+    activeRmsOf(vocal.right, vocal.sampleRate),
+    1e-8
+  );
   // Lead sits above the beat. Support — especially Stack choir — must stay a quiet bed.
   // Never pull background/harmony up toward lead energy (that made Console-good stacks
   // attack the lead after Produce).
@@ -639,6 +678,9 @@ export async function runFastArrangement(opts: {
       }
 
       // —— AP SPACE: performance + role → character (present / intimate / wide) ——
+      // Full-song takes: no label-driven section treatment (would apply "intro/verse
+      // intimate" to the whole song); space comes from the audio itself.
+      const labelForSection = v.fullSong === true ? null : v.sectionLabel || null;
       let spaceNotes: string[] = [];
       let spaceCharacter = "present";
       let duckDbLayer = 2.0;
@@ -647,7 +689,7 @@ export async function runFastArrangement(opts: {
         const space = decideVocalSpace({
           performance: perf,
           roleType: role,
-          sectionLabel: v.sectionLabel || null,
+          sectionLabel: labelForSection,
           genre: opts.genre ?? null,
           bpm: opts.bpm ?? null,
         });
@@ -676,7 +718,7 @@ export async function runFastArrangement(opts: {
       let sectionRideNotes: string[] = [];
       try {
         const ride = applyVibeSectionRide(pcm, {
-          sectionLabel: v.sectionLabel || null,
+          sectionLabel: labelForSection,
           role,
           vibe: vibeDeltas,
         });

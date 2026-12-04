@@ -18,6 +18,7 @@ import type { ApVocalLayerInput } from "../index";
 import { normalizeToInternalPcm } from "../ingestion/normalize";
 import { pickBestTake, stitchBestPhrases, scoreTake } from "../production/comping";
 import { encodeStereoWav } from "../dsp";
+import { isChoirTitle } from "../roles";
 
 
 type RecRow = {
@@ -49,6 +50,10 @@ type TaskRow = {
     section_id?: string;
     track_fx?: Record<string, number>;
     console_clips?: unknown;
+    /** "full_song" | "section" (absent = "section") */
+    vocal_scope?: string;
+    /** true when the user explicitly chose task.type */
+    role_user_set?: boolean;
   } | null;
 };
 
@@ -285,18 +290,23 @@ export async function collectVocalsForProduce(
     `takes_after_membership=${takes.length} matched=${matched.length} recordings=${recordings.length}`
   );
 
-  // Fallback: use any recording with a usable path when plan membership yields nothing
-  // (common after re-plan, missing selected_in_plan flags, or task_id drift).
+  // No silent fallbacks: only takes whose task is on the active plan (selected_in_plan,
+  // not skipped / inactive) are ever produced. The old "expand to ALL recordings"
+  // fallback pulled in takes from tasks the artist had removed from the plan.
+  const planTaskSet = new Set(selectedTaskIds);
   const withPath = recordings.filter((r) => pickPath(r));
-  if (takes.length === 0 && withPath.length > 0) {
-    takes = oneTakePerTask(withPath);
-    diagnostics.push(`takes_fallback_all_with_path=${takes.length}`);
-  } else if (takes.length <= 1 && withPath.length > takes.length) {
-    const expanded = oneTakePerTask(withPath);
-    if (expanded.length > takes.length) {
-      takes = expanded;
-      diagnostics.push(`takes_expanded_all_recordings=${takes.length}`);
+  {
+    const before = takes.length;
+    takes = takes.filter((t) => Boolean(t.task_id) && planTaskSet.has(t.task_id as string));
+    if (takes.length !== before) {
+      diagnostics.push(`takes_dropped_not_in_active_plan=${before - takes.length}`);
     }
+  }
+  if (takes.length === 0 && withPath.length > 0) {
+    const offPlan = withPath.filter((r) => !r.task_id || !planTaskSet.has(r.task_id)).length;
+    diagnostics.push(
+      `no_takes_on_active_plan recordings_with_path=${withPath.length} off_plan=${offPlan} — not falling back to off-plan recordings`
+    );
   }
   if (recordings.length > 0 && withPath.length === 0) {
     diagnostics.push(
@@ -312,10 +322,9 @@ export async function collectVocalsForProduce(
   const byTask = new Map<string, RecRow[]>();
   for (const r of recordings) {
     if (!pickPath(r)) continue;
-    const tid = (r.task_id || r.id) as string;
-    // Only tasks we already selected via membership OR that appear in takes
-    const allowed = takes.some((t) => (t.task_id || t.id) === tid) || taskById.has(tid);
-    if (!allowed) continue;
+    // Only recordings whose task is on the active plan (never orphan / off-plan takes)
+    if (!r.task_id || !planTaskSet.has(r.task_id)) continue;
+    const tid = r.task_id;
     const list = byTask.get(tid) || [];
     list.push(r);
     byTask.set(tid, list);
@@ -353,30 +362,45 @@ export async function collectVocalsForProduce(
       choir_role?: string;
       stack_mode?: string;
       choir_source_task_id?: string;
+      vocal_scope?: string;
+      role_user_set?: boolean;
     };
-    // Stack/choir layers: force background typing so Produce never level-matches them like lead/harmony
-    const isChoirLayer =
+    const roleLocked = taskMeta.role_user_set === true;
+    const fullSongScope = taskMeta.vocal_scope === "full_song";
+    // Stack/choir layers: force background typing so Produce never level-matches them like lead/harmony.
+    // Metadata markers (generated stacks) always count unless the user set the role; title
+    // guessing is whole-word only and skipped for user-set roles and full-song takes.
+    const choirByMeta =
       taskMeta.generated_by === "ap_choir" ||
       Boolean(taskMeta.choir_source_task_id) ||
-      Boolean(taskMeta.stack_mode) ||
-      /choir|ooh|ahh|bgv|backing/i.test(String(task.title || ""));
-    const sectionLabel =
-      taskMeta.section_label ||
-      task.title ||
-      (isChoirLayer ? "Choir background" : null) ||
-      task.type ||
-      null;
+      Boolean(taskMeta.stack_mode);
+    const choirByTitle = !roleLocked && !fullSongScope && isChoirTitle(task.title);
+    const isChoirLayer = !roleLocked && (choirByMeta || choirByTitle);
+    const fullSong = fullSongScope && !isChoirLayer;
+    // Full-song takes have no section label (downstream must not treat them as intro/verse).
+    const sectionLabel = fullSong
+      ? null
+      : taskMeta.section_label ||
+        task.title ||
+        (isChoirLayer ? "Choir background" : null) ||
+        task.type ||
+        null;
+    // Explicit / user-set type wins; full-song takes are the lead unless the user chose otherwise.
+    const resolvedTaskType: string | null | undefined = isChoirLayer
+      ? taskMeta.choir_role === "double"
+        ? "double"
+        : "background"
+      : fullSong && !roleLocked
+        ? "lead"
+        : task.type;
+    if (fullSong) diagnostics.push(`full_song task=${tid} type=${String(resolvedTaskType || "")}`);
 
     // Console clips are what the artist hears in the Console: split pieces, trims, moves,
     // and deleted regions. Render exactly those instead of auto-picking one take per task,
     // which dropped half of a split and could bring back a deleted piece or old take.
     const clips = taskById.has(tid) ? consoleClipsForTask(task, recById) : null;
     if (clips) {
-      const taskType = isChoirLayer
-        ? taskMeta.choir_role === "double"
-          ? "double"
-          : "background"
-        : task.type;
+      const taskType = resolvedTaskType;
       const trackFx = buildTrackFx(task);
       let pushed = 0;
       for (const clip of clips) {
@@ -398,6 +422,8 @@ export async function collectVocalsForProduce(
             startMs: clip.startMs,
             taskId: task.id,
             trackFx,
+            fullSong,
+            roleLocked,
           });
           placementLog.push({
             taskId: task.id,
@@ -438,16 +464,31 @@ export async function collectVocalsForProduce(
     let chosen = loaded[0];
     let compNote = "single_take";
 
-    if (loaded.length >= 2) {
+    // Comp only like-for-like takes: durations within 25% of the selected-first take.
+    // A much longer take (e.g. a full-song pass) must never be compared/stitched with a
+    // short section take — the selected-first rule picks between them instead.
+    const refLen = loaded[0].pcm.left.length;
+    const pool = loaded.filter((c) => {
+      const l = c.pcm.left.length;
+      const mx = Math.max(l, refLen);
+      return mx > 0 && Math.min(l, refLen) / mx >= 0.75;
+    });
+    if (pool.length < loaded.length) {
+      diagnostics.push(
+        `comp_skip_mismatched_length task=${tid} kept=${pool.length} of=${loaded.length} (selected-first)`
+      );
+    }
+
+    if (pool.length >= 2) {
       try {
-        const { best, scores, index } = pickBestTake(loaded.map((c) => ({ pcm: c.pcm })));
-        chosen = loaded[index];
+        const { scores, index } = pickBestTake(pool.map((c) => ({ pcm: c.pcm })));
+        chosen = pool[index];
         compNote = `best_take idx=${index} score=${scores[index].score.toFixed(1)}`;
         // Phrase stitch when 2+ solid takes of similar length
-        const lengths = loaded.map((c) => c.pcm.left.length);
+        const lengths = pool.map((c) => c.pcm.left.length);
         const minL = Math.min(...lengths);
         const maxL = Math.max(...lengths);
-        const solid = loaded.filter((_, i) => scores[i].score > 0 && scores[i].clipRatio < 0.01);
+        const solid = pool.filter((_, i) => scores[i].score > 0 && scores[i].clipRatio < 0.01);
         if (solid.length >= 2 && maxL > 0 && minL / maxL > 0.75) {
           const stitched = stitchBestPhrases(
             solid.map((c) => c.pcm),
@@ -490,16 +531,15 @@ export async function collectVocalsForProduce(
     vocals.push({
       buffer: chosen.buffer,
       pathHint: chosen.path,
-      // Existing stacks may still be type=harmony from older mapTaskType — coerce to background
-      taskType: isChoirLayer
-        ? taskMeta.choir_role === "double"
-          ? "double"
-          : "background"
-        : task.type,
+      // Existing stacks may still be type=harmony from older mapTaskType — coerce to background.
+      // Full-song takes: placed at the recording's own placement; task end_ms never trims them.
+      taskType: resolvedTaskType,
       sectionLabel,
       startMs,
       taskId: task.id,
       trackFx: buildTrackFx(task),
+      fullSong,
+      roleLocked,
     });
     placementLog.push({
       taskId: task.id,
@@ -511,6 +551,11 @@ export async function collectVocalsForProduce(
   }
 
   diagnostics.push(`vocals_loaded=${vocals.length}`);
+  if (vocals.length === 0) {
+    diagnostics.push(
+      `no_vocals_after_plan_matching active_plan_tasks=${selectedTaskIds.length} recordings=${recordings.length} with_path=${withPath.length} takes=${takes.length}`
+    );
+  }
   if (vocals.length <= 1 && recordings.length > 1) {
     diagnostics.push(
       `WARN_single_vocal_of_many recordings=${recordings.length} takes=${takes.length}`

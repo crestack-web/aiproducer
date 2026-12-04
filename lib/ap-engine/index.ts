@@ -115,6 +115,10 @@ export type ApVocalLayerInput = {
   startMs?: number | null;
   trackFx?: TrackFxInput | null;
   taskId?: string;
+  /** recording_tasks.metadata.vocal_scope === "full_song" (whole song in one take). */
+  fullSong?: boolean;
+  /** recording_tasks.metadata.role_user_set — user chose the type; never re-guess it. */
+  roleLocked?: boolean;
 };
 
 export type ApArrangementInput = {

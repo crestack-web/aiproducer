@@ -6,6 +6,7 @@ import type { AudioMixProvider, StemKind } from "@/lib/audio/types";
 import { resolveAudioUrl } from "@/lib/storage";
 import { getRoexEnv } from "@/lib/env";
 import { checkProjectProduceReady } from "@/lib/production/check-project-produce-ready";
+import { resolveVocalRole } from "@/lib/ap-engine/roles";
 
 export type RecordingRow = {
   id: string;
@@ -79,13 +80,26 @@ export function getMixProvider(): AudioMixProvider {
   return new MockMixProvider();
 }
 
+/**
+ * Stem kind for a recording task type. Derived from the AP engine's resolveVocalRole so
+ * the two role mappers cannot drift (intro/outro vocals are lead-family stems).
+ */
 export function vocalStemKind(taskType: string): StemKind {
-  const t = taskType.toLowerCase();
-  if (t.includes("double")) return "DOUBLE";
-  if (t.includes("harmony")) return "HARMONY";
-  if (t.includes("adlib") || t.includes("call")) return "ADLIBS";
-  if (t.includes("background") || t.includes("hum") || t.includes("texture")) return "BACKGROUND";
-  return "LEAD";
+  const role = resolveVocalRole(taskType, null);
+  switch (role) {
+    case "double":
+      return "DOUBLE";
+    case "harmony_high":
+    case "harmony_mid":
+    case "harmony_low":
+      return "HARMONY";
+    case "adlib":
+      return "ADLIBS";
+    case "background":
+      return "BACKGROUND";
+    default:
+      return "LEAD";
+  }
 }
 
 export async function sleep(ms: number) {

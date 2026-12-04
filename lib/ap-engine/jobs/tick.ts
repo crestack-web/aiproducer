@@ -198,6 +198,12 @@ export async function runInternalApProduceJob(opts: {
         return null;
       })(),
       productionDirection,
+      // Real project tempo for the section map (run-full-phased / section-map fall back to 100).
+      bpm: (() => {
+        const raw = (project as { tempo?: unknown } | null)?.tempo;
+        const n = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : NaN;
+        return Number.isFinite(n) && n > 0 ? n : null;
+      })(),
       placementLog,
       report,
       patch,
