@@ -7417,6 +7417,7 @@ export function ProducerView({
           />
           {!isNarrow && (
             <span
+              className="ap-hdr-brand"
               style={{
                 fontWeight: 800,
                 fontSize: 12,
@@ -7626,7 +7627,7 @@ export function ProducerView({
               <circle cx="12" cy="14" r="2" fill="currentColor" stroke="none" />
               <circle cx="18" cy="8" r="2" fill="currentColor" stroke="none" />
             </svg>
-            {!isNarrow && <span style={{ fontSize: 12, fontWeight: 700 }}>Mixer</span>}
+            {!isNarrow && <span className="ap-hdr-label" style={{ fontSize: 12, fontWeight: 700 }}>Mixer</span>}
           </button>
         ) : null}
 
@@ -7840,7 +7841,7 @@ export function ProducerView({
         >
           <span aria-hidden="true">{transportPhase === "preparing" ? "…" : playing ? "❚❚" : "▶"}</span>
           {!isNarrow && transportPhase !== "preparing" && (
-            <span style={{ fontSize: 12, fontWeight: 800 }}>{playing ? "Pause" : "Play"}</span>
+            <span className="ap-hdr-label" style={{ fontSize: 12, fontWeight: 800 }}>{playing ? "Pause" : "Play"}</span>
           )}
         </button>
         {transportPhase === "preparing" ? (
@@ -7872,7 +7873,7 @@ export function ProducerView({
         ) : null}
 
         <div className="ap-console-position" aria-label="Playback position" style={{ fontVariantNumeric: "tabular-nums", fontSize: 13, color: text, minWidth: 88, fontWeight: 650, padding: "5px 10px", borderRadius: 10, background: "rgba(255,255,255,0.045)", border: `1px solid ${border}` }}>
-          <span style={{ display: "block", fontSize: 8, letterSpacing: "0.12em", color: faint, marginBottom: 2 }}>POSITION</span>
+          <span className="ap-hdr-caption" style={{ display: "block", fontSize: 8, letterSpacing: "0.12em", color: faint, marginBottom: 2 }}>POSITION</span>
           {formatPlayhead(playheadMs)}
           {typeof window !== "undefined" &&
           (() => {
