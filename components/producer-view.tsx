@@ -3524,6 +3524,30 @@ export function ProducerView({
     setCountInBeat(null);
   }
 
+  /**
+   * While the mic is open, browsers switch audio to call/voice mode (echo cancellation,
+   * Bluetooth headset profile, iOS play-and-record, Windows communications ducking). A
+   * playback engine created or running in that mode can stay there after the mic closes.
+   * Rebuild it once the mic is released so playback is back on normal speaker output.
+   */
+  function resetPlaybackAfterMic() {
+    try {
+      const nav = navigator as Navigator & { audioSession?: { type?: string } };
+      if (nav.audioSession && typeof nav.audioSession.type === "string") nav.audioSession.type = "auto";
+    } catch {
+      /* ignore */
+    }
+    if (playingRef.current) return;
+    const old = audioCtxRef.current;
+    if (!old) return;
+    audioCtxRef.current = null;
+    try {
+      void old.close().catch(() => undefined);
+    } catch {
+      /* ignore */
+    }
+  }
+
   async function startConsoleRecord() {
     if (!projectId) {
       setEditMsg("Missing project");
