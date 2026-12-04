@@ -1552,9 +1552,28 @@ export function ProducerView({
     pcm: PcmCapture | null;
   } | null>(null);
   /** Takes that play locally but failed server upload — keep Blob until retry succeeds */
-  const pendingTakeBlobsRef = useRef<
-    Map<string, { blob: Blob; name: string; durationMs: number; placementStartMs?: number }>
-  >(new Map());
+  /** Failed Console uploads per track, oldest first. Each keeps its own clip id so a second
+   *  failed take never overwrites the first, and a later good take never discards them. */
+  type PendingTake = {
+    blob: Blob;
+    name: string;
+    durationMs: number;
+    placementStartMs?: number;
+    clipId?: string;
+  };
+  const pendingTakeBlobsRef = useRef<Map<string, PendingTake[]>>(new Map());
+  function pendingTakesFor(taskId: string): PendingTake[] {
+    return pendingTakeBlobsRef.current.get(taskId) || [];
+  }
+  function addPendingTake(taskId: string, take: PendingTake) {
+    const list = pendingTakesFor(taskId).filter((t) => !take.clipId || t.clipId !== take.clipId);
+    pendingTakeBlobsRef.current.set(taskId, [...list, take]);
+  }
+  function removePendingTake(taskId: string, take: PendingTake) {
+    const list = pendingTakesFor(taskId).filter((t) => t !== take);
+    if (list.length) pendingTakeBlobsRef.current.set(taskId, list);
+    else pendingTakeBlobsRef.current.delete(taskId);
+  }
   const recordTickRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const liveMeterRafRef = useRef<number | null>(null);
   const liveMeterCtxRef = useRef<AudioContext | null>(null);
@@ -2934,19 +2953,19 @@ export function ProducerView({
   }
 
   async function retryPendingUpload(taskId: string) {
-    const pending = pendingTakeBlobsRef.current.get(taskId);
-    if (!pending) {
+    if (pendingTakesFor(taskId).length === 0) {
       // Try recover from blob: audioUrl on the layer
-      const layer = layers.find((l) => l.id === taskId);
+      const layer = layersRef.current.find((l) => l.id === taskId);
       const url = layer?.audioUrl;
       if (url && url.startsWith("blob:")) {
         try {
           const res = await fetch(url);
           const blob = await res.blob();
-          pendingTakeBlobsRef.current.set(taskId, {
+          addPendingTake(taskId, {
             blob,
             name: "take-retry.wav",
             durationMs: Math.max(500, (layer?.endMs || 0) - (layer?.startMs || 0)),
+            placementStartMs: layer?.startMs,
           });
         } catch {
           setEditMsg("Could not recover take from memory — re-record this part");
@@ -2957,99 +2976,146 @@ export function ProducerView({
         return;
       }
     }
-    const pack = pendingTakeBlobsRef.current.get(taskId);
-    if (!pack) return;
     markTrackBusy(taskId, "Retrying upload…");
     setEditMsg(null);
+    let failed = 0;
     try {
-      const placeMs = pack.placementStartMs ?? layers.find((l) => l.id === taskId)?.startMs ?? 0;
-      let uj: RecordingUploadJson = {};
-      let upOk = false;
-      if (pack.blob.size <= 3_200_000) {
-        const fd = new FormData();
-        fd.append("file", pack.blob, pack.name || "take.wav");
-        fd.append("duration_ms", String(pack.durationMs));
-        fd.append("source", "record");
-        fd.append("placement_start_ms", String(placeMs));
-        const up = await fetch(`/api/recording-tasks/${taskId}/recordings`, {
-          method: "POST",
-          body: fd,
-        });
-        uj = (await up.json().catch(() => ({}))) as RecordingUploadJson;
-        upOk = up.ok;
-      } else {
-        const signRes = await fetch(`/api/recording-tasks/${taskId}/recordings`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            duration_ms: pack.durationMs,
-            content_type: pack.blob.type || "audio/wav",
-            placement_start_ms: placeMs,
-            source: "record",
-          }),
-        });
-        const signJ = (await signRes.json().catch(() => ({}))) as RecordingUploadJson;
-        if (!signRes.ok) {
-          uj = signJ;
-        } else {
-          const signedUrl = signJ.upload?.signedUrl || signJ.signedUrl;
-          if (!signedUrl) {
-            uj = { error: "No signed upload URL" };
-          } else {
-            const put = await fetch(signedUrl, {
-              method: "PUT",
-              headers: (signJ.upload?.headers as Record<string, string> | undefined) || {
-                "Content-Type": pack.blob.type || "audio/wav",
-              },
-              body: pack.blob,
-            });
-            upOk = put.ok;
-            uj = put.ok ? signJ : { error: `Storage PUT ${put.status}` };
-          }
-        }
+      for (const pack of [...pendingTakesFor(taskId)]) {
+        const ok = await retryOnePendingTake(taskId, pack);
+        if (!ok) failed++;
       }
-      if (!upOk) {
-        setEditMsg(
-          (typeof uj.error === "string" ? uj.error : "Upload failed again") +
-            " — Download take to keep a local copy"
-        );
-        return;
-      }
-      pendingTakeBlobsRef.current.delete(taskId);
-      await fetch(`/api/recording-tasks/${taskId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          status: "completed",
-          end_ms: Math.round(
-            (layers.find((l) => l.id === taskId)?.startMs || 0) + pack.durationMs
-          ),
-        }),
-      }).catch(() => null);
-      const audioUrl =
-        audioUrlFromUploadJson(uj);
-      setLayers((prev) =>
-        prev.map((l) =>
-          l.id === taskId
-            ? {
-                ...l,
-                audioUrl: audioUrl || l.audioUrl,
-                uploadFailed: false,
-                recordingId: (uj.recording?.id as string) || l.recordingId,
-              }
-            : l
-        )
-      );
-      clearTrackBusy(taskId);
-      setEditMsg(null);
     } catch (e) {
+      failed++;
       setEditMsg(e instanceof Error ? e.message : "Retry upload failed");
+    }
+    clearTrackBusy(taskId);
+    if (failed > 0) {
+      setEditMsg(
+        `${failed} take${failed === 1 ? "" : "s"} still not uploaded — Download to keep a local copy, then Retry`
+      );
+    } else {
+      setEditMsg(null);
+      onLayersChanged?.();
     }
   }
 
+  async function retryOnePendingTake(taskId: string, pack: PendingTake): Promise<boolean> {
+    const layerNow = layersRef.current.find((l) => l.id === taskId);
+    const clipNow = pack.clipId ? layerNow?.clips?.find((c) => c.id === pack.clipId) : undefined;
+    const placeMs = clipNow?.startMs ?? pack.placementStartMs ?? layerNow?.startMs ?? 0;
+    let uj: RecordingUploadJson = {};
+    let upOk = false;
+    if (pack.blob.size <= 3_200_000) {
+      const fd = new FormData();
+      fd.append("file", pack.blob, pack.name || "take.wav");
+      fd.append("duration_ms", String(pack.durationMs));
+      fd.append("source", "record");
+      fd.append("placement_start_ms", String(placeMs));
+      const up = await fetch(`/api/recording-tasks/${taskId}/recordings`, {
+        method: "POST",
+        body: fd,
+      });
+      uj = (await up.json().catch(() => ({}))) as RecordingUploadJson;
+      upOk = up.ok;
+    } else {
+      const signRes = await fetch(`/api/recording-tasks/${taskId}/recordings`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          duration_ms: pack.durationMs,
+          content_type: pack.blob.type || "audio/wav",
+          placement_start_ms: placeMs,
+          source: "record",
+        }),
+      });
+      const signJ = (await signRes.json().catch(() => ({}))) as RecordingUploadJson;
+      if (!signRes.ok) {
+        uj = signJ;
+      } else {
+        const signedUrl = signJ.upload?.signedUrl || signJ.signedUrl;
+        if (!signedUrl) {
+          uj = { error: "No signed upload URL" };
+        } else {
+          const put = await fetch(signedUrl, {
+            method: "PUT",
+            headers: (signJ.upload?.headers as Record<string, string> | undefined) || {
+              "Content-Type": pack.blob.type || "audio/wav",
+            },
+            body: pack.blob,
+          });
+          upOk = put.ok;
+          uj = put.ok ? signJ : { error: `Storage PUT ${put.status}` };
+        }
+      }
+    }
+    if (!upOk) return false;
+    removePendingTake(taskId, pack);
+    const audioUrl = audioUrlFromUploadJson(uj);
+    const recId = typeof uj.recording?.id === "string" && uj.recording.id ? uj.recording.id : null;
+    // Stamp the saved take onto ITS clip (multi-clip lanes) or the single region, keeping
+    // wherever the artist has moved it since; then save the lane so selection matches.
+    const stamp = (l: ProducerLayer): ProducerLayer => {
+      if (pack.clipId && l.clips && l.clips.length > 0) {
+        const clips = l.clips.map((c) =>
+          c.id === pack.clipId
+            ? {
+                ...c,
+                id: recId || c.id,
+                audioUrl: audioUrl || c.audioUrl,
+                recordingId: recId || c.recordingId || null,
+              }
+            : c
+        );
+        return {
+          ...l,
+          clips,
+          audioUrl: clips[0]?.audioUrl ?? l.audioUrl,
+          recordingId: clips[0]?.recordingId ?? l.recordingId,
+          uploadFailed: clips.some((c) => !c.recordingId && (c.audioUrl || "").startsWith("blob:")),
+        };
+      }
+      return {
+        ...l,
+        audioUrl: audioUrl || l.audioUrl,
+        recordingId: recId || l.recordingId,
+        uploadFailed: pendingTakesFor(taskId).length > 0,
+      };
+    };
+    if (pack.clipId && recId) {
+      clipIdRemapRef.current.set(pack.clipId, {
+        id: recId,
+        startMs: placeMs,
+        endMs: placeMs + pack.durationMs,
+        audioUrl: audioUrl || null,
+        recordingId: recId,
+      });
+      setSelectedClipId((cur) => (cur === pack.clipId ? recId : cur));
+    }
+    setLayers((prev) => prev.map((l) => (l.id === taskId ? stamp(l) : l)));
+    const current = layersRef.current.find((l) => l.id === taskId);
+    if (current) {
+      const next = stamp(current);
+      persistLayerStructure(next);
+    }
+    return true;
+  }
+
   function downloadPendingTake(taskId: string) {
-    const pending = pendingTakeBlobsRef.current.get(taskId);
+    const pendingList = pendingTakesFor(taskId);
     const layer = layers.find((l) => l.id === taskId);
+    if (pendingList.length > 1) {
+      pendingList.forEach((p, i) => {
+        const a = document.createElement("a");
+        const url = URL.createObjectURL(p.blob);
+        a.href = url;
+        a.download = `${(layer?.label || "take").replace(/[^\w\-]+/g, "_")}-${taskId.slice(0, 8)}-${i + 1}.wav`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 2000);
+      });
+      setEditMsg(`Downloaded ${pendingList.length} local takes — keep these files safe, then Retry upload`);
+      return;
+    }
+    const pending = pendingList[0];
     const run = async () => {
       let blob = pending?.blob;
       if (!blob && layer?.audioUrl?.startsWith("blob:")) {
@@ -3309,11 +3375,12 @@ export function ProducerView({
       }
 
       if (!upOk) {
-        pendingTakeBlobsRef.current.set(taskId, {
+        addPendingTake(taskId, {
           blob: uploadBlob,
           name: uploadName,
           durationMs,
           placementStartMs: placeMs,
+          clipId: takeClipId,
         });
         setLayers((prev) =>
           prev.map((l) =>
@@ -3338,7 +3405,6 @@ export function ProducerView({
         clearTrackBusy(taskId);
         return;
       }
-      pendingTakeBlobsRef.current.delete(taskId);
       const audioUrl =
         audioUrlFromUploadJson(uj);
       if (audioUrl) {
@@ -3351,92 +3417,78 @@ export function ProducerView({
             if (hi) peakCache.set(`${audioUrl}::2048`, hi);
           }
         }
-        const serverClipId =
-          (typeof uj.recording?.id === "string" && uj.recording.id) || takeClipId;
-        setLayers((prev) =>
-          prev.map((l) => {
-            if (l.id !== taskId) return l;
-            const clips = (l.clips && l.clips.length > 0
-              ? l.clips
-              : l.audioUrl || l.recordingId
-                ? [
-                    {
-                      id: l.recordingId || l.id,
-                      startMs: l.startMs,
-                      endMs: l.endMs,
-                      audioUrl: l.audioUrl,
-                      recordingId: l.recordingId,
-                      offsetMs: l.mediaOffsetMs || 0,
-                    },
-                  ]
-                : []
-            ).map((c) =>
-              c.id === takeClipId
-                ? {
-                    ...c,
-                    id: serverClipId,
-                    audioUrl: audioUrl || c.audioUrl,
-                    recordingId:
-                      (typeof uj.recording?.id === "string" && uj.recording.id) ||
-                      c.recordingId ||
-                      null,
-                    startMs: placementStartMs,
-                    endMs: placementStartMs + durationMs,
-                  }
-                : c
-            );
-            const hasTake = clips.some((c) => c.id === serverClipId || c.id === takeClipId);
-            if (!hasTake) {
-              // Optimistic first take is a single region (no clips[]) — just stamp server URL
-              if (!l.clips?.length) {
-                return {
-                  ...l,
-                  audioUrl: audioUrl || l.audioUrl,
-                  recordingId:
-                    (typeof uj.recording?.id === "string" && uj.recording.id) ||
-                    l.recordingId,
-                  startMs: placementStartMs,
-                  endMs: placementStartMs + durationMs,
-                  uploadFailed: false,
-                };
-              }
-              return mergeTakeOntoLayer(l, {
-                id: serverClipId,
-                startMs: placementStartMs,
-                endMs: placementStartMs + durationMs,
-                audioUrl: audioUrl,
-                recordingId:
-                  (typeof uj.recording?.id === "string" && uj.recording.id) || null,
-                uploadFailed: false,
-              });
-            }
-            const sorted = [...clips].sort((a, b) => a.startMs - b.startMs);
+      }
+      // Stamp the saved take into the CURRENT lane. The take is editable while it uploads, so a
+      // move, trim or delete made meanwhile must survive (forcing the record-time position back
+      // made dragged takes jump back on reload, and a deleted take could return).
+      const serverRecId =
+        typeof uj.recording?.id === "string" && uj.recording.id ? uj.recording.id : null;
+      const serverClipId = serverRecId || takeClipId;
+      if (serverClipId !== takeClipId) {
+        clipIdRemapRef.current.set(takeClipId, {
+          id: serverClipId,
+          startMs: placementStartMs,
+          endMs: placementStartMs + durationMs,
+          audioUrl: audioUrl || localUrl,
+          recordingId: serverRecId,
+        });
+        const drag = dragRef.current;
+        if (drag && drag.id === `${taskId}::${takeClipId}`) drag.id = `${taskId}::${serverClipId}`;
+      }
+      const stampSavedTake = (l: ProducerLayer): { layer: ProducerLayer; present: boolean } => {
+        if (l.clips && l.clips.length > 0) {
+          let present = false;
+          const clips = l.clips.map((c) => {
+            if (c.id !== takeClipId && c.id !== serverClipId) return c;
+            present = true;
             return {
+              ...c,
+              id: serverClipId,
+              audioUrl: audioUrl || c.audioUrl,
+              recordingId: serverRecId || c.recordingId || null,
+            };
+          });
+          const sorted = [...clips].sort((x, y) => x.startMs - y.startMs);
+          return {
+            present,
+            layer: {
               ...l,
-              clips: sorted.length > 1 ? sorted : undefined,
-              startMs: sorted[0]?.startMs ?? placementStartMs,
-              endMs: sorted[sorted.length - 1]?.endMs ?? placementStartMs + durationMs,
-              audioUrl: sorted[0]?.audioUrl ?? audioUrl ?? l.audioUrl,
+              clips: sorted,
+              audioUrl: sorted[0]?.audioUrl ?? l.audioUrl,
               recordingId: sorted[0]?.recordingId ?? l.recordingId,
               uploadFailed: false,
-            };
-          })
-        );
-        setSelectedClipId(serverClipId);
-        // Re-map peaks to task id under the server URL resolution
-        setPeaksById((prev) => {
-          const existing = prev[taskId];
-          if (!existing) return prev;
-          return { ...prev, [taskId]: existing };
-        });
+            },
+          };
+        }
+        // Single region: only stamp it if it is still this take (not undone / replaced)
+        if (localUrl && l.audioUrl === localUrl) {
+          return {
+            present: true,
+            layer: {
+              ...l,
+              audioUrl: audioUrl || l.audioUrl,
+              recordingId: serverRecId || l.recordingId,
+              uploadFailed: false,
+            },
+          };
+        }
+        return { present: false, layer: l };
+      };
+      setLayers((prev) => prev.map((l) => (l.id === taskId ? stampSavedTake(l).layer : l)));
+      setSelectedClipId((cur) => (cur === takeClipId ? serverClipId : cur));
+      const currentLayer = layersRef.current.find((l) => l.id === taskId);
+      if (currentLayer) {
+        const { layer: nextLayer, present } = stampSavedTake(currentLayer);
+        // Persist what is on the lane now. The upload made this take the only selected one;
+        // saving the lane re-selects exactly the clips that are still there.
+        persistLayerStructure(nextLayer);
+        if (!present && !(nextLayer.clips && nextLayer.clips.length > 0) && nextLayer.recordingId) {
+          // Take deleted/undone during upload on a single-region lane: restore its selection
+          void fetch(`/api/recording-tasks/${taskId}/recordings/${nextLayer.recordingId}/select`, {
+            method: "POST",
+          }).catch(() => undefined);
+        }
       }
-      // Keep local object URL until React swaps to server URL (revoke would break mid-frame)
-      // Persist multi-clip layout + take span for this track
-      setLayers((prev) => {
-        const layer = prev.find((l) => l.id === taskId);
-        if (layer) persistLayerStructure(layer);
-        return prev;
-      });
       clearTrackBusy(taskId);
       setArmedTrackId(taskId);
       setSelectedTrackId(taskId);
