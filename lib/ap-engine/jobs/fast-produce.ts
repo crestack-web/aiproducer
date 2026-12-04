@@ -35,6 +35,12 @@ import {
 } from "@/lib/ap-engine/master/loudness";
 import { runMasteringAgent } from "@/lib/ap-engine/master/agent";
 import {
+  resolveMasterTargetLufs,
+  masterLoudnessDiagnostics,
+  type MasterLoudnessReport,
+} from "@/lib/ap-engine/master/master-loudness";
+import { measureIntegratedLufs, truePeakDbtp } from "@/lib/ap-engine/master/lufs";
+import {
   applyConsoleFxWithAutomation,
   applyConsoleTrackFx as applyConsoleTrackFxShared,
   type ConsoleTrackFx,
@@ -132,7 +138,7 @@ export type FastVocalLayer = {
 };
 
 /** Fast path engine id — bump when mix/master separation or loudness changes. */
-export const FAST_ENGINE_VERSION = "ap-fast-space-10-console-fx";
+export const FAST_ENGINE_VERSION = "ap-fast-space-11-loud-master";
 
 /**
  * Post level-match fader from role hierarchy (linear).
@@ -928,11 +934,14 @@ export async function runFastArrangement(opts: {
             : "balanced",
     targetLufsHint: undefined,
   });
-  // Vibe LUFS nudge on top of genre/mood base
-  masterCtx.targetLufs = Math.max(
-    -14.5,
-    Math.min(-9, masterCtx.targetLufs + (vibeDeltas.targetLufsNudge || 0))
-  );
+  // Commercial genre loudness target (afro/pop/hip-hop ≈ -9, R&B/soul ≈ -10,
+  // acoustic/ballad ≈ -11, default -9.5) + bounded vibe nudge (−1.5..+1 LU).
+  // Previously this value was computed but never reached the master agent, which
+  // used its own -11.5+style*2.8 formula capped at -9.5.
+  masterCtx.targetLufs = resolveMasterTargetLufs({
+    genre: opts.genre ?? null,
+    nudgeDb: vibeDeltas.targetLufsNudge || 0,
+  });
   const CEILING_DB = -1.0;
   const masterDecision: MasterDecision = {
     eq: [],
@@ -962,6 +971,7 @@ export async function runFastArrangement(opts: {
   let masterSummary: string | null = null;
   let masterSteps: string[] = [];
   let TARGET_LUFS = masterCtx.targetLufs;
+  let loudnessReport: MasterLoudnessReport | null = null;
 
   try {
     const agent = runMasteringAgent(mix, masterDecision, {
@@ -969,9 +979,11 @@ export async function runFastArrangement(opts: {
       vocalSit: "forward",
       platform: "both",
       bpm: opts.bpm ?? null,
+      targetLufs: masterCtx.targetLufs,
     });
     master = agent.pcm;
     TARGET_LUFS = agent.context.targetLufs;
+    loudnessReport = agent.loudness ?? null;
     proxyBeforeDb = agent.before.integratedDb;
     proxyAfterDb = agent.after.integratedDb;
     loudness = {
@@ -998,7 +1010,9 @@ export async function runFastArrangement(opts: {
       { type: "peak", freq: 3800, gainDb: -0.8, q: 1.2 },
       { type: "highshelf", freq: 11000, gainDb: 0.8, q: 0.7 },
     ]);
-    loudness = normalizeToStreamingTarget(master, TARGET_LUFS, CEILING_DB, 0.35);
+    const fallbackLoudness = normalizeToStreamingTarget(master, TARGET_LUFS, CEILING_DB, 0.35);
+    loudnessReport = fallbackLoudness.report ?? null;
+    loudness = fallbackLoudness;
     truePeakLimit(master, CEILING_DB, 0.35);
     proxyBeforeDb = loudness.beforeDb;
     proxyAfterDb = loudness.afterDb;
@@ -1023,11 +1037,30 @@ export async function runFastArrangement(opts: {
     if (master.right[i]! < -1) master.right[i] = -1;
   }
 
-  const masterWav = encodeStereoWav(master);
+  // 24-bit master (was 16-bit dithered). lib/audio/wav.ts, browsers and ffmpeg decode it;
+  // the MP3 copy is still made from this WAV at 320 kbps.
+  const masterWav = encodeStereoWav(master, 24);
   const durationMs = Math.round((mix.left.length / mix.sampleRate) * 1000);
+  const finalMasterLufs = measureIntegratedLufs(master);
+  const finalMasterTruePeakDb = truePeakDbtp(master);
+  const masterLoudnessFlat: Record<string, number | boolean> = loudnessReport
+    ? {
+        ...masterLoudnessDiagnostics(loudnessReport),
+        master_lufs_integrated: Math.round(finalMasterLufs * 100) / 100,
+        master_true_peak_db: Math.round(finalMasterTruePeakDb * 100) / 100,
+      }
+    : {
+        master_lufs_integrated: Math.round(finalMasterLufs * 100) / 100,
+        master_true_peak_db: Math.round(finalMasterTruePeakDb * 100) / 100,
+        master_target_lufs: Math.round(TARGET_LUFS * 100) / 100,
+      };
+  console.info("[fast-produce] master loudness", JSON.stringify(masterLoudnessFlat));
 
   const diagnostics: Record<string, unknown> = {
     path: "fast-space",
+    ...masterLoudnessFlat,
+    master_wav_bit_depth: 24,
+    master_sample_rate: master.sampleRate,
     engineVersion: FAST_ENGINE_VERSION,
     layerCount: layers.length,
     durationMs,

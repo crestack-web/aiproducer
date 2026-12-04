@@ -14,7 +14,12 @@ import {
 import type { MasterDecision, PcmStereo } from "../types";
 import { analyzeMasterInput, type MasterAnalysis } from "./analyze";
 import { resolveMasterContext, type MasterContext } from "./context";
-import { normalizeToStreamingTarget, truePeakLimit } from "./loudness";
+import { truePeakLimit } from "./loudness";
+import {
+  masterToLoudnessTarget,
+  resolveMasterTargetLufs,
+  type MasterLoudnessReport,
+} from "./master-loudness";
 import { extractSongFingerprint, type SongFingerprint } from "./song-fingerprint";
 import { resolveStyleAxis, styleLabel, type StyleAxis } from "./style-axis";
 import { mergeArtistProfile, type ArtistMasterProfile } from "./artist-profile";
@@ -28,6 +33,8 @@ export type MasterAgentResult = {
   styleAxis: StyleAxis;
   steps: string[];
   summary: string;
+  /** Loudness stage report (target, measured LUFS, true peak, limiter GR). */
+  loudness?: MasterLoudnessReport;
 };
 
 export type MasterAgentOptions = {
@@ -39,6 +46,8 @@ export type MasterAgentOptions = {
   style?: number | string | null;
   bpm?: number | null;
   artistProfile?: ArtistMasterProfile | null;
+  /** Explicit integrated LUFS target (overrides the genre/style resolver). */
+  targetLufs?: number | null;
 };
 
 function correctiveEq(
@@ -145,15 +154,28 @@ function saturation(out: PcmStereo, style: StyleAxis, density: number): string {
   return `saturation ${amount.toFixed(2)} (${styleLabel(style)})`;
 }
 
-function targetFromStyle(ctx: MasterContext, style: StyleAxis, loudnessBiasDb: number): number {
-  // Competitive commercial loudness (RMS proxy). Raw stays more dynamic.
-  // ~-11.5 raw → ~-9 polished so masters don't feel quiet vs streaming refs.
-  const base = -11.5 + style * 2.8;
-  let t = base;
-  if (ctx.mood === "loud") t = Math.max(t, -10.5);
-  if (ctx.mood === "spacious") t = Math.min(t, -12.5);
-  t += loudnessBiasDb;
-  return Math.min(-9.5, Math.max(-14.5, t));
+/**
+ * Integrated LUFS target. Was: -11.5 + style*2.8 clamped to [-14.5, -9.5] (typically
+ * landed -10.2..-10.5, never louder than -9.5). Now: commercial genre targets
+ * (afro/pop/hip-hop ≈ -9, R&B/soul/gospel ≈ -10, acoustic/ballad/jazz ≈ -11, default -9.5)
+ * with small bounded mood/style nudges; an explicit opts.targetLufs wins.
+ */
+function targetFromStyle(
+  ctx: MasterContext,
+  style: StyleAxis,
+  loudnessBiasDb: number,
+  explicitTarget?: number | null
+): number {
+  if (typeof explicitTarget === "number" && Number.isFinite(explicitTarget)) {
+    return Math.max(-14, Math.min(-7.5, explicitTarget));
+  }
+  const t = resolveMasterTargetLufs({
+    genre: ctx.genre,
+    mood: ctx.mood === "spacious" ? "spacious" : null,
+    style,
+    nudgeDb: loudnessBiasDb,
+  });
+  return Math.max(-14, Math.min(-7.5, t));
 }
 
 function buildSummary(
@@ -207,7 +229,7 @@ export function runMasteringAgent(
     targetLufsHint: decision.targetLufs,
   });
 
-  const targetLufs = targetFromStyle(ctx, style, artist.loudnessBiasDb);
+  const targetLufs = targetFromStyle(ctx, style, artist.loudnessBiasDb, opts?.targetLufs ?? null);
   const ceiling = Math.min(-1.0, decision.limiterCeilingDb ?? -1.0);
 
   const out = cloneStereo(mix);
@@ -229,17 +251,18 @@ export function runMasteringAgent(
     applyGainStereo(out, dbToGain(Math.min(1.5, decision.makeupDb * (0.5 + style * 0.5))));
   }
 
-  const ln = normalizeToStreamingTarget(out, targetLufs, ceiling, 0.35);
+  // Gain → lookahead true-peak limit → re-measure (BS.1770 LUFS), from the unlimited
+  // source each pass. Replaces the old 2 ms limiter + whole-song down-scaling on overs.
+  const ln = masterToLoudnessTarget(out, targetLufs, ceiling);
   steps.push(
-    `limit ~${targetLufs.toFixed(1)} (${ln.beforeDb.toFixed(1)}→${ln.afterDb.toFixed(1)}, ${ln.passes}p)`
+    `limit ${targetLufs.toFixed(1)} LUFS (${ln.beforeLufs.toFixed(1)}→${ln.afterLufs.toFixed(1)}, ` +
+      `gain ${ln.gainDb.toFixed(1)} dB, GR max ${ln.limiterMaxGrDb.toFixed(1)} dB, ` +
+      `TP ${ln.truePeakDb.toFixed(2)} dBTP, ${ln.passes}p${ln.cappedByLimiter ? ", capped" : ""})`
   );
+  // Safety only: a no-op when the loudness stage already met the ceiling.
   truePeakLimit(out, ceiling, 0.35);
 
-  let after = analyzeMasterInput(out);
-  if (after.truePeakDb > -0.8) {
-    truePeakLimit(out, -1.2, 0.2);
-    after = analyzeMasterInput(out);
-  }
+  const after = analyzeMasterInput(out);
 
   const summary = buildSummary(ctx, before, after, fp, style, steps);
   if (typeof console !== "undefined") {
@@ -247,7 +270,17 @@ export function runMasteringAgent(
     console.log("[ap-master-agent]", steps.join(" | "));
   }
 
-  return { pcm: out, before, after, context: ctx, fingerprint: fp, styleAxis: style, steps, summary };
+  return {
+    pcm: out,
+    before,
+    after,
+    context: { ...ctx, targetLufs },
+    fingerprint: fp,
+    styleAxis: style,
+    steps,
+    summary,
+    loudness: ln,
+  };
 }
 
 

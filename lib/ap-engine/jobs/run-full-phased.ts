@@ -674,7 +674,18 @@ export async function runFullProduceWithCheckpoints(opts: {
     const roleNote = result.decision?.notes?.find((n) => n.startsWith("roles:"));
     cp.phase = "done";
     const wallMs = Date.now() - new Date(cp.wallStartedAt).getTime();
+    // Master loudness diagnostics (master_lufs_integrated, master_true_peak_db,
+    // master_target_lufs, master_gain_db, limiter_max_gr_db, …) from the fast mixer —
+    // previously result.meta.diagnostics was never persisted to the job output.
+    const masterLoudnessMeta: Record<string, unknown> = {};
+    const fastDiag = result.meta?.diagnostics;
+    if (fastDiag && typeof fastDiag === "object") {
+      for (const [k, v] of Object.entries(fastDiag as Record<string, unknown>)) {
+        if (k.startsWith("master_") || k.startsWith("limiter_")) masterLoudnessMeta[k] = v;
+      }
+    }
     const metaExtra: Record<string, unknown> = {
+      ...masterLoudnessMeta,
       mix_storage_path: mixPath,
       master_mp3_path: mp3Path,
       processed_vocal_path: processedVocalPath,

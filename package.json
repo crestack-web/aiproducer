@@ -26,7 +26,8 @@
     "test:beat-studio": "node scripts/test-beat-studio.mjs && node scripts/test-beat-studio-arrangement.mjs && node scripts/test-beat-studio-v2-integration.mjs && node scripts/test-beat-studio-arrangement-ops.mjs",
     "test:song-form": "tsx scripts/test-song-form.mts",
     "test:produce-clips": "tsx scripts/test-produce-console-clips.mts",
-    "test:produce-roles": "tsx scripts/test-produce-roles.mts"
+    "test:produce-roles": "tsx scripts/test-produce-roles.mts",
+    "test:mastering": "tsx scripts/test-mastering-loudness.mts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.5.2",
