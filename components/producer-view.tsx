@@ -4076,8 +4076,8 @@ export function ProducerView({
    * Delete selected split clip, or clear the take without removing the track.
    * Empty lane stays on plan for a retake. Undo restores the recording.
    */
-  async function deleteSelectedClipOrRecording(trackIdArg?: string | null, clipIdArg?: string | null) {
-    const trackId = trackIdArg || selectedTrackId;
+  async function deleteSelectedClipOrRecording(trackIdArg?: unknown, clipIdArg?: string | null) {
+    const trackId = typeof trackIdArg === "string" && trackIdArg ? trackIdArg : selectedTrackId;
     if (!trackId || trackId === "beat") {
       setEditMsg("Select a vocal clip or track to delete");
       return;
@@ -4564,11 +4564,13 @@ export function ProducerView({
    * DAW split: cut the clip under the playhead into two regions on the SAME track.
    * Does not create a new track or rename anything.
    */
-  async function splitSelectedAtPlayhead(trackIdArg?: string | null) {
+  async function splitSelectedAtPlayhead(trackIdArg?: unknown) {
     // Resolve the target from the track the user acted on. Menus used to call
     // setSelectedTrackId(x) and then this function, which still read the PREVIOUS
     // selectedTrackId from the render closure (e.g. the original right after Duplicate).
-    const id = trackIdArg || selectedTrackId;
+    // `unknown` so a bare handler reference (onClick={splitSelectedAtPlayhead}) still
+    // type-checks; a non-string argument (e.g. a click event) falls back to the selection.
+    const id = typeof trackIdArg === "string" && trackIdArg ? trackIdArg : selectedTrackId;
     if (!id || id === "beat" || !projectId) return;
     if (isTrackLocked(id)) {
       showLockedMsg();
@@ -4886,8 +4888,8 @@ export function ProducerView({
   }
 
     /** Snap clip start  /** Snap clip start to the nearest beat (or 1/2 beat). */
-  async function quantizeSelectedToBeat(subdivision = 1, trackIdArg?: string | null) {
-    const id = trackIdArg || selectedTrackId;
+  async function quantizeSelectedToBeat(subdivision = 1, trackIdArg?: unknown) {
+    const id = typeof trackIdArg === "string" && trackIdArg ? trackIdArg : selectedTrackId;
     if (!id || id === "beat") return;
     if (isTrackLocked(id)) {
       showLockedMsg();
@@ -4916,8 +4918,8 @@ export function ProducerView({
    * Detect vocal onset and shift the clip so the first word/hit lands on the nearest beat.
    * Fixes late/early takes without changing the audio content.
    */
-  async function correctSelectedToBeat(trackIdArg?: string | null) {
-    const id = trackIdArg || selectedTrackId;
+  async function correctSelectedToBeat(trackIdArg?: unknown) {
+    const id = typeof trackIdArg === "string" && trackIdArg ? trackIdArg : selectedTrackId;
     if (!id || id === "beat") return;
     if (isTrackLocked(id)) {
       showLockedMsg();
@@ -5257,7 +5259,7 @@ export function ProducerView({
     // Soft parent refresh: keep audioUrls already resolved from session-preview
     setLayers((prev) => {
       const prevById = new Map(prev.map((l) => [l.id, l]));
-      const merged = layersProp.map((l) => {
+      const merged: ProducerLayer[] = layersProp.map((l): ProducerLayer => {
         const local = prevById.get(l.id);
         const audioUrl = l.audioUrl || local?.audioUrl || null;
         const rawClips =
