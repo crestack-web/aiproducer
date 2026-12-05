@@ -411,10 +411,18 @@ export async function POST(req: Request, ctx: Ctx) {
       session_timeline: sessionTimelineMeta,
     };
 
-    try {
-      await service.from("recordings").update({ is_selected: false }).eq("task_id", taskId);
-    } catch {
-      /* is_selected column may be missing */
+    // Console split uploads send keep_unselected=1: the other split region(s) on this
+    // track must stay selected, so skip the exclusive deselect.
+    const keepUnselectedRaw = form.get("keep_unselected");
+    const keepOthersSelected =
+      typeof keepUnselectedRaw === "string" &&
+      ["1", "true", "yes"].includes(keepUnselectedRaw.trim().toLowerCase());
+    if (!keepOthersSelected) {
+      try {
+        await service.from("recordings").update({ is_selected: false }).eq("task_id", taskId);
+      } catch {
+        /* is_selected column may be missing */
+      }
     }
     // A new take on a track whose recording was deleted makes it a normal track again
     await unmarkTakesCleared(service, taskId);
