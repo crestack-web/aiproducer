@@ -13,9 +13,11 @@ const FATAL_ISSUES: QcIssue[] = ["SILENT_OUTPUT", "INVALID_DURATION", "BROKEN_RE
 /**
  * Vocal-to-beat loudness window (LU, vocal stem minus beat stem as summed).
  * Below the window the vocal gets buried; above it the vocal sits on top of the track.
- * Deliberately wide: genres differ, and this is a safety rail, not a style target.
+ * Deliberately wide on the low side: genres differ, and this is a safety rail, not a style target.
+ * AP_MIX_BALANCE_V2 (default on) caps the top at +3 LU (was +6): a vocal more than 3 LU
+ * over the beat sits on top of the track; QC act then pulls the vocal bus to ~+1.5 LU.
  */
-export const VOCAL_TO_BEAT_LU = { min: -3, max: 6 };
+export const VOCAL_TO_BEAT_LU = { min: -3, max: process.env.AP_MIX_BALANCE_V2 === "0" ? 6 : 3 };
 export const LOUDNESS_LUFS = { min: -14.5, max: -8 };
 export const TRUE_PEAK_MAX_DBTP = -0.9;
 

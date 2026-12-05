@@ -17,8 +17,65 @@ export const MASTER_CEILING_DBTP = -1.0;
 export const DEFAULT_MASTER_TARGET_LUFS = -9.5;
 /** Old typical rule-based target (agent targetFromStyle with default style) — test reference. */
 export const LEGACY_MASTER_TARGET_LUFS = -10.5;
-/** Default cap on limiter gain reduction for typical (p95) transient peaks. */
+/** Default cap on limiter gain reduction for typical (p95) transient peaks (legacy, AP_LOUDNESS_V2=0). */
 export const DEFAULT_MAX_LIMITER_GR_DB = 6;
+/** Default GR cap with AP_LOUDNESS_V2 (env AP_MASTER_MAX_LIMIT_GR_DB still overrides). */
+export const DEFAULT_MAX_LIMITER_GR_DB_V2 = 8;
+
+/**
+ * AP_LOUDNESS_V2=0 restores: 6 dB GR cap, fixed 80 ms limiter release, no soft clipper,
+ * mix-bus limiter and the duplicate post-agent true-peak passes in fast-produce.
+ */
+export function loudnessV2Enabled(): boolean {
+  return process.env.AP_LOUDNESS_V2 !== "0";
+}
+
+/** Soft clipper only runs when the loudness stage needs more than this much gain. */
+export const SOFT_CLIP_MIN_GAIN_DB = 4;
+/** Knee start as a fraction of the reference (−6 dB): everything below is untouched. */
+const SOFT_CLIP_KNEE = 0.5;
+/** Output ceiling headroom above the knee, as a fraction of the reference (tanh asymptote ≈ 0.96·ref). */
+const SOFT_CLIP_RANGE = 0.46;
+
+/**
+ * Gentle tanh soft clipper, stereo, in place. Reference = max(full scale, signal peak):
+ * samples below 0.5·ref pass bit-exact; above it the curve bends smoothly (slope 1 at the
+ * knee) toward ≈0.96·ref, so the highest peak drops ≈1.25 dB. A −12 dBFS signal is untouched.
+ * Returns the peak reduction in dB.
+ */
+export function softClipStereo(pcm: PcmStereo): number {
+  const n = Math.min(pcm.left.length, pcm.right.length);
+  let peak = 0;
+  for (let i = 0; i < n; i++) {
+    const a = Math.abs(pcm.left[i] || 0);
+    const b = Math.abs(pcm.right[i] || 0);
+    if (a > peak) peak = a;
+    if (b > peak) peak = b;
+  }
+  if (!(peak > 0)) return 0;
+  const ref = Math.max(1, peak);
+  const knee = SOFT_CLIP_KNEE * ref;
+  const range = SOFT_CLIP_RANGE * ref;
+  if (peak <= knee) return 0;
+  const shape = (x: number): number => {
+    const a = Math.abs(x);
+    if (a <= knee) return x;
+    const y = knee + range * Math.tanh((a - knee) / range);
+    return x < 0 ? -y : y;
+  };
+  let outPeak = 0;
+  for (let i = 0; i < n; i++) {
+    const l = shape(pcm.left[i] || 0);
+    const r = shape(pcm.right[i] || 0);
+    pcm.left[i] = l;
+    pcm.right[i] = r;
+    const al = Math.abs(l);
+    const ar = Math.abs(r);
+    if (al > outPeak) outPeak = al;
+    if (ar > outPeak) outPeak = ar;
+  }
+  return outPeak > 0 ? 20 * Math.log10(peak / outPeak) : 0;
+}
 
 /** Ordered: first matching group wins. Values are integrated LUFS at -1 dBTP. */
 const GENRE_TARGETS: ReadonlyArray<{ keys: readonly string[]; lufs: number }> = [
@@ -139,8 +196,13 @@ function interSamplePeaks(pcm: PcmStereo, n: number): Float32Array {
 export type LimiterOptions = {
   /** Lookahead in ms (default 3). Gain reduction ramps in over this window before a peak. */
   lookaheadMs?: number;
-  /** Release time constant in ms (default 80). */
+  /** Release time constant in ms (default 80). Ignored when programRelease is true. */
   releaseMs?: number;
+  /**
+   * Program-dependent (dual) release: 40 ms after brief peaks, sliding up to 200 ms
+   * the longer gain reduction has been held (full slow after ~300 ms of GR).
+   */
+  programRelease?: boolean;
 };
 
 /**
@@ -188,10 +250,23 @@ function lookaheadLimitPass(pcm: PcmStereo, ceilingDb: number, opts?: LimiterOpt
 
   // Instant down, smooth exponential release (env <= gmin at every sample)
   const rel = Math.exp(-1 / ((relMs / 1000) * sr));
+  const dual = opts?.programRelease === true;
+  const relFast = Math.exp(-1 / (0.04 * sr));
+  const relSlow = Math.exp(-1 / (0.2 * sr));
+  const holdFull = Math.max(1, 0.3 * sr);
+  let held = 0;
   let env = 1;
   for (let i = 0; i < n; i++) {
     const g = gmin[i] || 0;
-    env = g < env ? g : rel * env + (1 - rel) * g;
+    if (g < env) {
+      env = g;
+    } else {
+      // Release coefficient: fixed, or interpolated fast→slow by how long GR was held.
+      // Either way env rises toward g and never above it, so the ceiling is kept.
+      const r = dual ? relFast + (relSlow - relFast) * Math.min(1, held / holdFull) : rel;
+      env = r * env + (1 - r) * g;
+    }
+    if (dual) held = env < 0.995 ? held + 1 : Math.max(0, held - 4);
     gmin[i] = env;
   }
 
@@ -319,15 +394,28 @@ export function masterToLoudnessTarget(
   pcm: PcmStereo,
   targetLufs: number,
   ceilingDb = MASTER_CEILING_DBTP,
-  opts?: { maxPasses?: number; toleranceLu?: number; maxLimiterGrDb?: number } & LimiterOptions
+  opts?: {
+    maxPasses?: number;
+    toleranceLu?: number;
+    maxLimiterGrDb?: number;
+    /** Soft clipper before the limiter when gain > 4 dB (default: loudnessV2Enabled()). */
+    softClip?: boolean;
+  } & LimiterOptions
 ): MasterLoudnessReport {
   const target = Number.isFinite(targetLufs) ? Math.max(-16, Math.min(-6, targetLufs)) : DEFAULT_MASTER_TARGET_LUFS;
   const ceiling = Math.min(-0.1, Number.isFinite(ceilingDb) ? ceilingDb : MASTER_CEILING_DBTP);
   const maxPasses = Math.max(1, Math.min(4, opts?.maxPasses ?? 3));
   const tol = Math.max(0.1, opts?.toleranceLu ?? 0.5);
+  const v2 = loudnessV2Enabled();
   const envGr = envNumber("AP_MASTER_MAX_LIMIT_GR_DB");
-  const maxGr = Math.max(1, Math.min(12, opts?.maxLimiterGrDb ?? envGr ?? DEFAULT_MAX_LIMITER_GR_DB));
-  const limiterOpts: LimiterOptions = { lookaheadMs: opts?.lookaheadMs, releaseMs: opts?.releaseMs };
+  const defaultGr = v2 ? DEFAULT_MAX_LIMITER_GR_DB_V2 : DEFAULT_MAX_LIMITER_GR_DB;
+  const maxGr = Math.max(1, Math.min(12, opts?.maxLimiterGrDb ?? envGr ?? defaultGr));
+  const limiterOpts: LimiterOptions = {
+    lookaheadMs: opts?.lookaheadMs,
+    releaseMs: opts?.releaseMs,
+    programRelease: opts?.programRelease ?? v2,
+  };
+  const softClip = opts?.softClip ?? v2;
 
   const src = cloneStereo(pcm);
   const beforeLufs = measureIntegratedLufs(src);
@@ -368,6 +456,7 @@ export function masterToLoudnessTarget(
   for (let pass = 0; pass < maxPasses; pass++) {
     const work = cloneStereo(src);
     applyGainStereo(work, dbToGain(gainDb));
+    if (softClip && gainDb > SOFT_CLIP_MIN_GAIN_DB) softClipStereo(work);
     const lim = truePeakLimitLookahead(work, ceiling, limiterOpts);
     const after = measureIntegratedLufs(work);
     best = work;

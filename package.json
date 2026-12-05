@@ -31,7 +31,8 @@
     "test:produce-quick-wins": "tsx scripts/test-produce-quick-wins.mts",
     "test:produce-vocal-bus": "tsx scripts/test-produce-vocal-bus.mts",
     "test:produce-final-four": "tsx scripts/test-produce-final-four.mts",
-    "test:beat-quality": "tsx scripts/test-beat-quality.mts"
+    "test:beat-quality": "tsx scripts/test-beat-quality.mts",
+    "test:produce-mix-master": "tsx scripts/test-produce-mix-master.mts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.5.2",
