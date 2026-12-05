@@ -4,7 +4,14 @@ import { requireUser } from "@/lib/auth";
 import { resolveProjectAccess } from "@/lib/sessions/project-access";
 import { createServiceClient } from "@/lib/supabase/server";
 import { canConsoleTouch, isBoothOwned, normalizeEditMode, taskPlanSource } from "@/lib/edit-ownership";
-import { clipRecordingIds, filterOwnedClipRecordingIds, pushClipsHistory } from "@/lib/console/clip-ownership";
+import {
+  clipRecordingIds,
+  filterOwnedClipRecordingIds,
+  localClipKeys,
+  planClipSelection,
+  pushClipsHistory,
+  resolveLocalClipIds,
+} from "@/lib/console/clip-ownership";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -247,9 +254,56 @@ export async function PATCH(req: Request, ctx: Ctx) {
   // Ownership guard: a clip may only drive selection / placement of takes that belong to
   // THIS task. A duplicated track used to carry clips pointing at the source track's takes,
   // so saving the duplicate rewrote (and truncated) the original's recordings.
+  //
+  // Defence in depth for split races: a client layout may still carry placeholder ids
+  // ("local-L-…"/"local-R-…") for split halves whose uploads had not returned yet. Map them to
+  // this task's recordings by metadata.client_clip_id; if any cannot be resolved, keep the
+  // previously saved layout instead of persisting ids that reference nothing.
+  let incomingClips = parsed.data.console_clips;
+  let keepPrevLayout = false;
+  if (incomingClips && incomingClips.length > 0) {
+    const localKeys = localClipKeys(incomingClips);
+    if (localKeys.length > 0) {
+      const clientMap = new Map<string, string>();
+      try {
+        const { data: recRows, error: recErr } = await service
+          .from("recordings")
+          .select("id, metadata")
+          .eq("task_id", id);
+        if (recErr) {
+          console.error("[recording-tasks PATCH] local clip id lookup", recErr);
+        } else if (Array.isArray(recRows)) {
+          const wanted = new Set(localKeys);
+          for (const row of recRows as Array<{ id?: unknown; metadata?: unknown }>) {
+            const rid = typeof row?.id === "string" ? row.id : "";
+            const meta =
+              row?.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata)
+                ? (row.metadata as Record<string, unknown>)
+                : null;
+            const cid = meta && typeof meta.client_clip_id === "string" ? meta.client_clip_id : "";
+            if (rid && cid && wanted.has(cid)) clientMap.set(cid, rid);
+          }
+        }
+      } catch (e) {
+        console.error("[recording-tasks PATCH] local clip id lookup", e);
+      }
+      const resolved = resolveLocalClipIds(incomingClips, clientMap);
+      if (resolved.unresolved.length > 0) {
+        console.warn(
+          "[recording-tasks PATCH] unresolved local clip ids; keeping previous clip layout",
+          id,
+          resolved.unresolved
+        );
+        keepPrevLayout = true;
+      } else {
+        incomingClips = resolved.clips;
+      }
+    }
+  }
+
   let ownedClipRecordingIds: string[] = [];
-  if (parsed.data.console_clips && parsed.data.console_clips.length > 0) {
-    const referenced = clipRecordingIds(parsed.data.console_clips);
+  if (!keepPrevLayout && incomingClips && incomingClips.length > 0) {
+    const referenced = clipRecordingIds(incomingClips);
     if (referenced.length > 0) {
       let ownedRows: string[] = [];
       try {
@@ -268,7 +322,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
       } catch (e) {
         console.error("[recording-tasks PATCH] clip ownership lookup", e);
       }
-      const split = filterOwnedClipRecordingIds(parsed.data.console_clips, ownedRows);
+      const split = filterOwnedClipRecordingIds(incomingClips, ownedRows);
       ownedClipRecordingIds = split.owned;
       if (split.foreign.length > 0) {
         console.warn(
@@ -278,13 +332,34 @@ export async function PATCH(req: Request, ctx: Ctx) {
         );
       }
     }
+    // Selection rule: exactly the takes referenced by the saved clips that belong to this
+    // task. A non-empty layout that references none of them would leave the track with
+    // clips but no selected take — keep the previous layout instead.
+    const plan = planClipSelection(incomingClips, ownedClipRecordingIds);
+    if (!plan.ok) {
+      console.warn(
+        "[recording-tasks PATCH] clip layout references no take of this task; keeping previous clip layout",
+        id
+      );
+      keepPrevLayout = true;
+      ownedClipRecordingIds = [];
+    } else {
+      ownedClipRecordingIds = plan.select;
+    }
   }
+  /** The clip layout that will actually be saved (undefined = leave the saved layout alone). */
+  const effectiveClips = keepPrevLayout ? undefined : incomingClips;
+  const hasEffectiveClips = Boolean(effectiveClips && effectiveClips.length > 0);
   // clear_takes only applies when the incoming clip list keeps no take of this track.
-  const effectiveClearTakes = parsed.data.clear_takes === true && ownedClipRecordingIds.length === 0;
+  const effectiveClearTakes =
+    parsed.data.clear_takes === true && !keepPrevLayout && ownedClipRecordingIds.length === 0;
+  // A clip layout drives selection; restore_recording_id only applies to single-region tracks.
+  const effectiveRestoreId = hasEffectiveClips || keepPrevLayout ? undefined : parsed.data.restore_recording_id;
 
   const patch: Record<string, unknown> = {};
-  if (parsed.data.start_ms !== undefined) patch.start_ms = Math.round(parsed.data.start_ms);
-  if (parsed.data.end_ms !== undefined) patch.end_ms = Math.round(parsed.data.end_ms);
+  // When the layout is rejected its span is rejected too (it describes unresolved clips).
+  if (parsed.data.start_ms !== undefined && !keepPrevLayout) patch.start_ms = Math.round(parsed.data.start_ms);
+  if (parsed.data.end_ms !== undefined && !keepPrevLayout) patch.end_ms = Math.round(parsed.data.end_ms);
   if (parsed.data.status !== undefined) patch.status = parsed.data.status;
   if (parsed.data.selected_in_plan !== undefined) {
     (patch as Record<string, unknown>).selected_in_plan = parsed.data.selected_in_plan;
@@ -315,7 +390,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
     patch.metadata = prevMeta;
   }
 
-  if (parsed.data.console_clips) {
+  if (effectiveClips) {
     // Safety net: keep the last 20 clip layouts so a bad save can be recovered.
     if (Array.isArray(prevMeta.console_clips)) {
       prevMeta.console_clips_history = pushClipsHistory(
@@ -324,7 +399,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
         20
       );
     }
-    prevMeta.console_clips = parsed.data.console_clips;
+    prevMeta.console_clips = effectiveClips;
     patch.metadata = prevMeta;
   }
   if (effectiveClearTakes) {
@@ -332,13 +407,17 @@ export async function PATCH(req: Request, ctx: Ctx) {
     patch.metadata = prevMeta;
   } else if (
     prevMeta.takes_cleared &&
-    (parsed.data.restore_recording_id || ownedClipRecordingIds.length > 0)
+    (effectiveRestoreId || ownedClipRecordingIds.length > 0)
   ) {
     delete prevMeta.takes_cleared;
     patch.metadata = prevMeta;
   }
   if (parsed.data.metadata && typeof parsed.data.metadata === "object") {
-    Object.assign(prevMeta, parsed.data.metadata);
+    // The clip layout may only change through console_clips (which is validated above).
+    const metaPatch = { ...parsed.data.metadata };
+    delete metaPatch.console_clips;
+    delete metaPatch.console_clips_history;
+    Object.assign(prevMeta, metaPatch);
     patch.metadata = prevMeta;
   }
 
@@ -447,7 +526,9 @@ export async function PATCH(req: Request, ctx: Ctx) {
   // Console free-move: keep recording placement in sync with the clip position.
   // session-preview / Produce resolve placement from the recording row first; if we
   // only update task.start_ms the clip snaps back to 0 (or the original section).
-  if (parsed.data.start_ms !== undefined || parsed.data.end_ms !== undefined) {
+  // Multi-clip layouts place each clip's own take below; moving "the selected take" to the
+  // layer start here would clobber one of the split takes' placement.
+  if ((patch.start_ms !== undefined || patch.end_ms !== undefined) && !hasEffectiveClips) {
     try {
       await syncRecordingPlacementForTask(service, id, nextStart, nextEnd);
     } catch (e) {
@@ -463,9 +544,9 @@ export async function PATCH(req: Request, ctx: Ctx) {
     } catch (e) {
       console.error("[recording-tasks PATCH] clear takes", e);
     }
-  } else if (parsed.data.restore_recording_id) {
+  } else if (effectiveRestoreId) {
     try {
-      const rid = parsed.data.restore_recording_id;
+      const rid = effectiveRestoreId;
       const { data: own } = await service
         .from("recordings")
         .select("id")
@@ -482,7 +563,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
   }
 
   // Per-clip placements after a DAW split (same track, multiple recordings)
-  if (parsed.data.console_clips && parsed.data.console_clips.length > 0) {
+  if (effectiveClips && effectiveClips.length > 0) {
     // The Console clip list is the source of truth for which takes are on this track.
     // Takes that were split or deleted off the timeline must stop being selected,
     // otherwise session-preview, Produce and the next reload bring them back.
@@ -500,7 +581,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
       }
     }
     const ownedSet = new Set(keepIds);
-    for (const clip of parsed.data.console_clips) {
+    for (const clip of effectiveClips) {
       const rid = clip.recording_id;
       if (!rid || !ownedSet.has(rid)) continue;
       try {
@@ -511,7 +592,17 @@ export async function PATCH(req: Request, ctx: Ctx) {
     }
   }
 
-  return NextResponse.json({ task: updated });
+  return NextResponse.json({
+    task: updated,
+    console_clips: effectiveClips ?? null,
+    ...(keepPrevLayout
+      ? {
+          kept_previous_layout: true,
+          warning:
+            "Clip layout not saved: it referenced split pieces that are not saved on this track yet.",
+        }
+      : {}),
+  });
 }
 
 /**

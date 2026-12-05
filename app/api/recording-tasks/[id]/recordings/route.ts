@@ -31,6 +31,48 @@ function uniqueTakePath(base: string): string {
   return dot > slash ? `${base.slice(0, dot)}-${tag}${base.slice(dot)}` : `${base}-${tag}`;
 }
 
+/** Optional client clip id (Console split placeholder, e.g. "local-L-…"). Bounded, trimmed. */
+function readClientClipId(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const s = v.trim();
+  if (!s || s.length > 120) return null;
+  return s;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Optional id field. Any non-empty value is returned so a malformed parent id is rejected (409). */
+function readOptionalId(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const s = v.trim();
+  return s ? s : null;
+}
+
+/** True only when `recordingId` is a recording row of `taskId`. */
+async function recordingBelongsToTask(
+  service: ReturnType<typeof createServiceClient>,
+  recordingId: string,
+  taskId: string
+): Promise<boolean> {
+  if (!UUID_RE.test(recordingId)) return false;
+  try {
+    const { data, error } = await service
+      .from("recordings")
+      .select("id")
+      .eq("id", recordingId)
+      .eq("task_id", taskId)
+      .maybeSingle();
+    if (error) {
+      console.error("[recordings] split parent lookup", error);
+      return false;
+    }
+    return Boolean(data);
+  } catch (e) {
+    console.error("[recordings] split parent lookup", e);
+    return false;
+  }
+}
+
 async function loadTaskContext(service: ReturnType<typeof createServiceClient>, taskId: string) {
   const { data: task } = await service
     .from("recording_tasks")
@@ -292,6 +334,21 @@ export async function POST(req: Request, ctx: Ctx) {
     }
 
     const source = String(form.get("source") || "record");
+    const clientClipId = readClientClipId(form.get("client_clip_id"));
+    const splitParentId = readOptionalId(form.get("split_parent_recording_id"));
+    if (splitParentId) {
+      const owns = await recordingBelongsToTask(service, splitParentId, taskId);
+      if (!owns) {
+        console.warn("[recordings] split parent not owned by task", { taskId, splitParentId });
+        return NextResponse.json(
+          {
+            error: "This split belongs to a different track. Refresh the Console and split again.",
+            code: "split_parent_mismatch",
+          },
+          { status: 409 }
+        );
+      }
+    }
     const buf = Buffer.from(await file.arrayBuffer());
     if (!buf.length) {
       return NextResponse.json({ error: "Empty audio file" }, { status: 400 });
@@ -422,6 +479,10 @@ export async function POST(req: Request, ctx: Ctx) {
       analysis,
       analyzer_version: analysis.analyzerVersion,
       session_timeline: sessionTimelineMeta,
+      // Console split halves: the client's placeholder clip id, so a layout saved before the
+      // upload returned can be mapped onto this recording (see PATCH /api/recording-tasks/:id).
+      ...(clientClipId ? { client_clip_id: clientClipId } : {}),
+      ...(splitParentId ? { split_parent_recording_id: splitParentId } : {}),
     };
 
     // Console split uploads send keep_unselected=1: the other split region(s) on this
@@ -502,8 +563,12 @@ export async function POST(req: Request, ctx: Ctx) {
   let content_type = "audio/webm";
   let clientPlacementMs: number | undefined;
   let clientOffsetMs = 0;
+  let jsonClientClipId: string | null = null;
+  let jsonSplitParentId: string | null = null;
   try {
     const json = await req.json();
+    jsonClientClipId = readClientClipId(json?.client_clip_id);
+    jsonSplitParentId = readOptionalId(json?.split_parent_recording_id);
     duration_ms = typeof json.duration_ms === "number" ? json.duration_ms : undefined;
     if (typeof json.content_type === "string") content_type = json.content_type;
     if (typeof json.placement_start_ms === "number" && Number.isFinite(json.placement_start_ms)) {
@@ -514,6 +579,17 @@ export async function POST(req: Request, ctx: Ctx) {
     }
   } catch {
     /* empty body ok */
+  }
+
+  if (jsonSplitParentId && !(await recordingBelongsToTask(service, jsonSplitParentId, taskId))) {
+    console.warn("[recordings] split parent not owned by task", { taskId, splitParentId: jsonSplitParentId });
+    return NextResponse.json(
+      {
+        error: "This split belongs to a different track. Refresh the Console and split again.",
+        code: "split_parent_mismatch",
+      },
+      { status: 409 }
+    );
   }
 
   const alignment = assessDurationAlignment(duration_ms ?? null, ctxData.expected_ms);
@@ -568,6 +644,8 @@ export async function POST(req: Request, ctx: Ctx) {
       alignment_status: alignment.status,
       analysis,
       analyzer_version: analysis.analyzerVersion,
+      ...(jsonClientClipId ? { client_clip_id: jsonClientClipId } : {}),
+      ...(jsonSplitParentId ? { split_parent_recording_id: jsonSplitParentId } : {}),
     },
   };
 

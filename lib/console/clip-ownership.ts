@@ -47,6 +47,110 @@ export function filterOwnedClipRecordingIds(
   return { owned, foreign };
 }
 
+/**
+ * Client-side placeholder ids. The Console gives freshly split halves ids like
+ * "local-L-<ts>" / "local-R-<ts>" until their uploads return real recording ids.
+ * These must never be persisted as a clip id or recording_id.
+ */
+export const LOCAL_CLIP_ID_PREFIX = "local-";
+
+export function isLocalClipId(id: unknown): id is string {
+  return typeof id === "string" && id.startsWith(LOCAL_CLIP_ID_PREFIX);
+}
+
+/** True when any clip still carries a local placeholder id (as id or recording_id). */
+export function hasLocalClipIds(
+  clips: ReadonlyArray<{ id?: string | null; recording_id?: string | null }>
+): boolean {
+  return clips.some((c) => isLocalClipId(c?.id) || isLocalClipId(c?.recording_id));
+}
+
+/** Unique local placeholder ids referenced by a clip list (ids and recording_ids). */
+export function localClipKeys(
+  clips: ReadonlyArray<{ id?: string | null; recording_id?: string | null }>
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const c of clips) {
+    for (const v of [c?.recording_id, c?.id]) {
+      if (isLocalClipId(v) && !seen.has(v)) {
+        seen.add(v);
+        out.push(v);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Server side: replace local placeholder ids with this task's real recording ids.
+ * `clientIdToRecordingId` maps recordings.metadata.client_clip_id -> recordings.id for the
+ * task's own recordings. A clip whose local id cannot be resolved is reported in
+ * `unresolved` (and left unchanged) so the caller can refuse to persist the layout.
+ * Saved clips use the recording id as their clip id (same convention as the Console).
+ */
+export function resolveLocalClipIds<T extends { id: string; recording_id?: string | null }>(
+  clips: ReadonlyArray<T>,
+  clientIdToRecordingId: ReadonlyMap<string, string>
+): { clips: T[]; unresolved: string[] } {
+  const unresolved: string[] = [];
+  const out: T[] = clips.map((c) => {
+    const idLocal = isLocalClipId(c.id);
+    const ridLocal = isLocalClipId(c.recording_id);
+    if (!idLocal && !ridLocal) return { ...c };
+    const rid =
+      (ridLocal ? clientIdToRecordingId.get(c.recording_id as string) : undefined) ??
+      (idLocal ? clientIdToRecordingId.get(c.id) : undefined) ??
+      (!ridLocal && typeof c.recording_id === "string" && c.recording_id ? c.recording_id : undefined);
+    if (!rid) {
+      unresolved.push(ridLocal ? (c.recording_id as string) : c.id);
+      return { ...c };
+    }
+    return { ...c, id: idLocal ? rid : c.id, recording_id: rid };
+  });
+  return { clips: out, unresolved };
+}
+
+/**
+ * Client side: swap local placeholder ids in an outgoing clip payload for the saved
+ * clip/recording ids (looked up by local id). Clips without a known mapping are left as-is;
+ * use hasLocalClipIds on the result to decide whether the payload is safe to send.
+ */
+export function remapLocalClipPayload<T extends { id: string; recording_id?: string | null }>(
+  clips: ReadonlyArray<T>,
+  lookup: (localId: string) => { id: string; recordingId: string | null } | undefined
+): T[] {
+  return clips.map((c) => {
+    const hit =
+      (isLocalClipId(c.id) ? lookup(c.id) : undefined) ||
+      (isLocalClipId(c.recording_id) ? lookup(c.recording_id as string) : undefined);
+    if (!hit) return { ...c };
+    const recordingId =
+      hit.recordingId ?? (isLocalClipId(c.recording_id) ? null : (c.recording_id ?? null));
+    return { ...c, id: isLocalClipId(c.id) ? hit.id : c.id, recording_id: recordingId };
+  });
+}
+
+export type ClipSelectionPlan =
+  | { ok: true; select: string[] }
+  | { ok: false; reason: "no_owned_take" };
+
+/**
+ * Selection rule for a saved clip layout: exactly the takes referenced by the clips that
+ * belong to the task are selected. A non-empty layout that references none of the task's
+ * own takes is invalid (it would leave the track with clips but no selected take).
+ * An empty layout is valid and does not drive selection.
+ */
+export function planClipSelection(
+  clips: ReadonlyArray<{ recording_id?: string | null }>,
+  ownedIds: Iterable<string>
+): ClipSelectionPlan {
+  if (clips.length === 0) return { ok: true, select: [] };
+  const { owned } = filterOwnedClipRecordingIds(clips, ownedIds);
+  if (owned.length === 0) return { ok: false, reason: "no_owned_take" };
+  return { ok: true, select: owned };
+}
+
 export type ClipsHistoryEntry = { at: string; clips: unknown };
 
 /**
