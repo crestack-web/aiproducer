@@ -4386,7 +4386,15 @@ export function ProducerView({
       return;
     }
     const existing = clipsForLayer(layer);
+    // Only ever split a clip of the SELECTED track. selectedClipId is global, so it is used
+    // only when it belongs to this layer's clips and the playhead is inside it.
+    const selectedOnLayer = selectedClipId
+      ? existing.find(
+          (c) => c.id === selectedClipId && playheadMs >= c.startMs && playheadMs <= c.endMs
+        )
+      : undefined;
     const target =
+      selectedOnLayer ||
       existing.find(
         (c) => playheadMs > c.startMs + 200 && playheadMs < c.endMs - 200
       ) ||
