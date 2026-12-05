@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
+import { versionLabel, versionTitle } from "@/lib/produce-quota";
 
 const CreateProjectSchema = z.object({
   title: z.string().min(1).max(120).optional(),
@@ -80,6 +81,10 @@ export async function GET() {
     audio_path: string;
     completed_at: string | null;
     engine_version: string | null;
+    /** "V<n>" — produce order per project (computed at read time; legacy songs rows are all version 1) */
+    version_label: string;
+    /** "<project title> V<n>" */
+    title: string;
   };
   const mastersByProject = new Map<string, MasterRow[]>();
   if (ids.length) {
@@ -137,8 +142,13 @@ export async function GET() {
         list.push(j);
         byProj.set(pid, list);
       }
+      const titleById = new Map<string, string>();
+      for (const p of projects as Array<{ id: string; title?: string | null }>) {
+        titleById.set(p.id, (p.title || "").trim() || "Untitled");
+      }
       for (const [pid, list] of byProj) {
         const rows: MasterRow[] = [];
+        const projTitle = titleById.get(pid) || "Untitled";
         let ver = 0;
         for (const j of list || []) {
           const out =
@@ -161,6 +171,8 @@ export async function GET() {
               (typeof out.engineVersion === "string" && out.engineVersion) ||
               (typeof out.engine_version === "string" && out.engine_version) ||
               null,
+            version_label: versionLabel(ver),
+            title: versionTitle(projTitle, ver),
           });
         }
         if (rows.length) {

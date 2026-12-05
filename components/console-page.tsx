@@ -16,6 +16,7 @@ import {
 } from "@/components/producer-view";
 import { isConsoleOwned, normalizeEditMode } from "@/lib/edit-ownership";
 import { ConsoleHandoffSheet } from "@/components/booth/console-handoff-sheet";
+import { ProduceQuotaGuard } from "@/components/produce-quota-guard";
 import {
   LongTakePrompt,
   RelabelTakePicker,
@@ -667,6 +668,7 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
       }}
     />
     <RelabelToast message={relabelToast} onDone={clearRelabelToast} />
+    <ProduceQuotaGuard projectId={projectId} />
     </>
   );
 }

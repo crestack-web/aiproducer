@@ -12,6 +12,7 @@ import {
 import type { ApStage } from "../types";
 import { collectVocalsForProduce } from "./collect-vocals";
 import { runFullProduceWithCheckpoints } from "./run-full-phased";
+import { nextSongVersion, versionLabel, versionTitle } from "@/lib/produce-quota";
 
 export async function runInternalApProduceJob(opts: {
   jobId: string;
@@ -64,7 +65,7 @@ export async function runInternalApProduceJob(opts: {
   try {
     const { data: project } = await supabase
       .from("projects")
-      .select("id, genre, mood, tempo, metadata")
+      .select("id, title, genre, mood, tempo, metadata")
       .eq("id", projectId)
       .single();
 
@@ -225,17 +226,33 @@ export async function runInternalApProduceJob(opts: {
     };
 
     // Catalog writes are best-effort — never fail a successful export over a songs row.
+    // Every produce is its own song version: "<project title> V<n>" (n per project, produce order).
+    let songVersion = 1;
+    let songVersionLabel = versionLabel(1);
     {
+      try {
+        songVersion = await nextSongVersion(supabase, projectId);
+      } catch (verErr) {
+        console.warn("[ap-tick] next song version lookup failed", verErr);
+      }
+      songVersionLabel = versionLabel(songVersion);
+      const projectTitle =
+        typeof (project as { title?: unknown } | null)?.title === "string"
+          ? ((project as { title: string }).title || "")
+          : "";
       const { error: songErr } = await supabase.from("songs").insert({
         project_id: projectId,
         audio_path: masterPath,
         status: "ready",
-        version: 1,
+        version: songVersion,
         metadata: {
           mode: "ap",
           provider: "ap-internal",
           engineVersion,
           ...metaExtra,
+          job_id: jobId,
+          version_label: songVersionLabel,
+          version_title: versionTitle(projectTitle, songVersion),
         },
       });
       if (songErr) console.warn("[ap-tick] songs insert skipped", songErr.message || songErr);
@@ -284,6 +301,8 @@ export async function runInternalApProduceJob(opts: {
           vocal_layers: vocals.length,
           placements: placementLog,
           ...metaExtra,
+          song_version: songVersion,
+          version_label: songVersionLabel,
         },
         completed_at: new Date().toISOString(),
       })
