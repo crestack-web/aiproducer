@@ -38,8 +38,12 @@ export function versionTitle(projectTitle: string | null | undefined, n: number)
 
 type Service = ReturnType<typeof createServiceClient>;
 
-const READY_SONG_STATUSES = ["ready", "complete", "completed"];
-const DONE_JOB_STATUSES = ["complete", "completed"];
+// Must match the Postgres enums exactly: an unknown enum value makes the whole query fail.
+// song_status = assembling | mixing | mastering | ready | failed
+// job_status  = queued | processing | complete | failed | cancelled
+const READY_SONG_STATUSES = ["ready"];
+const DONE_JOB_STATUSES = ["complete"];
+const FAILED_JOB_STATUSES = ["failed", "cancelled"];
 
 function jobMasterPath(out: Record<string, unknown>): string {
   return (
@@ -122,7 +126,7 @@ export async function reconcileProduceRefunds(
     .select("id, status, input_data")
     .eq("project_id", projectId)
     .eq("type", "PRODUCE_SONG")
-    .in("status", ["failed", "cancelled", "error"]);
+    .in("status", FAILED_JOB_STATUSES);
   for (const j of failed || []) {
     const input =
       j.input_data && typeof j.input_data === "object"
