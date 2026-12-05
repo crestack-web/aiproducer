@@ -287,6 +287,11 @@ export async function POST(req: Request, ctx: Ctx) {
       if (consoleClips.length) {
         baseMeta.console_clips = consoleClips;
         upd.metadata = baseMeta;
+      } else if (typeof srcMeta.media_offset_ms === "number" && Number.isFinite(srcMeta.media_offset_ms)) {
+        // Single-region track (no clip list): keep the source's non-destructive crop so the
+        // copy sounds the same. It references no recording, so it is safe to carry over.
+        baseMeta.media_offset_ms = srcMeta.media_offset_ms;
+        upd.metadata = baseMeta;
       }
       const { error: updErr } = await supabase.from("recording_tasks").update(upd).eq("id", newId);
       if (updErr) {
