@@ -1,3 +1,4 @@
+import { randomUUID } from "crypto";
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { resolveProjectAccess } from "@/lib/sessions/project-access";
@@ -17,6 +18,18 @@ import type { AudioAnalysis } from "@/lib/audio/analysis-types";
 import { vocalStemKind } from "@/lib/audio/produce-job";
 
 type Ctx = { params: Promise<{ id: string }> };
+
+/**
+ * Unique storage key per take. take_number comes from a row count, so two concurrent
+ * uploads (e.g. both halves of a Console split) can get the same number; sharing the
+ * key made the second upload overwrite the first file. A short random tag prevents that.
+ */
+function uniqueTakePath(base: string): string {
+  const tag = randomUUID().slice(0, 8);
+  const dot = base.lastIndexOf(".");
+  const slash = base.lastIndexOf("/");
+  return dot > slash ? `${base.slice(0, dot)}-${tag}${base.slice(dot)}` : `${base}-${tag}`;
+}
 
 async function loadTaskContext(service: ReturnType<typeof createServiceClient>, taskId: string) {
   const { data: task } = await service
@@ -332,7 +345,7 @@ export async function POST(req: Request, ctx: Ctx) {
       }
     }
 
-    const path = recordingPath(user.id, task.project_id, taskId, takeNumber, uploadExt);
+    const path = uniqueTakePath(recordingPath(user.id, task.project_id, taskId, takeNumber, uploadExt));
 
     try {
       await uploadBuffer(path, uploadBuf, uploadContentType);
@@ -411,10 +424,18 @@ export async function POST(req: Request, ctx: Ctx) {
       session_timeline: sessionTimelineMeta,
     };
 
-    try {
-      await service.from("recordings").update({ is_selected: false }).eq("task_id", taskId);
-    } catch {
-      /* is_selected column may be missing */
+    // Console split uploads send keep_unselected=1: the other split region(s) on this
+    // track must stay selected, so skip the exclusive deselect.
+    const keepUnselectedRaw = form.get("keep_unselected");
+    const keepOthersSelected =
+      typeof keepUnselectedRaw === "string" &&
+      ["1", "true", "yes"].includes(keepUnselectedRaw.trim().toLowerCase());
+    if (!keepOthersSelected) {
+      try {
+        await service.from("recordings").update({ is_selected: false }).eq("task_id", taskId);
+      } catch {
+        /* is_selected column may be missing */
+      }
     }
     // A new take on a track whose recording was deleted makes it a normal track again
     await unmarkTakesCleared(service, taskId);
@@ -506,7 +527,7 @@ export async function POST(req: Request, ctx: Ctx) {
     role: ctxData.role,
   });
   const ext = content_type.includes("wav") ? "wav" : content_type.includes("mp3") ? "mp3" : "webm";
-  const path = recordingPath(user.id, task.project_id, taskId, takeNumber, ext);
+  const path = uniqueTakePath(recordingPath(user.id, task.project_id, taskId, takeNumber, ext));
 
   let signed;
   try {

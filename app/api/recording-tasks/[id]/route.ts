@@ -4,6 +4,7 @@ import { requireUser } from "@/lib/auth";
 import { resolveProjectAccess } from "@/lib/sessions/project-access";
 import { createServiceClient } from "@/lib/supabase/server";
 import { canConsoleTouch, isBoothOwned, normalizeEditMode, taskPlanSource } from "@/lib/edit-ownership";
+import { clipRecordingIds, filterOwnedClipRecordingIds, pushClipsHistory } from "@/lib/console/clip-ownership";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -243,6 +244,44 @@ export async function PATCH(req: Request, ctx: Ctx) {
     }
   }
 
+  // Ownership guard: a clip may only drive selection / placement of takes that belong to
+  // THIS task. A duplicated track used to carry clips pointing at the source track's takes,
+  // so saving the duplicate rewrote (and truncated) the original's recordings.
+  let ownedClipRecordingIds: string[] = [];
+  if (parsed.data.console_clips && parsed.data.console_clips.length > 0) {
+    const referenced = clipRecordingIds(parsed.data.console_clips);
+    if (referenced.length > 0) {
+      let ownedRows: string[] = [];
+      try {
+        const { data: ownRows, error: ownErr } = await service
+          .from("recordings")
+          .select("id")
+          .eq("task_id", id)
+          .in("id", referenced);
+        if (ownErr) {
+          console.error("[recording-tasks PATCH] clip ownership lookup", ownErr);
+        } else if (Array.isArray(ownRows)) {
+          ownedRows = (ownRows as Array<{ id?: unknown }>)
+            .map((r) => (typeof r?.id === "string" ? r.id : ""))
+            .filter((v) => v.length > 0);
+        }
+      } catch (e) {
+        console.error("[recording-tasks PATCH] clip ownership lookup", e);
+      }
+      const split = filterOwnedClipRecordingIds(parsed.data.console_clips, ownedRows);
+      ownedClipRecordingIds = split.owned;
+      if (split.foreign.length > 0) {
+        console.warn(
+          "[recording-tasks PATCH] ignoring clip recording_ids not owned by task",
+          id,
+          split.foreign
+        );
+      }
+    }
+  }
+  // clear_takes only applies when the incoming clip list keeps no take of this track.
+  const effectiveClearTakes = parsed.data.clear_takes === true && ownedClipRecordingIds.length === 0;
+
   const patch: Record<string, unknown> = {};
   if (parsed.data.start_ms !== undefined) patch.start_ms = Math.round(parsed.data.start_ms);
   if (parsed.data.end_ms !== undefined) patch.end_ms = Math.round(parsed.data.end_ms);
@@ -277,16 +316,23 @@ export async function PATCH(req: Request, ctx: Ctx) {
   }
 
   if (parsed.data.console_clips) {
+    // Safety net: keep the last 20 clip layouts so a bad save can be recovered.
+    if (Array.isArray(prevMeta.console_clips)) {
+      prevMeta.console_clips_history = pushClipsHistory(
+        prevMeta.console_clips,
+        prevMeta.console_clips_history,
+        20
+      );
+    }
     prevMeta.console_clips = parsed.data.console_clips;
     patch.metadata = prevMeta;
   }
-  if (parsed.data.clear_takes === true) {
+  if (effectiveClearTakes) {
     prevMeta.takes_cleared = true;
     patch.metadata = prevMeta;
   } else if (
     prevMeta.takes_cleared &&
-    (parsed.data.restore_recording_id ||
-      (parsed.data.console_clips || []).some((c) => Boolean(c.recording_id)))
+    (parsed.data.restore_recording_id || ownedClipRecordingIds.length > 0)
   ) {
     delete prevMeta.takes_cleared;
     patch.metadata = prevMeta;
@@ -411,7 +457,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
 
   // Deleting a whole recording in the Console only cleared the lane locally; the take stayed
   // selected, so session-preview, the task audio route and Produce restored it on reload.
-  if (parsed.data.clear_takes === true) {
+  if (effectiveClearTakes) {
     try {
       await service.from("recordings").update({ is_selected: false }).eq("task_id", id);
     } catch (e) {
@@ -440,9 +486,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
     // The Console clip list is the source of truth for which takes are on this track.
     // Takes that were split or deleted off the timeline must stop being selected,
     // otherwise session-preview, Produce and the next reload bring them back.
-    const keepIds = parsed.data.console_clips
-      .map((c) => c.recording_id)
-      .filter((v): v is string => typeof v === "string" && v.length > 0);
+    const keepIds = ownedClipRecordingIds;
     if (keepIds.length > 0) {
       try {
         await service
@@ -455,11 +499,12 @@ export async function PATCH(req: Request, ctx: Ctx) {
         console.error("[recording-tasks PATCH] clip selection sync", e);
       }
     }
+    const ownedSet = new Set(keepIds);
     for (const clip of parsed.data.console_clips) {
       const rid = clip.recording_id;
-      if (!rid) continue;
+      if (!rid || !ownedSet.has(rid)) continue;
       try {
-        await syncRecordingPlacementById(service, rid, clip.start_ms, clip.end_ms);
+        await syncRecordingPlacementById(service, id, rid, clip.start_ms, clip.end_ms);
       } catch (e) {
         console.error("[recording-tasks PATCH] clip placement", rid, e);
       }
@@ -547,9 +592,10 @@ async function syncRecordingPlacementForTask(
   }
 }
 
-/** Place a specific recording (split clip) on the song timeline. */
+/** Place a specific recording (split clip) on the song timeline. Only touches takes of `taskId`. */
 async function syncRecordingPlacementById(
   service: ReturnType<typeof createServiceClient>,
+  taskId: string,
   recordingId: string,
   startMs: number,
   endMs: number
@@ -558,6 +604,7 @@ async function syncRecordingPlacementById(
     .from("recordings")
     .select("id, metadata")
     .eq("id", recordingId)
+    .eq("task_id", taskId)
     .maybeSingle();
   if (!row?.id) return;
   const prevMeta =
@@ -583,7 +630,11 @@ async function syncRecordingPlacementById(
     { metadata: prevMeta },
   ];
   for (const patch of attempts) {
-    const { error } = await service.from("recordings").update(patch).eq("id", recordingId);
+    const { error } = await service
+      .from("recordings")
+      .update(patch)
+      .eq("id", recordingId)
+      .eq("task_id", taskId);
     if (!error) return;
   }
 }

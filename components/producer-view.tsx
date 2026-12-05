@@ -2814,6 +2814,27 @@ export function ProducerView({
         return;
       }
       const src = layers.find((l) => l.id === id);
+      // The server copies the takes onto the duplicate (new recording ids) and rebuilds
+      // its clips with fresh ids. Use those so the copy never shares clip/take ids with
+      // the original (shared ids made a split on the copy damage the original).
+      const dupTakeIds = (Array.isArray(j.takes) ? (j.takes as Array<{ id?: unknown }>) : [])
+        .map((t) => (typeof t?.id === "string" ? t.id : ""))
+        .filter((v) => v.length > 0);
+      const dupClips: ProducerClip[] = (
+        Array.isArray(j.console_clips) ? (j.console_clips as Array<Record<string, unknown>>) : []
+      )
+        .filter((c) => typeof c.id === "string" && typeof c.recording_id === "string")
+        .map((c) => ({
+          id: String(c.id),
+          startMs: Number(c.start_ms) || 0,
+          endMs: Number(c.end_ms) || 0,
+          recordingId: String(c.recording_id),
+          audioUrl: `/api/recordings/${String(c.recording_id)}/audio`,
+          offsetMs: Math.max(0, Number(c.offset_ms) || 0),
+        }))
+        .filter((c) => c.endMs > c.startMs);
+      const dupRecordingId: string | null =
+        dupClips[0]?.recordingId || dupTakeIds[dupTakeIds.length - 1] || null;
       setLayers((prev) => [
         ...prev,
         {
@@ -2821,9 +2842,18 @@ export function ProducerView({
           label: (task.type || src?.role || "custom").replace(/_/g, " "),
           role: task.type || src?.role || "custom",
           sectionLabel: task.title || `${src?.sectionLabel || src?.label || "Track"} (copy)`,
-          startMs: Number(task.start_ms) ?? src?.startMs ?? 0,
-          endMs: Number(task.end_ms) ?? src?.endMs ?? 8000,
-          audioUrl: src?.audioUrl || null,
+          startMs:
+            dupClips.length > 0
+              ? Math.min(...dupClips.map((c) => c.startMs))
+              : Number(task.start_ms) ?? src?.startMs ?? 0,
+          endMs:
+            dupClips.length > 0
+              ? Math.max(...dupClips.map((c) => c.endMs))
+              : Number(task.end_ms) ?? src?.endMs ?? 8000,
+          audioUrl: dupRecordingId ? `/api/recordings/${dupRecordingId}/audio` : src?.audioUrl || null,
+          recordingId: dupRecordingId,
+          clips: dupClips.length > 0 ? dupClips : undefined,
+          mediaOffsetMs: dupClips.length > 0 ? 0 : src?.mediaOffsetMs,
           color: src?.color,
           trackFx: src?.trackFx ? { ...src.trackFx } : null,
         },
@@ -4356,7 +4386,15 @@ export function ProducerView({
       return;
     }
     const existing = clipsForLayer(layer);
+    // Only ever split a clip of the SELECTED track. selectedClipId is global, so it is used
+    // only when it belongs to this layer's clips and the playhead is inside it.
+    const selectedOnLayer = selectedClipId
+      ? existing.find(
+          (c) => c.id === selectedClipId && playheadMs >= c.startMs && playheadMs <= c.endMs
+        )
+      : undefined;
     const target =
+      selectedOnLayer ||
       existing.find(
         (c) => playheadMs > c.startMs + 200 && playheadMs < c.endMs - 200
       ) ||

@@ -3,6 +3,9 @@ import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { resolveProjectAccess } from "@/lib/sessions/project-access";
 import { isConsoleOwned, normalizeEditMode } from "@/lib/edit-ownership";
+import { clipRecordingIds } from "@/lib/console/clip-ownership";
+import { remapDuplicateClips, stripDuplicateMetadata } from "@/lib/console/duplicate-clips";
+import { randomUUID } from "crypto";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -153,7 +156,8 @@ export async function POST(req: Request, ctx: Ctx) {
       end_ms: src.end_ms ?? (src.start_ms ?? 0) + 8000,
       priority: 0,
       metadata: {
-        ...srcMeta,
+        // Never copy the source's clip layout / take state: it references the source's takes.
+        ...stripDuplicateMetadata(srcMeta),
         plan_source: "console",
         duplicated_from: src.id,
         duplicated_at: new Date().toISOString(),
@@ -188,33 +192,127 @@ export async function POST(req: Request, ctx: Ctx) {
     }
 
     const newId = data.id as string;
-    const { data: recs } = await supabase
+
+    // Source takes: the takes referenced by the source's console_clips (owned by the
+    // source task), else the selected take(s), else the newest take. Each one gets its
+    // OWN recordings row on the duplicate so edits never touch the original's takes.
+    const { data: srcRecsRaw } = await supabase
       .from("recordings")
       .select("*")
       .eq("task_id", src.id)
-      .order("created_at", { ascending: false })
-      .limit(1);
-    const rec = recs?.[0] as Record<string, unknown> | undefined;
-    if (rec?.audio_path) {
-      const copy: Record<string, unknown> = {
+      .order("created_at", { ascending: true });
+    const srcRecs = (Array.isArray(srcRecsRaw) ? srcRecsRaw : []) as Record<string, unknown>[];
+    const withAudio = srcRecs.filter((r) => typeof r.id === "string" && Boolean(r.audio_path));
+    const srcClips: unknown[] = Array.isArray(srcMeta.console_clips) ? (srcMeta.console_clips as unknown[]) : [];
+    const clipRefs = new Set(
+      clipRecordingIds(
+        srcClips.filter((c): c is { recording_id?: string | null } => Boolean(c) && typeof c === "object")
+      )
+    );
+    let sourceTakes = withAudio.filter((r) => clipRefs.has(r.id as string));
+    if (!sourceTakes.length) sourceTakes = withAudio.filter((r) => r.is_selected === true);
+    if (!sourceTakes.length && withAudio.length) sourceTakes = [withAudio[withAudio.length - 1]];
+
+    const COPY_COLS = [
+      "user_id",
+      "duration_ms",
+      "content_type",
+      "timeline_start_ms",
+      "timeline_end_ms",
+      "recording_offset_ms",
+      "placement_start_ms",
+    ] as const;
+    const idMap = new Map<string, string>();
+    const newTakes: Record<string, unknown>[] = [];
+    let takeNumber = 1;
+    for (const rec of sourceTakes) {
+      const srcRecId = rec.id as string;
+      const recMeta: Record<string, unknown> =
+        rec.metadata && typeof rec.metadata === "object" && !Array.isArray(rec.metadata)
+          ? { ...(rec.metadata as Record<string, unknown>) }
+          : {};
+      recMeta.duplicated_from_recording_id = srcRecId;
+      const full: Record<string, unknown> = {
         task_id: newId,
         project_id: projectId,
+        // Shared file is intentional: nothing deletes storage objects.
         audio_path: rec.audio_path,
         status: rec.status || "ready",
+        is_selected: true,
+        take_number: takeNumber,
+        metadata: recMeta,
       };
-      if (rec.duration_ms != null) copy.duration_ms = rec.duration_ms;
-      if (rec.content_type) copy.content_type = rec.content_type;
-      if (rec.metadata) copy.metadata = rec.metadata;
-      const { error: recErr } = await supabase.from("recordings").insert(copy);
-      if (!recErr) {
-        await supabase.from("recording_tasks").update({ status: "completed" }).eq("id", newId);
-        data = { ...data, status: "completed" };
-      } else {
-        console.warn("[duplicate-track] recording copy failed", recErr.message);
+      for (const k of COPY_COLS) {
+        if (rec[k] != null) full[k] = rec[k];
+      }
+      let inserted: Record<string, unknown> | null = null;
+      {
+        const res = await supabase.from("recordings").insert(full).select("*").single();
+        if (!res.error && res.data) inserted = res.data as Record<string, unknown>;
+      }
+      if (!inserted) {
+        // Schema-resilient fallback (legacy column set)
+        const slim: Record<string, unknown> = {
+          task_id: newId,
+          project_id: projectId,
+          audio_path: rec.audio_path,
+          status: rec.status || "ready",
+          metadata: recMeta,
+        };
+        if (rec.duration_ms != null) slim.duration_ms = rec.duration_ms;
+        if (rec.content_type) slim.content_type = rec.content_type;
+        const res2 = await supabase.from("recordings").insert(slim).select("*").single();
+        if (!res2.error && res2.data) {
+          inserted = res2.data as Record<string, unknown>;
+        } else {
+          console.warn("[duplicate-track] recording copy failed", srcRecId, res2.error?.message);
+        }
+      }
+      if (inserted && typeof inserted.id === "string") {
+        idMap.set(srcRecId, inserted.id);
+        newTakes.push(inserted);
+        takeNumber += 1;
       }
     }
 
-    return NextResponse.json({ task: data, duplicated: true }, { status: 201 });
+    // Rebuild the duplicate's clip layout against its NEW takes with fresh clip ids.
+    const consoleClips = remapDuplicateClips(srcClips, idMap, () => randomUUID());
+
+    if (newTakes.length) {
+      const baseMeta: Record<string, unknown> =
+        data.metadata && typeof data.metadata === "object" && !Array.isArray(data.metadata)
+          ? { ...(data.metadata as Record<string, unknown>) }
+          : {};
+      const upd: Record<string, unknown> = { status: "completed" };
+      if (consoleClips.length) {
+        baseMeta.console_clips = consoleClips;
+        upd.metadata = baseMeta;
+      } else if (typeof srcMeta.media_offset_ms === "number" && Number.isFinite(srcMeta.media_offset_ms)) {
+        // Single-region track (no clip list): keep the source's non-destructive crop so the
+        // copy sounds the same. It references no recording, so it is safe to carry over.
+        baseMeta.media_offset_ms = srcMeta.media_offset_ms;
+        upd.metadata = baseMeta;
+      }
+      const { error: updErr } = await supabase.from("recording_tasks").update(upd).eq("id", newId);
+      if (updErr) {
+        console.warn("[duplicate-track] task update failed", updErr.message);
+        await supabase.from("recording_tasks").update({ status: "completed" }).eq("id", newId);
+        data = { ...data, status: "completed" };
+      } else {
+        data = { ...data, status: "completed", ...(upd.metadata ? { metadata: baseMeta } : {}) };
+      }
+    }
+
+    return NextResponse.json(
+      {
+        task: data,
+        duplicated: true,
+        takes: newTakes,
+        console_clips: consoleClips,
+        recording_id_map: Object.fromEntries(idMap),
+      },
+      { status: 201 }
+    );
   }
 
   const start = Math.round(parsed.data.start_ms);
