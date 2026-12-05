@@ -4,6 +4,9 @@ import { enqueueProduceSong, getPipelineMode } from "@/lib/audio/pipeline";
 import { createServiceClient } from "@/lib/supabase/server";
 import { createSignedDownloadUrl, isStoragePath } from "@/lib/storage";
 import { getRoexEnv } from "@/lib/env";
+import { randomUUID } from "crypto";
+import { getProduceQuota, type ProduceCharge } from "@/lib/produce-quota";
+import { grantCredits, spendCredits } from "@/lib/credits/wallet";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -36,19 +39,111 @@ export async function POST(req: Request, ctx: Ctx) {
   // Always create a brand-new produce job (never resume a previous run).
   // Clients may still send force/reproduce; we treat every Produce as a new attempt.
   let force = true;
+  let bodyConfirm = false;
   try {
     const body = await req.json().catch(() => ({}));
     if (body && (body.force === false || body.force === "0") && body.allow_dedupe === true) {
       force = false;
     }
+    bodyConfirm = Boolean(body && (body.confirm_credits === true || body.confirmCredits === true));
   } catch {
     force = true;
   }
+
+  // Per-song produce limit: AP_FREE_PRODUCES_PER_SONG included, then AP_EXTRA_PRODUCE_CREDITS each.
+  // Spending credits needs explicit confirmation: body.confirm_credits or the short-lived
+  // ap_produce_confirm cookie set by the client confirm dialog (ProducerView posts without a body flag).
+  const confirmCredits =
+    bodyConfirm ||
+    new RegExp(`(?:^|;\\s*)ap_produce_confirm_${projectId}=1(?:;|$)`).test(
+      req.headers.get("cookie") || ""
+    );
+
+  const quota = await getProduceQuota(service, projectId, user.id);
+  let charge: ProduceCharge | null = null;
+  if (quota.requiresCredits) {
+    const cost = quota.extraCost;
+    if (quota.balance < cost) {
+      return NextResponse.json(
+        {
+          error: `You've used all ${quota.free} included produces for this song. Each extra produce costs ${cost} credits and your balance is ${quota.balance}.`,
+          code: "PRODUCE_LIMIT_REACHED",
+          cost,
+          balance: quota.balance,
+          used: quota.used,
+          free: quota.free,
+          needsCredits: true,
+          canProduce: false,
+        },
+        { status: 402 }
+      );
+    }
+    if (!confirmCredits) {
+      return NextResponse.json(
+        {
+          error: `You've used all ${quota.free} included produces for this song. The next produce costs ${cost} credits.`,
+          code: "PRODUCE_CONFIRM_CREDITS",
+          cost,
+          balance: quota.balance,
+          used: quota.used,
+          free: quota.free,
+          canProduce: true,
+        },
+        { status: 402 }
+      );
+    }
+    const ledgerKey = `produce_extra:${projectId}:${randomUUID()}`;
+    const spent = await spendCredits({
+      userId: user.id,
+      amount: cost,
+      idempotencyKey: ledgerKey,
+      entryType: "produce",
+      projectId,
+      note: `Extra produce ${quota.nextVersionLabel} (${cost} credits)`,
+      metadata: { project_id: projectId, version: quota.nextVersion, used: quota.used },
+    });
+    if (!spent.ok) {
+      const balance = typeof spent.balance === "number" ? spent.balance : quota.balance;
+      return NextResponse.json(
+        {
+          error:
+            spent.error === "insufficient_credits"
+              ? `Not enough credits for another produce (${cost} needed, balance ${balance}).`
+              : "Could not charge credits for this produce. Please try again.",
+          code: "PRODUCE_LIMIT_REACHED",
+          cost,
+          balance,
+          used: quota.used,
+          free: quota.free,
+          needsCredits: spent.error === "insufficient_credits",
+          canProduce: false,
+        },
+        { status: spent.error === "insufficient_credits" ? 402 : 500 }
+      );
+    }
+    charge = { amount: cost, ledger_key: ledgerKey, charged_at: new Date().toISOString() };
+  }
+
+  const refundCharge = async (reason: string, jobId?: string) => {
+    if (!charge) return;
+    const res = await grantCredits({
+      userId: user.id,
+      amount: charge.amount,
+      idempotencyKey: `produce_refund:${jobId || charge.ledger_key}`,
+      entryType: "refund",
+      reference: jobId || charge.ledger_key,
+      note: `Refund: ${reason}`,
+      metadata: { project_id: projectId, ledger_key: charge.ledger_key, job_id: jobId || null },
+    });
+    if (!res.ok) console.error("[produce] refund failed", { projectId, error: res.error });
+    charge = null;
+  };
 
   try {
     const result = await enqueueProduceSong(projectId, user.id, { force });
 
     if (!result?.job_id) {
+      await refundCharge("produce job could not be created");
       console.error("[produce] enqueue returned no job_id", { projectId, result });
       return NextResponse.json(
         {
@@ -69,6 +164,7 @@ export async function POST(req: Request, ctx: Ctx) {
         status: result.status,
         deduped,
       });
+      await refundCharge("produce returned a previous run", String(result.job_id));
       return NextResponse.json(
         {
           error:
@@ -101,11 +197,20 @@ export async function POST(req: Request, ctx: Ctx) {
         mode: getPipelineMode(),
         message: "Production started — waiting for the studio engine",
         canProduce: true,
+        version: quota.nextVersion,
+        version_label: quota.nextVersionLabel,
+        credits_charged: charge ? charge.amount : 0,
+        quota: {
+          used: quota.used,
+          free: quota.free,
+          extraCost: quota.extraCost,
+        },
       },
       { status: 202 }
     );
   } catch (e) {
     const message = e instanceof Error ? e.message : "Produce failed";
+    await refundCharge("produce could not start");
     console.error("[produce] enqueue failed", { projectId, message });
     const notReady =
       /record at least one vocal|upload a beat|no vocal|no beat|no recordings|active plan|selected part/i.test(

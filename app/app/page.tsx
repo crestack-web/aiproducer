@@ -36,6 +36,10 @@ type MasterVersion = {
   audio_path: string;
   completed_at: string | null;
   engine_version: string | null;
+  /** "V<n>" from /api/projects (produce order per project) */
+  version_label?: string;
+  /** "<project title> V<n>" */
+  title?: string;
 };
 
 type Project = {
@@ -1500,10 +1504,9 @@ function AppInner() {
                           : [];
                     const total = Math.max(masters.length, 1);
                     return masters.map((m) => {
-                      const label =
-                        total > 1
-                          ? `${p.title} · Take ${m.version}`
-                          : p.title;
+                      // Every produce is its own song version: "<title> V<n>"
+                      const vLabel = m.version_label || `V${m.version}`;
+                      const label = m.title || `${p.title} ${vLabel}`;
                       const when = m.completed_at
                         ? new Date(m.completed_at).toLocaleString(undefined, {
                             month: "short",
@@ -1525,8 +1528,8 @@ function AppInner() {
                           key={`${p.id}-${m.job_id || m.version}`}
                           p={p}
                           title={label}
-                          subtitle={[p.genre, p.mood].filter(Boolean).join(" · ") || (total > 1 ? `Take ${m.version} of ${total}` : "Song ready")}
-                          pill={total > 1 ? `Take ${m.version}` : "Song"}
+                          subtitle={[p.genre, p.mood].filter(Boolean).join(" · ") || (total > 1 ? `${vLabel} of ${total}` : "Song ready")}
+                          pill={vLabel}
                           isPlaying={activeId === `master:${p.id}:${m.job_id || `v${m.version}`}` && audioIsPlaying}
                           busy={loadingPlayId === `master:${p.id}:${m.job_id || `v${m.version}`}`}
                           onPlay={() =>
