@@ -1219,6 +1219,71 @@ function ClipEdgeHandle({
   );
 }
 
+/**
+ * Post-produce unlock modal persistence. The modal lives in local React state
+ * (produceUi / masterUrl / masterJobId), so a page refresh used to drop it. We keep a
+ * tiny sessionStorage flag keyed by project, holding the job id whose modal was open.
+ */
+function produceModalKey(projectId: string): string {
+  return `ap_console_produce_modal:${projectId}`;
+}
+function readProduceModalFlag(projectId: string | undefined | null): string | null {
+  if (!projectId || typeof window === "undefined") return null;
+  try {
+    return window.sessionStorage.getItem(produceModalKey(projectId));
+  } catch {
+    return null;
+  }
+}
+function writeProduceModalFlag(projectId: string | undefined | null, jobId: string | null | undefined) {
+  if (!projectId || !jobId || typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(produceModalKey(projectId), String(jobId));
+  } catch {
+    /* ignore */
+  }
+}
+function clearProduceModalFlag(projectId: string | undefined | null) {
+  if (!projectId || typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(produceModalKey(projectId));
+  } catch {
+    /* ignore */
+  }
+}
+
+type LatestProduceJob = {
+  jobId: string;
+  /** lower-cased job status */
+  status: string;
+  masterUrl: string | null;
+};
+
+/** Latest PRODUCE_SONG job for a project via the existing GET /api/projects/:id/produce. */
+async function fetchLatestProduceJob(projectId: string): Promise<LatestProduceJob | null> {
+  try {
+    const r = await fetch(`/api/projects/${projectId}/produce`, { cache: "no-store" });
+    if (!r.ok) return null;
+    const j = (await r.json().catch(() => ({}))) as ApiJson;
+    const job = j?.job;
+    if (!job || !job.id) return null;
+    return {
+      jobId: String(job.id),
+      status: String(job.status || "").toLowerCase(),
+      masterUrl: typeof j.master_url === "string" && j.master_url ? j.master_url : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isProduceJobDone(status: string): boolean {
+  return status === "complete" || status === "completed";
+}
+function isProduceJobActive(status: string): boolean {
+  return status === "queued" || status === "processing" || status === "running";
+}
+
 export function ProducerView({
   projectTitle,
   projectId,
@@ -1756,6 +1821,43 @@ export function ProducerView({
       cancelled = true;
     };
   }, [projectId, songUnlocked, paywallOpen]);
+  /** Most recent PRODUCE_SONG job seen on load (reused by the Produce button). */
+  const latestProduceJobRef = useRef<LatestProduceJob | null>(null);
+  // On Console load: read the latest produce job and, if the unlock modal was open for that
+  // finished job before a refresh, reopen it (same panel/props as right after produce).
+  useEffect(() => {
+    if (!projectId) return;
+    let cancelled = false;
+    void (async () => {
+      const latest = await fetchLatestProduceJob(projectId);
+      if (cancelled) return;
+      latestProduceJobRef.current = latest;
+      const flagged = readProduceModalFlag(projectId);
+      if (!flagged) return;
+      if (
+        !latest ||
+        latest.jobId !== flagged ||
+        !isProduceJobDone(latest.status) ||
+        !latest.masterUrl
+      ) {
+        clearProduceModalFlag(projectId);
+        return;
+      }
+      // A produce started in this tab meanwhile wins over the restore.
+      if (produceJobIdRef.current && produceJobIdRef.current !== flagged) return;
+      produceJobIdRef.current = latest.jobId;
+      setProduceJobId(latest.jobId);
+      setMasterUrl(latest.masterUrl);
+      setMasterJobId(latest.jobId);
+      setProduceStage("complete");
+      setProduceProgress(100);
+      setProduceError(null);
+      setProduceUi("complete");
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId]);
   const producePollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const produceStartedAtRef = useRef(0);
   /** Last time server progress/stage changed — used to detect dead jobs */
@@ -6631,7 +6733,11 @@ export function ProducerView({
           return "pending";
         }
         if (url) setMasterUrl(url);
-        if (produceJob?.id) setMasterJobId(String(produceJob.id));
+        if (produceJob?.id) {
+          setMasterJobId(String(produceJob.id));
+          // Remember the open unlock modal so a refresh can reopen it.
+          writeProduceModalFlag(projectId, String(produceJob.id));
+        }
         setProduceStage("complete");
         setProduceProgress(100);
         setProduceUi("complete");
@@ -6755,7 +6861,11 @@ export function ProducerView({
           setProduceStage("failed");
         } else if (st.master_url) {
           setMasterUrl(String(st.master_url));
-          if (produceJob?.id) setMasterJobId(String(produceJob.id));
+          if (produceJob?.id) {
+          setMasterJobId(String(produceJob.id));
+          // Remember the open unlock modal so a refresh can reopen it.
+          writeProduceModalFlag(projectId, String(produceJob.id));
+        }
           // Keep master available but do not force the result panel open on every visit
           setProduceStage("complete");
         }
@@ -6815,9 +6925,61 @@ export function ProducerView({
     }
   }
 
-  async function startConsoleProduce() {
+  /**
+   * Produce entry point. `opts.fresh === true` (the modal's "Produce again") always starts a
+   * brand-new job. A plain Produce tap first reopens the latest finished produce's unlock
+   * modal, or resumes progress of an in-flight job, instead of starting another one.
+   * `opts` is `unknown` so a bare onClick handler reference (event arg) still type-checks.
+   */
+  async function startConsoleProduce(opts?: unknown) {
 
     if (!projectId) return;
+    const fresh = Boolean(
+      opts && typeof opts === "object" && (opts as { fresh?: unknown }).fresh === true
+    );
+    if (!fresh) {
+      // Job already running in this tab: keep it, just show its progress.
+      if (produceUi === "producing" || produceUi === "starting") return;
+      // Finished produce already loaded in this tab: reopen its modal.
+      if (masterUrl && masterJobId) {
+        produceJobIdRef.current = masterJobId;
+        setProduceJobId(masterJobId);
+        setProduceStage("complete");
+        setProduceProgress(100);
+        setProduceError(null);
+        setProduceUi("complete");
+        writeProduceModalFlag(projectId, masterJobId);
+        return;
+      }
+      const latest = (await fetchLatestProduceJob(projectId)) || latestProduceJobRef.current;
+      if (latest) latestProduceJobRef.current = latest;
+      if (latest && isProduceJobActive(latest.status)) {
+        // Resume the in-flight job instead of starting a parallel one.
+        produceStartedAtRef.current = produceStartedAtRef.current || Date.now();
+        produceJobIdRef.current = latest.jobId;
+        setProduceJobId(latest.jobId);
+        setProduceJobStatus(latest.status);
+        setProduceStage(latest.status === "queued" ? "queued" : "producing");
+        setProduceError(null);
+        setProduceUi("producing");
+        scheduleProducePoll();
+        return;
+      }
+      if (latest && isProduceJobDone(latest.status) && latest.masterUrl) {
+        produceJobIdRef.current = latest.jobId;
+        setProduceJobId(latest.jobId);
+        setMasterUrl(latest.masterUrl);
+        setMasterJobId(latest.jobId);
+        setProduceStage("complete");
+        setProduceProgress(100);
+        setProduceError(null);
+        setProduceUi("complete");
+        writeProduceModalFlag(projectId, latest.jobId);
+        return;
+      }
+      // No finished produce (or the latest failed): produce as before.
+    }
+    clearProduceModalFlag(projectId);
     // Allow restart while stuck on producing: cancel in-flight UI + server job first
     if (produceUi === "producing" || produceUi === "starting") {
       try {
@@ -6951,6 +7113,8 @@ export function ProducerView({
     setMasterPlaying(false);
     setProduceUi("idle");
     setProduceError(null);
+    // User closed the modal: do not auto-reopen it after a refresh.
+    clearProduceModalFlag(projectId);
   }
 
 
@@ -11074,7 +11238,7 @@ export function ProducerView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => void startConsoleProduce()}
+                    onClick={() => void startConsoleProduce({ fresh: true })}
                     style={{
                       height: 36,
                       padding: "0 14px",
