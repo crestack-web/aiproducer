@@ -32,7 +32,8 @@
     "test:produce-vocal-bus": "tsx scripts/test-produce-vocal-bus.mts",
     "test:produce-final-four": "tsx scripts/test-produce-final-four.mts",
     "test:beat-quality": "tsx scripts/test-beat-quality.mts",
-    "test:produce-mix-master": "tsx scripts/test-produce-mix-master.mts"
+    "test:produce-mix-master": "tsx scripts/test-produce-mix-master.mts",
+    "test:console-duplicate": "tsx scripts/test-console-duplicate.mts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.5.2",
