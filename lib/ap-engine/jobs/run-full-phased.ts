@@ -18,6 +18,7 @@ import {
   type ApCheckpoint,
 } from "./ap-checkpoint";
 import { runRestorationFrontEnd } from "../restoration/front-end";
+import { decideConsolePolicy } from "../mix/console-policy";
 import { normalizeToInternalPcm } from "../ingestion/normalize";
 import { encodeStereoWav } from "../dsp";
 import { validateAudioBuffer } from "../ingestion/validate";
@@ -56,6 +57,8 @@ export async function runFullProduceWithCheckpoints(opts: {
     typeof opts.bpm === "number" && Number.isFinite(opts.bpm) && opts.bpm > 0 ? opts.bpm : null;
 
   let fxAutomation = parseFxAutomation(null);
+  // projects.metadata.keep_my_sound === true: Console FX only on every layer (AP_CONSOLE_REPLACES)
+  let projectKeepMySound = false;
   try {
     const service = createServiceClient();
     const { data: proj } = await service
@@ -68,6 +71,7 @@ export async function runFullProduceWithCheckpoints(opts: {
         ? (proj.metadata as Record<string, unknown>)
         : {};
     fxAutomation = parseFxAutomation(meta.fx_automation);
+    projectKeepMySound = meta.keep_my_sound === true;
   } catch {
     /* empty automation */
   }
@@ -140,11 +144,21 @@ export async function runFullProduceWithCheckpoints(opts: {
           let noiseFloorAfterDb: number | undefined;
           let restoreConfidence: string | undefined;
           try {
-            const restored = runRestorationFrontEnd(norm.pcm);
-            pcm = restored.pcm;
-            noiseFloorBeforeDb = restored.report.noiseFloorBeforeDb;
-            noiseFloorAfterDb = restored.report.noiseFloorAfterDb;
-            restoreConfidence = restored.report.confidence;
+            // AP_CONSOLE_REPLACES: Console cleanup (noiseReduce/gate/phraseCleanup) or
+            // "Keep my sound" replaces the restoration front end on this layer.
+            const policy = decideConsolePolicy(
+              (v.trackFx || null) as Record<string, unknown> | null,
+              { keepMySound: projectKeepMySound }
+            );
+            if (policy.skipRestoration) {
+              restoreFails.push(`layer_${idx}: restore_skipped_console(${policy.skipped.join(",")})`);
+            } else {
+              const restored = runRestorationFrontEnd(norm.pcm);
+              pcm = restored.pcm;
+              noiseFloorBeforeDb = restored.report.noiseFloorBeforeDb;
+              noiseFloorAfterDb = restored.report.noiseFloorAfterDb;
+              restoreConfidence = restored.report.confidence;
+            }
           } catch (re) {
             // Keep normalized PCM — arrangement must not die solely on restore DSP
             restoreFails.push(
@@ -474,6 +488,7 @@ export async function runFullProduceWithCheckpoints(opts: {
         bpm,
         productionDirection: productionDirection || null,
         fxAutomation,
+        keepMySound: projectKeepMySound,
       });
       if (!fast.masterWav?.length || !fast.mixWav?.length) {
         throw new Error("Fast arrangement returned empty mix/master audio");
@@ -536,6 +551,7 @@ export async function runFullProduceWithCheckpoints(opts: {
           bpm,
           productionDirection: productionDirection || null,
           fxAutomation,
+          keepMySound: projectKeepMySound,
         });
         if (!fast.masterWav?.length || !fast.mixWav?.length) {
           throw new Error(msg || "Fast arrangement returned empty mix/master audio");

@@ -82,14 +82,18 @@ function correctiveEq(
   }
   // Presence: forward + polished more; raw keeps texture
   // Vocal clarity / "crisp" without harshness
+  // AP_TONE_V2 (default on): gentler presence (0.6 / 0.3) and half the 5.2 kHz bell.
+  const toneV2 = process.env.AP_TONE_V2 !== "0";
   const presence =
-    (ctx.vocalSit === "forward" ? 1.35 : 0.55) * (0.75 + style * 0.55) *
+    (ctx.vocalSit === "forward" ? (toneV2 ? 0.6 : 1.35) : toneV2 ? 0.3 : 0.55) *
+    (0.75 + style * 0.55) *
     (fp.vocalTimbre.harmonicity > 0.4 ? 1 : 0.9);
+  const upperBell = presence * (toneV2 ? 0.225 : 0.45);
   // Presence (intelligibility) + gentle air (crisp, not harsh)
   applyBiquadInPlace(out.left, "peak", 3000, out.sampleRate, presence, 1.05);
   applyBiquadInPlace(out.right, "peak", 3000, out.sampleRate, presence, 1.05);
-  applyBiquadInPlace(out.left, "peak", 5200, out.sampleRate, presence * 0.45, 1.2);
-  applyBiquadInPlace(out.right, "peak", 5200, out.sampleRate, presence * 0.45, 1.2);
+  applyBiquadInPlace(out.left, "peak", 5200, out.sampleRate, upperBell, 1.2);
+  applyBiquadInPlace(out.right, "peak", 5200, out.sampleRate, upperBell, 1.2);
   const air = 0.55 + style * 0.45;
   applyBiquadInPlace(out.left, "highshelf", 10000, out.sampleRate, air, 0.7);
   applyBiquadInPlace(out.right, "highshelf", 10000, out.sampleRate, air, 0.7);
@@ -114,7 +118,8 @@ function busGlue(
   let ratio = 1.25 + style * 0.45;
   if (fp.currentLra > 9) ratio += 0.15;
   if (fp.currentLra < 5) ratio -= 0.1;
-  ratio = Math.max(1.15, Math.min(1.8, ratio));
+  // AP_GLUE_V2 (default on): cap master glue at 1.4:1 (attack stays >= 25 ms below).
+  ratio = Math.max(1.15, Math.min(process.env.AP_GLUE_V2 !== "0" ? 1.4 : 1.8, ratio));
 
   const threshold = -14 - style * 2;
   const makeup = 0.25 + style * 0.5;

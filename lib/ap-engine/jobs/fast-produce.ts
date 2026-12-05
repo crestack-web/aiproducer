@@ -37,6 +37,7 @@ import { runMasteringAgent } from "@/lib/ap-engine/master/agent";
 import {
   resolveMasterTargetLufs,
   masterLoudnessDiagnostics,
+  loudnessV2Enabled,
   type MasterLoudnessReport,
 } from "@/lib/ap-engine/master/master-loudness";
 import { measureIntegratedLufs, truePeakDbtp } from "@/lib/ap-engine/master/lufs";
@@ -83,6 +84,105 @@ import { applyVocalSpaceDry } from "@/lib/ap-engine/space/apply";
 import { addSpaceBusReturns, type SpaceSends } from "@/lib/ap-engine/space/bus";
 import type { VocalSpaceDecision } from "@/lib/ap-engine/space/decide";
 import { applyDynamicVocalCarve } from "@/lib/ap-engine/mix/dynamic-carve";
+import {
+  mixBalanceV2Enabled,
+  stackSpreadEnabled,
+  beatGainForBalance,
+  leadPushLinear,
+  leadTargetRatio,
+  STACK_SPREAD_GAIN_DB,
+  assignStackPans,
+} from "@/lib/ap-engine/mix/mix-balance";
+import {
+  decideConsolePolicy,
+  KEEP_MY_SOUND_HPF_HZ,
+  type ConsolePolicy,
+} from "@/lib/ap-engine/mix/console-policy";
+
+/** AP_TONE_V2=0 restores lead 3.2 kHz +2.2 dB and the ×0.45 vibe presence factor. */
+function toneV2Enabled(): boolean {
+  return process.env.AP_TONE_V2 !== "0";
+}
+/** AP_GLUE_V2=0 restores the -14 dB / 1.2-2.2:1 / 10-60 ms mix glue. */
+function glueV2Enabled(): boolean {
+  return process.env.AP_GLUE_V2 !== "0";
+}
+
+/** Mix-bus glue settings (shared by the first pass and the QC re-master). */
+function mixGlueParams(vibe: { busCompressionRatio: number; busAttackMs: number }): {
+  thresholdDb: number;
+  ratio: number;
+  attackMs: number;
+  releaseMs: number;
+  makeupDb: number;
+} {
+  if (glueV2Enabled()) {
+    return {
+      thresholdDb: -10,
+      ratio: Math.max(1.2, Math.min(1.5, vibe.busCompressionRatio)),
+      attackMs: Math.max(30, Math.min(60, vibe.busAttackMs)),
+      releaseMs: 180,
+      makeupDb: 0.6,
+    };
+  }
+  return {
+    thresholdDb: -14,
+    ratio: Math.max(1.2, Math.min(2.2, vibe.busCompressionRatio)),
+    attackMs: Math.max(10, Math.min(60, vibe.busAttackMs)),
+    releaseMs: 180,
+    makeupDb: 0.6,
+  };
+}
+
+/**
+ * Mix-bus peak safety. AP_LOUDNESS_V2: a clean static trim so the peak sits at -1.5 dBFS
+ * (no limiting) when it is above -1 dBFS. Legacy: limitStereo(-1.0).
+ * Returns the trim in dB (0 when nothing was done; NaN when the legacy limiter ran).
+ */
+function mixBusPeakSafety(mix: PcmStereo): number {
+  const pk = Math.max(peakOf(mix.left), peakOf(mix.right), 1e-9);
+  if (pk <= dbToGain(-1.0)) return 0;
+  if (loudnessV2Enabled()) {
+    const g = dbToGain(-1.5) / pk;
+    applyGainStereo(mix, g);
+    return 20 * Math.log10(g);
+  }
+  limitStereo(mix, -1.0);
+  return Number.NaN;
+}
+
+/** Clamp any numerical overshoot to ±1 before encode. */
+function clampUnit(pcm: PcmStereo): void {
+  for (let i = 0; i < pcm.left.length; i++) {
+    if (pcm.left[i]! > 1) pcm.left[i] = 1;
+    if (pcm.left[i]! < -1) pcm.left[i] = -1;
+    if (pcm.right[i]! > 1) pcm.right[i] = 1;
+    if (pcm.right[i]! < -1) pcm.right[i] = -1;
+  }
+}
+
+/**
+ * Post-agent true-peak safety. AP_LOUDNESS_V2: ONE truePeakLimit(-1) (the agent already
+ * limited; this is a no-op unless something overshot). Legacy: -1 then -1.2 if hot.
+ */
+function finalTruePeakSafety(master: PcmStereo, ceilingDb: number): void {
+  truePeakLimit(master, ceilingDb, 0.35);
+  if (loudnessV2Enabled()) return;
+  if (Math.max(peakOf(master.left), peakOf(master.right), 1e-9) > dbToGain(-0.8)) {
+    truePeakLimit(master, -1.2, 0.2);
+  }
+}
+
+/** Append trailing silence so reverb/delay tails ring out (in place). */
+function padVocalTail(pcm: PcmStereo): void {
+  const tailPad = Math.floor(VOCAL_TAIL_PAD_SEC * pcm.sampleRate);
+  const nl = new Float32Array(pcm.left.length + tailPad);
+  const nr = new Float32Array(pcm.right.length + tailPad);
+  nl.set(pcm.left);
+  nr.set(pcm.right);
+  pcm.left = nl;
+  pcm.right = nr;
+}
 
 /** Send/return space buses (AP_SPACE_BUS=0 restores the legacy per-layer reverb path). */
 function spaceBusEnabled(): boolean {
@@ -184,9 +284,12 @@ export const FAST_ENGINE_VERSION = "ap-fast-space-11-loud-master";
  * Lead is vocal-forward; support roles sit clearly under.
  */
 function roleGainLinear(role: VocalRole): number {
-  const db = DEFAULT_ROLE_GAIN_DB[role] ?? 0;
-  // Lead gets a commercial push on top of 0 dB relative target
-  const leadPush = role === "lead" ? 1.32 : role === "intro" || role === "outro" ? 1.12 : 1.0;
+  // AP_STACK_SPREAD: support faders double -4 / adlib -5 / harmony -8 / background -12 dB
+  // (level-match no longer attenuates them first, so the fader alone sets the hierarchy).
+  const spreadDb = stackSpreadEnabled() ? STACK_SPREAD_GAIN_DB[role] : undefined;
+  const db = typeof spreadDb === "number" ? spreadDb : DEFAULT_ROLE_GAIN_DB[role] ?? 0;
+  // Lead gets a commercial push on top of 0 dB relative target (AP_MIX_BALANCE_V2: 1.1, was 1.32)
+  const leadPush = role === "lead" ? leadPushLinear() : role === "intro" || role === "outro" ? 1.12 : 1.0;
   return Math.pow(10, db / 20) * leadPush;
 }
 
@@ -295,7 +398,7 @@ function applyRoleEq(pcm: PcmStereo, role: VocalRole): void {
       applyEqStereo(pcm, [
         { type: "highpass", freq: 80, q: 0.7 },
         { type: "peak", freq: 220, gainDb: -1.2, q: 0.9 },
-        { type: "peak", freq: 3200, gainDb: 2.2, q: 1.0 },
+        { type: "peak", freq: 3200, gainDb: toneV2Enabled() ? 1.2 : 2.2, q: 1.0 },
         { type: "highshelf", freq: 10000, gainDb: 1.2, q: 0.7 },
       ]);
       break;
@@ -353,6 +456,30 @@ function applyRoleEq(pcm: PcmStereo, role: VocalRole): void {
         { type: "highpass", freq: 80, q: 0.7 },
         { type: "peak", freq: 3000, gainDb: 1.2, q: 1.0 },
       ]);
+  }
+}
+
+/** The high-pass corner of applyRoleEq per role (kept when Console EQ replaces role EQ). */
+function roleHighPassHz(role: VocalRole): number {
+  switch (role) {
+    case "lead":
+      return 80;
+    case "double":
+      return 100;
+    case "harmony_high":
+      return 135;
+    case "harmony_mid":
+    case "harmony_low":
+      return 125;
+    case "adlib":
+      return 110;
+    case "background":
+      return 150;
+    case "intro":
+    case "outro":
+      return 90;
+    default:
+      return 80;
   }
 }
 
@@ -493,9 +620,14 @@ function levelMatchToBeat(vocal: PcmStereo, beatRms: number, role: VocalRole): v
   // Lead sits above the beat. Support — especially Stack choir — must stay a quiet bed.
   // Never pull background/harmony up toward lead energy (that made Console-good stacks
   // attack the lead after Produce).
-  const targetRatio =
-    role === "lead"
-      ? 1.65
+  // AP_STACK_SPREAD: every role matches to the lead's ratio and the role fader alone sets
+  // the hierarchy (no double attenuation of doubles/harmonies/backgrounds).
+  const spread = stackSpreadEnabled();
+  const leadRatio = leadTargetRatio();
+  const targetRatio = spread
+    ? leadRatio
+    : role === "lead"
+      ? leadRatio
       : role === "intro" || role === "outro"
         ? 1.2
         : role === "double"
@@ -507,8 +639,9 @@ function levelMatchToBeat(vocal: PcmStereo, beatRms: number, role: VocalRole): v
               : role === "background"
                 ? 0.18
                 : 0.55;
-  const floor =
-    role === "lead"
+  const floor = spread
+    ? 0.045
+    : role === "lead"
       ? 0.045
       : role === "background"
         ? 0.008
@@ -517,8 +650,11 @@ function levelMatchToBeat(vocal: PcmStereo, beatRms: number, role: VocalRole): v
           : 0.02;
   const target = Math.max(beatRms * targetRatio, floor);
   let g = target / vRms;
-  const maxG =
-    role === "lead"
+  const maxG = spread
+    ? role === "lead"
+      ? 5.5
+      : 3.0
+    : role === "lead"
       ? 5.5
       : role === "background"
         ? 1.15
@@ -527,13 +663,19 @@ function levelMatchToBeat(vocal: PcmStereo, beatRms: number, role: VocalRole): v
           : role === "double"
             ? 2.0
             : 2.4;
-  const minG =
-    role === "background" || role.startsWith("harmony") ? 0.25 : 0.45;
+  const minG = spread
+    ? 0.25
+    : role === "background" || role.startsWith("harmony")
+      ? 0.25
+      : 0.45;
   g = Math.min(maxG, Math.max(minG, g));
   applyGainStereo(vocal, g);
   const pk = Math.max(peakOf(vocal.left), peakOf(vocal.right), 1e-6);
-  const peakCap =
-    role === "lead"
+  const peakCap = spread
+    ? role === "lead"
+      ? 0.92
+      : 0.85
+    : role === "lead"
       ? 0.92
       : role === "background"
         ? 0.42
@@ -598,6 +740,8 @@ export async function runFastArrangement(opts: {
   productionDirection?: import("../direction/types").ProductionDirection | null;
   /** Project-level FX automation (metadata.fx_automation) */
   fxAutomation?: FxAutomationDoc | null;
+  /** projects.metadata.keep_my_sound === true — Console FX only on every layer (AP_CONSOLE_REPLACES). */
+  keepMySound?: boolean;
 }): Promise<{
   /** @deprecated same as masterWav — kept for older callers */
   wav: Buffer;
@@ -656,6 +800,8 @@ export async function runFastArrangement(opts: {
     spaceDecision?: VocalSpaceDecision | null;
     /** Lead ride range dB (null when the lead dynamics chain did not run). */
     rideRangeDb?: number | null;
+    /** "Keep my sound" layer: no section automation in the arrangement pass. */
+    keepMySound?: boolean;
   }[] = [];
   const skipReasons: string[] = [];
   const layerDiag: Record<string, unknown>[] = [];
@@ -666,6 +812,18 @@ export async function runFastArrangement(opts: {
     .map((v, idx) => ({ v, idx, isLead: layerRole(v) === "lead" }))
     .sort((a, b) => (a.isLead === b.isLead ? a.idx - b.idx : a.isLead ? -1 : 1));
   const leadRefs: { startMs: number; pcm: PcmStereo }[] = [];
+
+  // AP_STACK_SPREAD: alternate L/R pans per role group + section (input order).
+  const spreadOn = stackSpreadEnabled();
+  const stackPans: (number | null)[] = spreadOn
+    ? assignStackPans(
+        opts.vocals.map((v) => ({
+          role: layerRole(v),
+          section: v.fullSong === true ? "full_song" : v.sectionLabel || null,
+        }))
+      )
+    : opts.vocals.map(() => null);
+  const consolePolicyDiag: Record<string, { role: string; skipped: string[] }> = {};
 
   const vocalTotal = opts.vocals.length;
   let vocalIndex = 0;
@@ -697,7 +855,19 @@ export async function runFastArrangement(opts: {
         (Number(tf.gate) || 0) > 0.2 ||
         (Number(tf.phraseCleanup) || 0) > 0.2 ||
         (Number(tf.deEss) || 0) > 0.25;
-      if (v.restored === true) {
+      // AP_CONSOLE_REPLACES: which Produce stages this layer's Console FX replace.
+      const policy: ConsolePolicy = decideConsolePolicy(
+        (v.trackFx || null) as Record<string, unknown> | null,
+        { keepMySound: opts.keepMySound === true }
+      );
+      if (policy.skipped.length) {
+        consolePolicyDiag[String(label)] = { role, skipped: policy.skipped.slice(0, 16) };
+      }
+      if (policy.keepMySound) {
+        // Keep my sound: no restoration / gate — only a rumble high-pass.
+        highPassInPlace(pcm.left, pcm.sampleRate, KEEP_MY_SOUND_HPF_HZ);
+        highPassInPlace(pcm.right, pcm.sampleRate, KEEP_MY_SOUND_HPF_HZ);
+      } else if (v.restored === true) {
         // Already restored (noise/level/gate) in the restoring phase — a second gate
         // would chop soft tails. Minimal rumble HPF only; role EQ adds its own HPF.
         highPassInPlace(pcm.left, pcm.sampleRate, 70);
@@ -723,12 +893,13 @@ export async function runFastArrangement(opts: {
       let pitchNotes: string[] = [];
       const atRequested = Number(((v as { trackFx?: Record<string, number> }).trackFx || {}).autoTuneEnabled) > 0;
       if (
-        atRequested ||
-        role === "lead" ||
-        role === "double" ||
-        role === "adlib" ||
-        role === "intro" ||
-        role === "outro"
+        !policy.skipPitch &&
+        (atRequested ||
+          role === "lead" ||
+          role === "double" ||
+          role === "adlib" ||
+          role === "intro" ||
+          role === "outro")
       ) {
         try {
           const fxAt = (v as { trackFx?: Record<string, number> }).trackFx || {};
@@ -773,7 +944,7 @@ export async function runFastArrangement(opts: {
           );
         }
       } else {
-        pitchNotes = ["pitch_bypass_stack"];
+        pitchNotes = [policy.skipPitch ? "pitch_skipped:keep_my_sound" : "pitch_bypass_stack"];
       }
       // Keep the processed (pitch-polished) lead as the timing reference for support layers.
       if (role === "lead") {
@@ -785,16 +956,27 @@ export async function runFastArrangement(opts: {
       }
 
       // Role-specific tone + dynamics (not one chain for all vocals)
-      applyRoleEq(pcm, role);
+      // AP_CONSOLE_REPLACES: Console EQ replaces the role EQ (its high-pass is kept);
+      // "Keep my sound" skips it entirely.
+      if (policy.keepMySound) {
+        /* keep my sound: no role EQ */
+      } else if (policy.skipRoleEq) {
+        applyEqStereo(pcm, [{ type: "highpass", freq: roleHighPassHz(role), q: 0.7 }]);
+      } else {
+        applyRoleEq(pcm, role);
+      }
       // Lead-like layers: short-term ride -> serial (fast + slow) comp -> parallel crush.
       // Skipped (old single compressor kept) when the artist set Console compression.
       const leadLike = role === "lead" || role === "intro" || role === "outro";
       const userComp = (Number(tf.compress) || 0) > 0.05;
       let dynNote: string | null = null;
       let rideRangeDb: number | null = null;
-      if (leadLike && !userComp && leadDynamicsEnabled()) {
+      if (policy.skipDynamics) {
+        // Console compressor (or Keep my sound) replaces BOTH Produce dynamics stages.
+        dynNote = policy.keepMySound ? "dynamics_skipped:keep_my_sound" : "dynamics_skipped:console_compress";
+      } else if (leadLike && !userComp && leadDynamicsEnabled()) {
         try {
-          const dyn = processLeadDynamics(pcm);
+          const dyn = processLeadDynamics(pcm, { parallel: !policy.skipParallel });
           pcm.left = dyn.pcm.left;
           pcm.right = dyn.pcm.right;
           rideRangeDb = dyn.report.rideRangeDb;
@@ -811,6 +993,7 @@ export async function runFastArrangement(opts: {
       // Skipped when the artist already set Console de-ess on this track.
       let deessNote: string | null = null;
       if (
+        !policy.skipDeess &&
         (role === "lead" ||
           role === "double" ||
           role === "adlib" ||
@@ -831,11 +1014,17 @@ export async function runFastArrangement(opts: {
           deessNote = "deess_failed";
         }
       }
-      // Vibe chip → lead tone (presence / air / mud)
-      if (role === "lead" && vibeDeltas) {
+      // Vibe chip → lead tone (presence / air / mud). Skipped when Console EQ replaces it.
+      // AP_TONE_V2: presence factor ×0.25 (was ×0.45).
+      if (role === "lead" && vibeDeltas && !policy.skipVibeEq) {
         applyEqStereo(pcm, [
           { type: "peak", freq: 280, gainDb: vibeDeltas.leadMudCutDb * 0.5, q: 0.85 },
-          { type: "peak", freq: 3200, gainDb: vibeDeltas.leadPresenceBoostDb * 0.45, q: 1.0 },
+          {
+            type: "peak",
+            freq: 3200,
+            gainDb: vibeDeltas.leadPresenceBoostDb * (toneV2Enabled() ? 0.25 : 0.45),
+            q: 1.0,
+          },
           { type: "highshelf", freq: 11000, gainDb: vibeDeltas.leadAirShelfDb * 0.5, q: 0.7 },
         ]);
       }
@@ -846,14 +1035,28 @@ export async function runFastArrangement(opts: {
 
       // Stereo image by role — lead center; supports use natural pan, not synthetic width
       // (M-S wideners on choir → hollow/phasey robot tone)
-      const pan = DEFAULT_ROLE_PAN[role] ?? 0;
+      // AP_STACK_SPREAD: alternating L/R pans for doubles/harmonies/adlibs, role-default
+      // width for stacks (was 0.08) and a constant-power pan law.
+      // AP_CONSOLE_REPLACES: Console pan/width (or Keep my sound) replaces Produce pan+width.
+      const spreadPan = stackPans[inputIdx];
+      const pan = policy.skipPanWidth
+        ? 0
+        : spreadOn && typeof spreadPan === "number"
+          ? spreadPan
+          : DEFAULT_ROLE_PAN[role] ?? 0;
       const isStack =
         role === "background" || role.startsWith("harmony") || role === "double";
-      const width = isStack ? 0.08 : DEFAULT_ROLE_WIDTH[role] ?? 0.1;
-      try {
-        applyWidth(pcm, width, pan);
-      } catch {
-        /* width optional */
+      const width = policy.skipPanWidth
+        ? 0
+        : isStack && !spreadOn
+          ? 0.08
+          : DEFAULT_ROLE_WIDTH[role] ?? 0.1;
+      if (!policy.skipPanWidth) {
+        try {
+          applyWidth(pcm, width, pan, spreadOn);
+        } catch {
+          /* width optional */
+        }
       }
 
       // —— AP SPACE: performance + role → character (present / intimate / wide) ——
@@ -865,19 +1068,23 @@ export async function runFastArrangement(opts: {
       let duckDbLayer = 2.0;
       let layerSends: SpaceSends | null = null;
       let layerSpaceDecision: VocalSpaceDecision | null = null;
-      try {
+      if (policy.skipSpace) {
+        // Keep my sound: no Produce space — only the tail pad so Console reverb/delay ring out.
+        try {
+          padVocalTail(pcm);
+        } catch {
+          /* padding optional */
+        }
+        spaceNotes = ["space_skipped:keep_my_sound"];
+        if (role !== "lead") duckDbLayer = Math.min(duckDbLayer, 2.5);
+      } else {
+        try {
         // Analyze the performance on the un-padded take (silence would skew it)
         const perf = analyzePerformance(pcm);
         // Pad ~3 s of trailing silence so reverb/delay tails ring out instead of
         // being cut at the end of the take.
         try {
-          const tailPad = Math.floor(VOCAL_TAIL_PAD_SEC * pcm.sampleRate);
-          const nl = new Float32Array(pcm.left.length + tailPad);
-          const nr = new Float32Array(pcm.right.length + tailPad);
-          nl.set(pcm.left);
-          nr.set(pcm.right);
-          pcm.left = nl;
-          pcm.right = nr;
+          padVocalTail(pcm);
         } catch {
           /* padding optional */
         }
@@ -917,6 +1124,12 @@ export async function runFastArrangement(opts: {
       } catch {
         spaceNotes = ["space_skipped"];
       }
+      }
+      // AP_CONSOLE_REPLACES: Console reverb/plate/delay/slap replaces Produce bus sends.
+      if (policy.zeroSends && layerSends) {
+        layerSends = { ...layerSends, plate: 0, hall: 0, delay: 0 };
+        spaceNotes = [...spaceNotes, "bus_sends_zeroed:console_space"];
+      }
 
       // Console Track FX + automation — same artist intent as Export bounce
       applyConsoleFxWithAutomation(
@@ -929,15 +1142,19 @@ export async function runFastArrangement(opts: {
 
       // Vibe + section dynamic riding (verse intimate / chorus open)
       let sectionRideNotes: string[] = [];
-      try {
-        const ride = applyVibeSectionRide(pcm, {
-          sectionLabel: labelForSection,
-          role,
-          vibe: vibeDeltas,
-        });
-        sectionRideNotes = ride.notes;
-      } catch {
-        sectionRideNotes = ["section_ride_skipped"];
+      if (policy.skipSectionRide) {
+        sectionRideNotes = ["section_ride_skipped:keep_my_sound"];
+      } else {
+        try {
+          const ride = applyVibeSectionRide(pcm, {
+            sectionLabel: labelForSection,
+            role,
+            vibe: vibeDeltas,
+          });
+          sectionRideNotes = ride.notes;
+        } catch {
+          sectionRideNotes = ["section_ride_skipped"];
+        }
       }
 
       const startMs = Math.max(0, Number(v.startMs) || 0);
@@ -954,6 +1171,7 @@ export async function runFastArrangement(opts: {
         sends: layerSends,
         spaceDecision: layerSpaceDecision,
         rideRangeDb,
+        keepMySound: policy.keepMySound,
       });
       if (role === "lead" && duckDbLayer) duckDb = duckDbLayer;
       layerDiag.push({
@@ -984,6 +1202,7 @@ export async function runFastArrangement(opts: {
             }
           : null,
         restored: v.restored === true,
+        consolePolicy: policy.skipped.length ? policy.skipped.slice(0, 16) : null,
         intoBusPeak: Number((peakPreMix * fader).toFixed(4)),
       });
       console.info("[fast-produce] layer", JSON.stringify(layerDiag[layerDiag.length - 1]));
@@ -1026,6 +1245,8 @@ export async function runFastArrangement(opts: {
       durationMs: Math.round((totalSamples / sampleRate) * 1000),
     });
     for (const L of layers) {
+      // "Keep my sound" layers keep the artist's own dynamics (no section automation).
+      if (L.keepMySound === true) continue;
       // Automation depth by role — lead rides sections fully; supports less
       const roleScale =
         L.role === "lead"
@@ -1195,9 +1416,9 @@ export async function runFastArrangement(opts: {
       ) {
         const base = 0.78;
         const diff0 = vocalLufs - (beatActiveLufs + 20 * Math.log10(base));
-        const desired = Math.max(1, Math.min(3, diff0));
-        const g = base * Math.pow(10, (diff0 - desired) / 20);
-        beatGain = Math.max(0.55, Math.min(0.95, g));
+        // AP_MIX_BALANCE_V2: vocal 0..+1.5 LU over the beat, beat gain 0.70-1.0
+        // (legacy: 1..3 LU, 0.55-0.95).
+        beatGain = beatGainForBalance(diff0, base).gain;
         beatLevelNote = `lufs:vocal=${vocalLufs.toFixed(1)},beat_active=${beatActiveLufs.toFixed(1)},diff_at_0.78=${diff0.toFixed(1)}`;
       } else {
         beatGain = 0.78;
@@ -1275,7 +1496,11 @@ export async function runFastArrangement(opts: {
               end: (s.endMs / 1000) * sampleRate,
             }))
         : [];
-      const carve = applyDynamicVocalCarve(mix, anyLead ? leadKey : vocalEnv, { chorusRanges });
+      // AP_MIX_BALANCE_V2: shallower presence dip (2 dB, 2.5 dB in choruses; was 3 / 4).
+      const carve = applyDynamicVocalCarve(mix, anyLead ? leadKey : vocalEnv, {
+        chorusRanges,
+        ...(mixBalanceV2Enabled() ? { presenceMaxDb: 2, chorusPresenceMaxDb: 2.5 } : {}),
+      });
       carveMode = carve.applied
         ? "dynamic"
         : `dynamic_skipped:${carve.skippedReason || "no_dip"}`;
@@ -1325,17 +1550,11 @@ export async function runFastArrangement(opts: {
   // --- MIX bus (pre-master): light glue only — preserve headroom; avoid pumping on vocal peaks ---
   const peakBeforeGlue = Math.max(peakOf(mix.left), peakOf(mix.right), 1e-9);
   // Milder than before: high-energy vocal peaks must not trigger aggressive bus pumping
-  compressStereo(mix, {
-    thresholdDb: -14,
-    ratio: Math.max(1.2, Math.min(2.2, vibeDeltas.busCompressionRatio)),
-    attackMs: Math.max(10, Math.min(60, vibeDeltas.busAttackMs)),
-    releaseMs: 180,
-    makeupDb: 0.6,
-  });
+  // AP_GLUE_V2: -10 dB threshold, 1.2-1.5:1, attack >= 30 ms (punch passes through).
+  compressStereo(mix, mixGlueParams(vibeDeltas));
   const peakAfterGlue = Math.max(peakOf(mix.left), peakOf(mix.right), 1e-9);
-  if (peakAfterGlue > dbToGain(-1.0)) {
-    limitStereo(mix, -1.0);
-  }
+  // AP_LOUDNESS_V2: static trim to -1.5 dBFS instead of the mix-bus limiter.
+  const mixTrimDb = mixBusPeakSafety(mix);
   const mixPeak = Math.max(peakOf(mix.left), peakOf(mix.right), 1e-9);
   const mixRmsProxyDb = estimateLoudnessProxyDb(mix);
   let mixWav = encodeStereoWav(mix);
@@ -1445,23 +1664,16 @@ export async function runFastArrangement(opts: {
     masterSteps = ["fallback_eq_loudness"];
   }
 
-  // Strict true-peak ceiling (−1.0 dBTP) for AAC/MP3 inter-sample safety
-  truePeakLimit(master, CEILING_DB, 0.35);
+  // Strict true-peak ceiling (−1.0 dBTP) for AAC/MP3 inter-sample safety.
+  // AP_LOUDNESS_V2: one final pass only (legacy also ran a -1.2 dBTP pass when hot).
+  finalTruePeakSafety(master, CEILING_DB);
   let masterPeak = Math.max(peakOf(master.left), peakOf(master.right), 1e-9);
-  if (masterPeak > dbToGain(-0.8)) {
-    truePeakLimit(master, -1.2, 0.2);
-  }
   let masterTruePeakDbApprox = 20 * Math.log10(
     Math.max(peakOf(master.left), peakOf(master.right), 1e-12)
   );
 
   // Clamp any numerical overshoot before encode
-  for (let i = 0; i < master.left.length; i++) {
-    if (master.left[i]! > 1) master.left[i] = 1;
-    if (master.left[i]! < -1) master.left[i] = -1;
-    if (master.right[i]! > 1) master.right[i] = 1;
-    if (master.right[i]! < -1) master.right[i] = -1;
-  }
+  clampUnit(master);
 
   // --- QC that acts (AP_QC_ACT): one bounded bus-gain fix, then re-sum + re-master ONCE ---
   // Reuses the processed vocal bus and carved beat bus; never re-processes layers.
@@ -1497,17 +1709,9 @@ export async function runFastArrangement(opts: {
           mix2.right[i] = (beatBusForQc.right[i] || 0) * gb + (vocalBus.right[i] || 0) * gv;
         }
         const preClip2 = clipRatio(mix2);
-        // Same bus glue + safety limit as the first pass
-        compressStereo(mix2, {
-          thresholdDb: -14,
-          ratio: Math.max(1.2, Math.min(2.2, vibeDeltas.busCompressionRatio)),
-          attackMs: Math.max(10, Math.min(60, vibeDeltas.busAttackMs)),
-          releaseMs: 180,
-          makeupDb: 0.6,
-        });
-        if (Math.max(peakOf(mix2.left), peakOf(mix2.right), 1e-9) > dbToGain(-1.0)) {
-          limitStereo(mix2, -1.0);
-        }
+        // Same bus glue + safety (trim or limit) as the first pass
+        compressStereo(mix2, mixGlueParams(vibeDeltas));
+        mixBusPeakSafety(mix2);
         const agent2 = runMasteringAgent(mix2, masterDecision, {
           genre: opts.genre ?? null,
           vocalSit: "forward",
@@ -1516,16 +1720,8 @@ export async function runFastArrangement(opts: {
           targetLufs: masterCtx.targetLufs,
         });
         const master2 = agent2.pcm;
-        truePeakLimit(master2, CEILING_DB, 0.35);
-        if (Math.max(peakOf(master2.left), peakOf(master2.right), 1e-9) > dbToGain(-0.8)) {
-          truePeakLimit(master2, -1.2, 0.2);
-        }
-        for (let i = 0; i < master2.left.length; i++) {
-          if (master2.left[i]! > 1) master2.left[i] = 1;
-          if (master2.left[i]! < -1) master2.left[i] = -1;
-          if (master2.right[i]! > 1) master2.right[i] = 1;
-          if (master2.right[i]! < -1) master2.right[i] = -1;
-        }
+        finalTruePeakSafety(master2, CEILING_DB);
+        clampUnit(master2);
         const after = measureQcState({
           vocalLufs: vocalLufsQc,
           beatActiveLufs: beatActiveLufsQc,
@@ -1630,6 +1826,17 @@ export async function runFastArrangement(opts: {
     beatGain,
     beat_gain: Math.round(beatGain * 1000) / 1000,
     beat_level: beatLevelNote,
+    console_policy: consolePolicyDiag,
+    keep_my_sound_project: opts.keepMySound === true,
+    mix_master_flags: {
+      mix_balance_v2: mixBalanceV2Enabled(),
+      stack_spread: spreadOn,
+      tone_v2: toneV2Enabled(),
+      glue_v2: glueV2Enabled(),
+      loudness_v2: loudnessV2Enabled(),
+      console_replaces: process.env.AP_CONSOLE_REPLACES !== "0",
+    },
+    mix_bus_trim_db: Number.isFinite(mixTrimDb) ? Math.round(mixTrimDb * 100) / 100 : "limiter",
     space_mode: spaceMode,
     space_sends_by_role: sendsByRole,
     space_bus: spaceBus,

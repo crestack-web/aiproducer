@@ -230,7 +230,10 @@ export function parallelLeadCrush(pcm: PcmStereo, mix = 0.18): number {
  * Full lead chain: ride -> fast comp -> slow comp -> parallel crush.
  * Returns a NEW buffer; throws on unexpected errors (caller falls back).
  */
-export function processLeadDynamics(pcm: PcmStereo): { pcm: PcmStereo; report: LeadDynamicsReport } {
+export function processLeadDynamics(
+  pcm: PcmStereo,
+  opts?: { parallel?: boolean }
+): { pcm: PcmStereo; report: LeadDynamicsReport } {
   const notes: string[] = [];
   const ride = rideVocalShortTerm(pcm, { windowMs: 300, maxDb: 6, rampMs: 80, strength: 0.8 });
   const out = ride.pcm;
@@ -241,8 +244,14 @@ export function processLeadDynamics(pcm: PcmStereo): { pcm: PcmStereo; report: L
   );
   const comp = serialLeadCompression(out);
   notes.push(comp ? "serial_comp:4:1+2:1" : "serial_comp:skipped_silent");
-  const par = parallelLeadCrush(out, 0.18);
-  notes.push(par > 0 ? `parallel:${Math.round(par * 100)}%` : "parallel:skipped");
+  const par = opts?.parallel === false ? 0 : parallelLeadCrush(out, 0.18);
+  notes.push(
+    par > 0
+      ? `parallel:${Math.round(par * 100)}%`
+      : opts?.parallel === false
+        ? "parallel:skipped_console"
+        : "parallel:skipped"
+  );
   for (let i = 0; i < out.left.length; i++) {
     if (!Number.isFinite(out.left[i]) || !Number.isFinite(out.right[i])) {
       throw new Error("lead dynamics produced non-finite samples");
