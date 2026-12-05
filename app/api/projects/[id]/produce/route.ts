@@ -4,6 +4,9 @@ import { enqueueProduceSong, getPipelineMode } from "@/lib/audio/pipeline";
 import { createServiceClient } from "@/lib/supabase/server";
 import { createSignedDownloadUrl, isStoragePath } from "@/lib/storage";
 import { getRoexEnv } from "@/lib/env";
+import { randomUUID } from "crypto";
+import { getProduceQuota, type ProduceCharge } from "@/lib/produce-quota";
+import { grantCredits, spendCredits } from "@/lib/credits/wallet";
 
 type Ctx = { params: Promise<{ id: string }> };
 
