@@ -7,6 +7,7 @@ import { PLANS } from "@/lib/plans";
 
 const BUILTIN_EMAIL_PLANS: Record<string, Exclude<PlanId, "session">> = {
   "crestack@gmail.com": "pro", // Record Label
+  "majnunwrld@gmail.com": "creator", // Artist (comp, granted by owner)
 };
 
 function envEmailPlans(): Record<string, Exclude<PlanId, "session">> {
