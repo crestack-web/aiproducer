@@ -2,7 +2,9 @@
 
 /**
  * Per-song produce limit UI for Console.
- * - Shows "Produce 3 of 5" / "5 of 5 used, next produce costs N credits" near Produce.
+ * - No persistent badge: a small toast appears only when the artist taps Produce / Produce again,
+ *   auto-hides after a few seconds and can be tapped away. It sits at the top so it never covers
+ *   the zoom controls or the bottom of the timeline.
  * - Capture-phase click guard on Produce / Produce again buttons (ProducerView stays untouched):
  *   past the free limit it confirms the credit spend (sets a short-lived per-project confirm
  *   cookie the produce route accepts) or routes to buy credits when the balance is short.
@@ -29,6 +31,8 @@ export type ProduceQuotaInfo = {
 
 export const BUY_CREDITS_HREF = "/app?tab=profile&credits=1";
 
+const TOAST_MS = 3500;
+
 function isProduceButtonText(text: string): boolean {
   const t = text.trim();
   if (!t || t.length > 40) return false;
@@ -37,9 +41,10 @@ function isProduceButtonText(text: string): boolean {
 
 export function ProduceQuotaGuard({ projectId }: { projectId: string }) {
   const router = useRouter();
-  const [quota, setQuota] = useState<ProduceQuotaInfo | null>(null);
   const quotaRef = useRef<ProduceQuotaInfo | null>(null);
   const confirmedAtRef = useRef<number>(0);
+  const hideTimerRef = useRef<number | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -47,20 +52,24 @@ export function ProduceQuotaGuard({ projectId }: { projectId: string }) {
       if (!res.ok) return;
       const j = (await res.json()) as ProduceQuotaInfo;
       quotaRef.current = j;
-      setQuota(j);
     } catch {
       /* ignore */
     }
   }, [projectId]);
 
+  const showToast = useCallback((text: string) => {
+    setToast(text);
+    if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
+    hideTimerRef.current = window.setTimeout(() => setToast(null), TOAST_MS);
+  }, []);
+
   useEffect(() => {
     void refresh();
-    const id = window.setInterval(() => void refresh(), 20000);
     const onFocus = () => void refresh();
     window.addEventListener("focus", onFocus);
     return () => {
-      window.clearInterval(id);
       window.removeEventListener("focus", onFocus);
+      if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
     };
   }, [refresh]);
 
@@ -72,7 +81,12 @@ export function ProduceQuotaGuard({ projectId }: { projectId: string }) {
       if (!isProduceButtonText(btn.textContent || "")) return;
       const q = quotaRef.current;
       if (!q || !q.requiresCredits) {
-        // Within the free limit — refresh the counter shortly after the produce starts.
+        if (q) {
+          const left = Math.max(0, q.remainingFree - 1);
+          showToast(
+            `Producing ${q.nextVersionLabel} · ${left} free produce${left === 1 ? "" : "s"} left for this song`
+          );
+        }
         window.setTimeout(() => void refresh(), 4000);
         return;
       }
@@ -97,48 +111,42 @@ export function ProduceQuotaGuard({ projectId }: { projectId: string }) {
       confirmedAtRef.current = Date.now();
       // Short-lived per-project confirmation the produce route checks before charging credits.
       document.cookie = `ap_produce_confirm_${projectId}=1; path=/; max-age=120; samesite=lax`;
+      showToast(`Producing ${q.nextVersionLabel} · ${q.extraCost} credits`);
       window.setTimeout(() => void refresh(), 4000);
     }
     document.addEventListener("click", onClickCapture, true);
     return () => document.removeEventListener("click", onClickCapture, true);
-  }, [projectId, refresh, router]);
+  }, [projectId, refresh, router, showToast]);
 
-  if (!quota) return null;
-  const over = quota.requiresCredits;
+  if (!toast) return null;
   return (
     <div
       role="status"
       aria-live="polite"
-      title={
-        over
-          ? `${quota.free} produces per song are included. Extra produces cost ${quota.extraCost} credits each. Balance: ${quota.balance}.`
-          : `${quota.remainingFree} of ${quota.free} included produces left for this song.`
-      }
+      onClick={() => setToast(null)}
       style={{
         position: "fixed",
-        right: 12,
-        bottom: "calc(12px + env(safe-area-inset-bottom, 0px))",
+        left: "50%",
+        transform: "translateX(-50%)",
+        top: "calc(10px + env(safe-area-inset-top, 0px))",
         zIndex: 2147482600,
-        maxWidth: "min(92vw, 360px)",
+        maxWidth: "min(88vw, 340px)",
         padding: "6px 12px",
         borderRadius: 999,
-        border: `1px solid ${over ? "rgba(193,122,18,0.6)" : "rgba(255,255,255,0.12)"}`,
-        background: "rgba(22,20,28,0.92)",
-        color: over ? "#E9B35A" : "#C9C4D0",
-        fontSize: 11.5,
-        fontWeight: 650,
+        border: "1px solid rgba(255,255,255,0.14)",
+        background: "rgba(22,20,28,0.94)",
+        color: "#E9E4F0",
+        fontSize: 12,
+        fontWeight: 600,
         fontFamily: "system-ui, sans-serif",
         whiteSpace: "nowrap",
         overflow: "hidden",
         textOverflow: "ellipsis",
-        pointerEvents: over && !quota.canAfford ? "auto" : "none",
-        cursor: over && !quota.canAfford ? "pointer" : "default",
+        boxShadow: "0 6px 20px rgba(0,0,0,0.35)",
+        cursor: "pointer",
       }}
-      onClick={over && !quota.canAfford ? () => router.push(BUY_CREDITS_HREF) : undefined}
     >
-      {quota.label}
-      {quota.latestVersionLabel ? ` · latest ${quota.latestVersionLabel}` : ""}
-      {over && !quota.canAfford ? " · Buy credits" : ""}
+      {toast}
     </div>
   );
 }

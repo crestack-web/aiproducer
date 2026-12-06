@@ -7117,6 +7117,22 @@ export function ProducerView({
     clearProduceModalFlag(projectId);
   }
 
+  // Escape closes the "Your song is ready" panel (same path as its Close button, so the
+  // sessionStorage reopen flag is cleared). Latest dismiss fn kept in a ref so the
+  // listener does not re-bind every render.
+  const dismissProducePanelRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    dismissProducePanelRef.current = dismissProducePanel;
+  });
+  useEffect(() => {
+    if (produceUi !== "complete" || paywallOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") dismissProducePanelRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [produceUi, paywallOpen]);
+
 
   /** Artist finish: bounce timeline + FX + automation to WAV (does not run Produce). */
   async function exportSessionBounce() {
@@ -10822,13 +10838,29 @@ export function ProducerView({
       {/* Produce status — compact, non-blocking */}
       
 {projectId && produceUi !== "idle" ? (
+        <>
+        {produceUi === "complete" ? (
+          // Tap outside the ready panel closes it (also clears the reopen flag).
+          <div
+            aria-hidden="true"
+            data-testid="produce-ready-backdrop"
+            onClick={dismissProducePanel}
+            style={{
+              position: "fixed",
+              inset: 0,
+              zIndex: 44,
+              background: "rgba(0,0,0,0.35)",
+            }}
+          />
+        ) : null}
         <div
           style={{
             position: "absolute",
             left: 12,
             right: 12,
             top: isNarrow ? 88 : 64,
-            zIndex: 35,
+            // Above the AP prompt / "AP · Session" panel (zIndex 40) while the ready panel is open
+            zIndex: produceUi === "complete" ? 45 : 35,
             display: "flex",
             justifyContent: "center",
             pointerEvents: "none",
@@ -10838,6 +10870,7 @@ export function ProducerView({
           <div
             style={{
               pointerEvents: "auto",
+              position: "relative",
               width: "100%",
               maxWidth: 420,
               borderRadius: 14,
@@ -11005,12 +11038,42 @@ export function ProducerView({
 
             {produceUi === "complete" ? (
               <>
+                <button
+                  type="button"
+                  onClick={dismissProducePanel}
+                  aria-label="Close"
+                  title="Close"
+                  data-testid="produce-ready-close"
+                  style={{
+                    position: "absolute",
+                    top: 4,
+                    right: 4,
+                    width: 40,
+                    height: 40,
+                    borderRadius: 999,
+                    border: "none",
+                    background: "rgba(255,255,255,0.08)",
+                    color: "rgba(255,255,255,0.9)",
+                    cursor: "pointer",
+                    display: "grid",
+                    placeItems: "center",
+                    padding: 0,
+                    touchAction: "manipulation",
+                    zIndex: 1,
+                  }}
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+                </button>
                 <div
                   style={{
                     fontSize: 14,
                     fontWeight: 800,
                     color: "#6EE7B7",
                     marginBottom: 10,
+                    paddingRight: 44,
+                    minHeight: 32,
+                    display: "flex",
+                    alignItems: "center",
                   }}
                 >
                   Your song is ready
@@ -11327,6 +11390,7 @@ export function ProducerView({
             ) : null}
           </div>
         </div>
+        </>
       ) : null}
 
       {trackPromptBusy && (
