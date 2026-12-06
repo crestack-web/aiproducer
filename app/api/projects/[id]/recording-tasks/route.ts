@@ -82,6 +82,22 @@ const CreateTrackSchema = z.object({
   instruction: z.string().max(500).optional(),
   /** Clone an existing task (+ take when present) */
   duplicate_from: z.string().uuid().optional(),
+  /**
+   * Console duplicate: the clip layout the user currently sees on the source track. When it
+   * references the source's own takes, the copy is built from it (not the saved layout).
+   */
+  source_clips: z
+    .array(
+      z.object({
+        id: z.string().max(200).optional(),
+        recording_id: z.string().min(1).max(200),
+        start_ms: z.number(),
+        end_ms: z.number(),
+        offset_ms: z.number().nullable().optional(),
+      })
+    )
+    .max(200)
+    .optional(),
   plan_source: z.enum(["scratch", "console", "artist", "ai"]).optional(),
 });
 
@@ -139,6 +155,56 @@ export async function POST(req: Request, ctx: Ctx) {
         ? (src.metadata as Record<string, unknown>)
         : {};
 
+    // Resolve the source takes + clip layout BEFORE creating the copy, so a layout that would
+    // produce no clips is rejected instead of leaving an empty 'pending' track behind.
+    const { data: srcRecsRaw } = await supabase
+      .from("recordings")
+      .select("*")
+      .eq("task_id", src.id)
+      .order("created_at", { ascending: true });
+    const srcRecs = (Array.isArray(srcRecsRaw) ? srcRecsRaw : []) as Record<string, unknown>[];
+    const withAudio = srcRecs.filter((r) => typeof r.id === "string" && Boolean(r.audio_path));
+    const ownedAudioIds = new Set(withAudio.map((r) => r.id as string));
+    const savedClips: unknown[] = Array.isArray(srcMeta.console_clips) ? (srcMeta.console_clips as unknown[]) : [];
+    const sentClips = parsed.data.source_clips ?? [];
+    // Prefer the layout the Console currently shows (only clips on the source's own takes);
+    // fall back to the saved console_clips.
+    const clientClips = sentClips.filter((c) => ownedAudioIds.has(c.recording_id));
+    const srcClips: unknown[] = clientClips.length > 0 ? clientClips : savedClips;
+    const clipRefs = new Set(
+      clipRecordingIds(
+        srcClips.filter((c): c is { recording_id?: string | null } => Boolean(c) && typeof c === "object")
+      )
+    );
+    let sourceTakes: Record<string, unknown>[] = [];
+    if (srcClips.length > 0 || sentClips.length > 0) {
+      // Clip layout: copy ONLY the takes the clips reference (each split half with its own trim).
+      // Never fall back to the selected / newest take — for a split that is the full parent take.
+      sourceTakes = withAudio.filter((r) => clipRefs.has(r.id as string));
+      if (!sourceTakes.length) {
+        return NextResponse.json(
+          {
+            error: "This track's clips are not saved yet. Wait a moment and duplicate again.",
+            code: "duplicate_no_clip_takes",
+          },
+          { status: 409 }
+        );
+      }
+    } else {
+      // Single-region track (no clip list): its selected take, never a split parent.
+      const splitParents = new Set(
+        withAudio
+          .map((r) => {
+            const m = r.metadata && typeof r.metadata === "object" ? (r.metadata as Record<string, unknown>) : null;
+            return m && typeof m.split_parent_recording_id === "string" ? m.split_parent_recording_id : "";
+          })
+          .filter((v) => v.length > 0)
+      );
+      const candidates = withAudio.filter((r) => !splitParents.has(r.id as string));
+      sourceTakes = candidates.filter((r) => r.is_selected === true);
+      if (!sourceTakes.length && candidates.length) sourceTakes = [candidates[candidates.length - 1]];
+    }
+
     const dupTitle = `${(src.title as string) || (src.type as string) || "Track"} (copy)`;
     const row: Record<string, unknown> = {
       project_id: projectId,
@@ -193,25 +259,8 @@ export async function POST(req: Request, ctx: Ctx) {
 
     const newId = data.id as string;
 
-    // Source takes: the takes referenced by the source's console_clips (owned by the
-    // source task), else the selected take(s), else the newest take. Each one gets its
-    // OWN recordings row on the duplicate so edits never touch the original's takes.
-    const { data: srcRecsRaw } = await supabase
-      .from("recordings")
-      .select("*")
-      .eq("task_id", src.id)
-      .order("created_at", { ascending: true });
-    const srcRecs = (Array.isArray(srcRecsRaw) ? srcRecsRaw : []) as Record<string, unknown>[];
-    const withAudio = srcRecs.filter((r) => typeof r.id === "string" && Boolean(r.audio_path));
-    const srcClips: unknown[] = Array.isArray(srcMeta.console_clips) ? (srcMeta.console_clips as unknown[]) : [];
-    const clipRefs = new Set(
-      clipRecordingIds(
-        srcClips.filter((c): c is { recording_id?: string | null } => Boolean(c) && typeof c === "object")
-      )
-    );
-    let sourceTakes = withAudio.filter((r) => clipRefs.has(r.id as string));
-    if (!sourceTakes.length) sourceTakes = withAudio.filter((r) => r.is_selected === true);
-    if (!sourceTakes.length && withAudio.length) sourceTakes = [withAudio[withAudio.length - 1]];
+    // Each source take (resolved above) gets its OWN recordings row on the duplicate so edits
+    // never touch the original's takes.
 
     const COPY_COLS = [
       "user_id",
@@ -277,6 +326,35 @@ export async function POST(req: Request, ctx: Ctx) {
 
     // Rebuild the duplicate's clip layout against its NEW takes with fresh clip ids.
     const consoleClips = remapDuplicateClips(srcClips, idMap, () => randomUUID());
+
+    // The source has a clip layout but the copy would have none (take copies failed, or the
+    // clips were invalid): never leave an empty 'pending' track — remove it and report.
+    if (srcClips.length > 0 && consoleClips.length === 0) {
+      console.error("[duplicate-track] copy produced no clips", { src: src.id, newId });
+      try {
+        await supabase.from("recordings").delete().eq("task_id", newId);
+      } catch {
+        /* best effort */
+      }
+      try {
+        const del = await supabase.from("recording_tasks").delete().eq("id", newId);
+        if (del.error) {
+          await supabase
+            .from("recording_tasks")
+            .update({ active: false, selected_in_plan: false, status: "skipped" })
+            .eq("id", newId);
+        }
+      } catch {
+        /* best effort */
+      }
+      return NextResponse.json(
+        {
+          error: "Could not copy this track's clips, so nothing was duplicated. Try again.",
+          code: "duplicate_empty_layout",
+        },
+        { status: 500 }
+      );
+    }
 
     if (newTakes.length) {
       const baseMeta: Record<string, unknown> =
