@@ -18,7 +18,8 @@ const FATAL_ISSUES: QcIssue[] = ["SILENT_OUTPUT", "INVALID_DURATION", "BROKEN_RE
  * over the beat sits on top of the track; QC act then pulls the vocal bus to ~+1.5 LU.
  */
 export const VOCAL_TO_BEAT_LU = { min: -3, max: process.env.AP_MIX_BALANCE_V2 === "0" ? 6 : 3 };
-export const LOUDNESS_LUFS = { min: -14.5, max: -8 };
+/** AP_LOUDNESS_V2 (default on) masters to -8 LUFS, so the "too hot" bound is -6.5 (legacy -8). */
+export const LOUDNESS_LUFS = { min: -14.5, max: process.env.AP_LOUDNESS_V2 === "0" ? -8 : -6.5 };
 export const TRUE_PEAK_MAX_DBTP = -0.9;
 
 export function runQc(

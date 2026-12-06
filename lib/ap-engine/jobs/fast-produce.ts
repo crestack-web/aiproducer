@@ -92,7 +92,23 @@ import {
   leadTargetRatio,
   STACK_SPREAD_GAIN_DB,
   assignStackPans,
+  leadArrangementEnabled,
+  LEAD_ARRANGEMENT_BEAT_FLOOR,
+  vocalLiftForBalance,
 } from "@/lib/ap-engine/mix/mix-balance";
+import { softClipStereo } from "@/lib/ap-engine/master/master-loudness";
+
+/**
+ * AP_LEAD_ARRANGEMENT: clip ratio of a float mix bus as it will be after the mix-bus
+ * peak trim (mixBusPeakSafety scales the whole bus to -1.5 dBFS when it peaks above -1 dBFS).
+ * A 32-bit float bus above 1.0 is not clipped — only the trimmed result matters.
+ */
+function floatBusClipRatio(mix: PcmStereo): number {
+  const pk = Math.max(peakOf(mix.left), peakOf(mix.right), 1e-9);
+  const scale = pk > dbToGain(-1.0) ? dbToGain(-1.5) / pk : 1;
+  return clipRatio(mix, QC_CLIP_THRESHOLD_LOCAL / scale);
+}
+const QC_CLIP_THRESHOLD_LOCAL = 0.999;
 import {
   decideConsolePolicy,
   KEEP_MY_SOUND_HPF_HZ,
@@ -682,7 +698,13 @@ function levelMatchToBeat(vocal: PcmStereo, beatRms: number, role: VocalRole): v
         : role.startsWith("harmony")
           ? 0.55
           : 0.78;
-  if (pk > peakCap) applyGainStereo(vocal, peakCap / pk);
+  if (pk > peakCap) {
+    // AP_LEAD_ARRANGEMENT: never scale a lead down by its single loudest sample (that is
+    // what left long full-song leads far under target). Shape the transient with the
+    // soft clipper instead; the float vocal/mix bus is trimmed later as a whole.
+    if (role === "lead" && leadArrangementEnabled()) softClipStereo(vocal);
+    else applyGainStereo(vocal, peakCap / pk);
+  }
 }
 
 /** Light noise floor control before any boost stack. */
@@ -1031,7 +1053,10 @@ export async function runFastArrangement(opts: {
 
       levelMatchToBeat(pcm, beatRms, role);
       const fader = roleGainLinear(role);
-      headroomForFader(pcm, fader, role === "lead" ? 0.95 : 0.88);
+      // AP_LEAD_ARRANGEMENT: leads are not pre-cut for bus headroom (float bus; trimmed whole).
+      if (!(role === "lead" && leadArrangementEnabled())) {
+        headroomForFader(pcm, fader, role === "lead" ? 0.95 : 0.88);
+      }
 
       // Stereo image by role — lead center; supports use natural pan, not synthetic width
       // (M-S wideners on choir → hollow/phasey robot tone)
@@ -1238,9 +1263,32 @@ export async function runFastArrangement(opts: {
   const leadLayer = layers.find((L) => L.role === "lead") || layers[0]!;
   let arrangement: ArrangementPlan | null = null;
   try {
+    // AP_LEAD_ARRANGEMENT: section map from ALL lead placements summed on the song
+    // timeline (sections are applied in song time). Legacy: the first lead layer's raw PCM,
+    // un-positioned, so later leads were automated against a shifted/short map.
+    let arrangementVocal: PcmStereo = leadLayer.pcm;
+    if (leadArrangementEnabled()) {
+      const leadsForMap = layers.filter((L) => L.role === "lead");
+      if (leadsForMap.length) {
+        const ref: PcmStereo = {
+          left: new Float32Array(totalSamples),
+          right: new Float32Array(totalSamples),
+          sampleRate,
+        };
+        for (const L of leadsForMap) {
+          const start = Math.min(totalSamples - 1, Math.floor((L.startMs / 1000) * sampleRate));
+          const len = Math.min(L.pcm.left.length, totalSamples - start);
+          for (let i = 0; i < len; i++) {
+            ref.left[start + i]! += L.pcm.left[i] || 0;
+            ref.right[start + i]! += L.pcm.right[i] || 0;
+          }
+        }
+        arrangementVocal = ref;
+      }
+    }
     arrangement = buildArrangementPlan({
       beat,
-      vocal: leadLayer.pcm,
+      vocal: arrangementVocal,
       bpm: opts.bpm ?? null,
       durationMs: Math.round((totalSamples / sampleRate) * 1000),
     });
@@ -1404,6 +1452,8 @@ export async function runFastArrangement(opts: {
 
   // --- Beat level from measured loudness: lead/vocal ~+1..+3 LU above the beat ---
   let beatLevelNote = "fixed_0.78";
+  /** AP_LEAD_ARRANGEMENT: vocal-bus lift (dB) added by the balance stage. */
+  let vocalBusLiftDb = 0;
   if (beatLevelEnabled()) {
     try {
       const vocalLufs = measureIntegratedLufs(vocalBus);
@@ -1418,8 +1468,30 @@ export async function runFastArrangement(opts: {
         const diff0 = vocalLufs - (beatActiveLufs + 20 * Math.log10(base));
         // AP_MIX_BALANCE_V2: vocal 0..+1.5 LU over the beat, beat gain 0.70-1.0
         // (legacy: 1..3 LU, 0.55-0.95).
-        beatGain = beatGainForBalance(diff0, base).gain;
+        // AP_LEAD_ARRANGEMENT: beat may drop to 0.55; any remaining shortfall lifts the
+        // vocal bus (max +6 dB) so the balance lands inside 0..+1.5 LU. Peaks are handled
+        // by the mix-bus trim + master soft clipper/limiter, not by pre-gain cuts.
+        const leadArr = leadArrangementEnabled();
+        const bal = beatGainForBalance(
+          diff0,
+          base,
+          mixBalanceV2Enabled(),
+          leadArr ? LEAD_ARRANGEMENT_BEAT_FLOOR : undefined
+        );
+        beatGain = bal.gain;
         beatLevelNote = `lufs:vocal=${vocalLufs.toFixed(1)},beat_active=${beatActiveLufs.toFixed(1)},diff_at_0.78=${diff0.toFixed(1)}`;
+        if (leadArr && mixBalanceV2Enabled()) {
+          const liftDb = vocalLiftForBalance(diff0, beatGain, bal.desiredLu, base);
+          if (liftDb > 0) {
+            const gLift = dbToGain(liftDb);
+            for (let i = 0; i < totalSamples; i++) {
+              vocalBus.left[i] = (vocalBus.left[i] || 0) * gLift;
+              vocalBus.right[i] = (vocalBus.right[i] || 0) * gLift;
+            }
+            vocalBusLiftDb = liftDb;
+            beatLevelNote += `,vocal_lift_db=${liftDb.toFixed(2)}`;
+          }
+        }
       } else {
         beatGain = 0.78;
         beatLevelNote = "fixed_0.78:unmeasurable";
@@ -1541,7 +1613,7 @@ export async function runFastArrangement(opts: {
   let preMixClipRatio = 0;
   if (beatBusForQc) {
     try {
-      preMixClipRatio = clipRatio(mix);
+      preMixClipRatio = leadArrangementEnabled() ? floatBusClipRatio(mix) : clipRatio(mix);
     } catch {
       preMixClipRatio = 0;
     }
@@ -1708,7 +1780,7 @@ export async function runFastArrangement(opts: {
           mix2.left[i] = (beatBusForQc.left[i] || 0) * gb + (vocalBus.left[i] || 0) * gv;
           mix2.right[i] = (beatBusForQc.right[i] || 0) * gb + (vocalBus.right[i] || 0) * gv;
         }
-        const preClip2 = clipRatio(mix2);
+        const preClip2 = leadArrangementEnabled() ? floatBusClipRatio(mix2) : clipRatio(mix2);
         // Same bus glue + safety (trim or limit) as the first pass
         compressStereo(mix2, mixGlueParams(vibeDeltas));
         mixBusPeakSafety(mix2);
@@ -1835,7 +1907,9 @@ export async function runFastArrangement(opts: {
       glue_v2: glueV2Enabled(),
       loudness_v2: loudnessV2Enabled(),
       console_replaces: process.env.AP_CONSOLE_REPLACES !== "0",
+      lead_arrangement: leadArrangementEnabled(),
     },
+    vocal_bus_lift_db: Math.round(vocalBusLiftDb * 100) / 100,
     mix_bus_trim_db: Number.isFinite(mixTrimDb) ? Math.round(mixTrimDb * 100) / 100 : "limiter",
     space_mode: spaceMode,
     space_sends_by_role: sendsByRole,
