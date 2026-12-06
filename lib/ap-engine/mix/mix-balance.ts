@@ -26,12 +26,47 @@ export function stackSpreadEnabled(): boolean {
 export function beatGainForBalance(
   diff0: number,
   base = 0.78,
-  v2 = mixBalanceV2Enabled()
+  v2 = mixBalanceV2Enabled(),
+  /** Optional V2 beat-gain floor override (AP_LEAD_ARRANGEMENT uses 0.55; default 0.70). */
+  v2Floor?: number
 ): { gain: number; desiredLu: number } {
   const desiredLu = v2 ? Math.max(0, Math.min(1.5, diff0)) : Math.max(1, Math.min(3, diff0));
   const g = base * Math.pow(10, (diff0 - desiredLu) / 20);
-  const gain = v2 ? Math.max(0.7, Math.min(1.0, g)) : Math.max(0.55, Math.min(0.95, g));
+  const floor =
+    typeof v2Floor === "number" && Number.isFinite(v2Floor) ? Math.max(0.3, Math.min(0.7, v2Floor)) : 0.7;
+  const gain = v2 ? Math.max(floor, Math.min(1.0, g)) : Math.max(0.55, Math.min(0.95, g));
   return { gain, desiredLu };
+}
+
+/**
+ * AP_LEAD_ARRANGEMENT (default on; "0" restores the previous behaviour):
+ *  - every lead placement (from any Console track) plays at full lead level — no per-layer
+ *    sample-peak pre-cuts on leads (levelMatchToBeat peak cap / headroomForFader); the float
+ *    vocal bus is protected by the soft clipper + mix-bus trim instead;
+ *  - the section map is built from ALL lead placements on the song timeline (not only the
+ *    first lead layer, which was un-positioned);
+ *  - the balance stage may lower the beat to 0.55 (was 0.70) and then lift the vocal bus
+ *    so vocal-over-beat lands inside 0..+1.5 LU.
+ */
+export function leadArrangementEnabled(): boolean {
+  return process.env.AP_LEAD_ARRANGEMENT !== "0";
+}
+
+/** Beat-gain floor for the balance stage under AP_LEAD_ARRANGEMENT. */
+export const LEAD_ARRANGEMENT_BEAT_FLOOR = 0.55;
+/** Max vocal-bus lift (dB) the balance stage may add when the beat floor is reached. */
+export const LEAD_ARRANGEMENT_MAX_VOCAL_LIFT_DB = 6;
+
+/**
+ * Residual vocal-bus lift (dB, >= 0) needed after the beat gain so that the
+ * vocal-over-beat balance reaches `desiredLu`. diff0 is measured at `base`.
+ */
+export function vocalLiftForBalance(diff0: number, beatGain: number, desiredLu: number, base = 0.78): number {
+  if (!(beatGain > 0) || !(base > 0)) return 0;
+  const achieved = diff0 - 20 * Math.log10(beatGain / base);
+  const lift = desiredLu - achieved;
+  if (!Number.isFinite(lift) || lift <= 0.05) return 0;
+  return Math.min(LEAD_ARRANGEMENT_MAX_VOCAL_LIFT_DB, lift);
 }
 
 /** Lead fader push on top of the 0 dB role gain. */
