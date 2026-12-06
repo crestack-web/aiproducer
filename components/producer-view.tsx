@@ -2803,6 +2803,10 @@ export function ProducerView({
         after: { startMs: lastStart, endMs: lastEnd },
       });
     }
+    // A tap that only SELECTS a clip is not an edit: do not queue a layout save. That save
+    // carried the full pre-delete layout and raced the Delete that follows a tap (both PATCHes
+    // read the same metadata; the tap-save wrote last and put the deleted half back).
+    if (lastStart === originStart && lastEnd === originEnd && lastOffset === originOffset) return;
     const sep = id.indexOf("::");
     const layerId = sep >= 0 ? id.slice(0, sep) : id;
     const clipId = sep >= 0 ? id.slice(sep + 2) : null;
@@ -3053,6 +3057,32 @@ export function ProducerView({
       showLockedMsg();
       return;
     }
+    // Copy exactly what the user sees: let queued layout saves for the source (drag, delete,
+    // split) land first, then send the visible clip layout so the server builds the copy from
+    // it instead of a stale saved layout (which brought deleted split halves back).
+    try {
+      await (clipSaveChainRef.current.get(id) ?? Promise.resolve());
+    } catch {
+      /* a failed save already showed its own message */
+    }
+    const srcForLayout = layersRef.current.find((l) => l.id === id);
+    const visibleClips =
+      srcForLayout?.clips && srcForLayout.clips.length > 0 ? remapProducerClips(srcForLayout.clips) : null;
+    if (visibleClips && visibleClips.some((c) => isLocalClipId(c.id) || isLocalClipId(c.recordingId))) {
+      setEditMsg("This track's split is still saving. Try Duplicate again in a moment.");
+      return;
+    }
+    const sourceClipsPayload = visibleClips
+      ? visibleClips
+          .filter((c) => Boolean(c.recordingId) && c.endMs > c.startMs)
+          .map((c) => ({
+            id: c.id,
+            recording_id: c.recordingId as string,
+            start_ms: Math.round(c.startMs),
+            end_ms: Math.round(c.endMs),
+            offset_ms: Math.max(0, Math.round(c.offsetMs || 0)),
+          }))
+      : null;
     // Optimistic copy: its own temporary track id and FRESH clip ids (never the source's
     // clip or recording ids), selected immediately and locked until the server returns the
     // new task id and its own recordings. Previously the selection stayed on the ORIGINAL
@@ -3090,7 +3120,10 @@ export function ProducerView({
       const res = await fetch(`/api/projects/${projectId}/recording-tasks`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ duplicate_from: id }),
+        body: JSON.stringify({
+          duplicate_from: id,
+          ...(sourceClipsPayload && sourceClipsPayload.length > 0 ? { source_clips: sourceClipsPayload } : {}),
+        }),
       });
       const j = await res.json().catch(() => ({})) as ApiJson;
       if (!res.ok) {
@@ -4111,11 +4144,9 @@ export function ProducerView({
       body.selected_in_plan = true;
       body.active = true;
     }
-    void fetch(`/api/recording-tasks/${layer.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }).catch(() => null);
+    // Same per-track save chain as clip drags/splits: layout writes land in order (a raw
+    // fetch here raced queued drag saves, and the older layout could win).
+    return saveClipGeometry(layer.id, body);
   }
 
   function applyLayersSnapshot(snap: ProducerLayer[], persist: boolean) {
@@ -4267,14 +4298,25 @@ export function ProducerView({
 
     const before = cloneLayersSnap(layers);
     const multi = layer.clips && layer.clips.length > 1 ? layer.clips : null;
-    const clipId = clipIdArg !== undefined && clipIdArg !== null ? clipIdArg : selectedClipId;
-    if (clipId && isClipLocked(clipId)) {
+    const rawClipId = clipIdArg !== undefined && clipIdArg !== null ? clipIdArg : selectedClipId;
+    if (rawClipId && isClipLocked(rawClipId)) {
       setEditMsg("This pasted clip is still saving. Try again in a moment.");
       return;
     }
+    // The selected / menu clip id may still be a split placeholder ("local-R-…") while the lane
+    // already holds the saved recording id (or the other way round): match either form.
+    const delTarget =
+      multi && rawClipId
+        ? multi.find(
+            (c) =>
+              c.id === rawClipId ||
+              savedClipFor(c.id)?.id === rawClipId ||
+              savedClipFor(rawClipId)?.id === c.id
+          )
+        : undefined;
 
-    if (multi && clipId && multi.some((c) => c.id === clipId)) {
-      const nextClips = multi.filter((c) => c.id !== clipId);
+    if (multi && delTarget) {
+      const nextClips = multi.filter((c) => c.id !== delTarget.id);
       if (nextClips.length > 0) {
         const nextLayer: ProducerLayer = {
           ...layer,
