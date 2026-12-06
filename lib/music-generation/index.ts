@@ -29,6 +29,7 @@ export type { BeatQuotaSnapshot } from "./beat-quota";
 export { ReplicateMusicProvider } from "./replicate-provider";
 export { ElevenLabsMusicProvider, buildElevenLabsCompositionPlan } from "./elevenlabs-provider";
 export { MockMusicProvider } from "./mock-provider";
+export { LyriaMusicProvider, hasGeminiKey, buildLyriaPrompt, LYRIA_DEFAULT_MODEL } from "./lyria-provider";
 
 export { MurekaMusicProvider, murekaSubmitAroundVocal, murekaSubmitAddInstrument } from "./mureka-provider";
 export { isMurekaConfigured } from "./mureka-client";

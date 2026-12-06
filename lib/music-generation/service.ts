@@ -7,6 +7,7 @@ import { ReplicateMusicProvider } from "./replicate-provider";
 import { ElevenLabsMusicProvider } from "./elevenlabs-provider";
 import { MurekaMusicProvider } from "./mureka-provider";
 import { DaydreamMusicProvider, hasDaydreamKey } from "./daydream-provider";
+import { LyriaMusicProvider, hasGeminiKey, lyriaModel } from "./lyria-provider";
 import type {
   GeneratedMusicAsset,
   GenerationKind,
@@ -25,6 +26,7 @@ export function getMusicGenerationMode(): "mock" | "provider" {
   if (m === "provider") return "provider";
   // Prefer real providers when keys exist
   if (
+    hasGeminiKey() ||
     process.env.DAYDREAM_API?.trim() ||
     process.env.DAYDREAM_API_KEY?.trim() ||
     process.env.DAYDREAM_KEY?.trim() ||
@@ -52,7 +54,13 @@ export function getMusicProvider(): MusicGenerationProvider {
   if (name === "mureka") return new MurekaMusicProvider();
   if (name === "replicate") return new ReplicateMusicProvider();
   if (name === "elevenlabs" || name === "eleven") return new ElevenLabsMusicProvider();
-  // Auto: Daydream first when key present (ElevenLabs Music alternative), then ElevenLabs, Mureka, Replicate
+  if (name === "lyria" || name === "gemini") return new LyriaMusicProvider();
+  // Auto: Google Lyria 3.5 first when the Gemini key is present (falls back to ElevenLabs in
+  // tickMusicGenerationJob), then Daydream, ElevenLabs, Mureka, Replicate.
+  if (hasGeminiKey()) {
+    return new LyriaMusicProvider();
+  }
+  // Daydream first when key present (ElevenLabs Music alternative), then ElevenLabs, Mureka, Replicate
   if (hasDaydreamKey()) {
     return new DaydreamMusicProvider();
   }
@@ -415,6 +423,20 @@ export async function tickMusicGenerationJob(jobId: string) {
           details:
             genErr instanceof MusicGenerationError ? genErr.details : undefined,
         });
+        if (provider.name === "lyria") {
+          console.warn(
+            "[lyria-music]",
+            JSON.stringify({
+              event: "fallback",
+              model: lyriaModel(),
+              fallback_to: "elevenlabs",
+              fallbackable: isFallbackable,
+              reason: errType,
+              message: genErr instanceof Error ? genErr.message.slice(0, 200) : String(genErr),
+              details: genErr instanceof MusicGenerationError ? genErr.details : undefined,
+            })
+          );
+        }
 
         const tryFallback = async (
           name: string,
@@ -618,8 +640,24 @@ export async function tickMusicGenerationJob(jobId: string) {
       generation_prompt: prompt,
       metadata: {
         type: "INSTRUMENTAL",
-        provider: provider.name,
+        provider: (() => {
+          // Reflect the provider that actually produced the audio (fallbacks keep job.provider updated too)
+          if (typeof resultMeta.provider === "string" && resultMeta.provider) return resultMeta.provider;
+          const prefix = String(result.model || "").split("/")[0];
+          return ["elevenlabs", "daydream", "replicate", "mureka", "lyria", "mock"].includes(prefix)
+            ? prefix
+            : provider.name;
+        })(),
         model: result.model,
+        ...(typeof resultMeta.output_format === "string" ? { output_format: resultMeta.output_format } : {}),
+        ...(resultMeta.provider === "lyria"
+          ? {
+              lyria_model: resultMeta.model,
+              lyria_endpoint: resultMeta.endpoint,
+              ...(typeof resultMeta.lyria_text === "string" ? { lyria_text: resultMeta.lyria_text } : {}),
+              ...(resultMeta.lyria_structure !== undefined ? { lyria_structure: resultMeta.lyria_structure } : {}),
+            }
+          : {}),
         kind: job.kind,
         music_generation_job_id: jobId,
         provider_prediction_id: result.providerPredictionId,

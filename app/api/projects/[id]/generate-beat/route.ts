@@ -11,6 +11,10 @@ import {
   publicBeatLimitMessage,
 } from "@/lib/music-generation/service";
 
+// Lyria 3.5 can take up to a few minutes per beat (plus a possible ElevenLabs fallback):
+// give the function room so the fallback can still run before the platform cuts it off.
+export const maxDuration = 300;
+
 type Ctx = { params: Promise<{ id: string }> };
 
 const BodySchema = z.object({
