@@ -5,7 +5,7 @@
 
 export type MusicGenerationMode = "mock" | "provider";
 
-export type MusicProviderName = "replicate" | "elevenlabs" | "daydream" | "mock" | "mureka" | "future_provider";
+export type MusicProviderName = "replicate" | "elevenlabs" | "daydream" | "mock" | "mureka" | "lyria" | "future_provider";
 
 export type MusicJobKind = "preview" | "full" | "section_edit" | "instrumental" | "around_vocal" | "add_instrument";
 
