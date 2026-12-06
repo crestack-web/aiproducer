@@ -1816,6 +1816,8 @@ export function ProducerView({
   const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null);
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
   const [clipToolsOpen, setClipToolsOpen] = useState(false);
+  const [clipToolsAi, setClipToolsAi] = useState(false);
+  useEffect(() => { if (!clipToolsOpen) setClipToolsAi(false); }, [clipToolsOpen]);
   const clipToolsRef = useRef<HTMLDivElement | null>(null);
   const lastClipTapRef = useRef<ClipTap | null>(null);
   const clipTouchStartRef = useRef<{ id: string; x: number; y: number } | null>(null);
@@ -12904,59 +12906,100 @@ placeholder="Ask AP anything…"
         </div>
       ) : null}
 
-      {/* Quick edit bar — one-tap DAW tools for the selected vocal track (no ⋮ menu needed) */}
+      {/* Quick edit bar — minimal icon toolbar for the selected vocal clip (opens on double tap) */}
       {(() => {
         const sel = tracks.find((x) => x.id === selectedTrackId);
         if (!clipToolsOpen || !sel || sel.kind !== "vocal" || sel.id === "beat" || trackMenu) return null;
-        const btn = (label: string, key: string, fn: () => void, danger?: boolean, disabled?: boolean) => (
-          <button
-            key={label}
-            type="button"
-            title={`${label} (${key})`}
-            disabled={disabled}
-            onClick={(e) => { e.stopPropagation(); if (!disabled) fn(); }}
-            style={{
-              padding: "9px 14px", borderRadius: 999, border: "1px solid rgba(255,255,255,0.1)",
-              background: danger ? "rgba(248,113,113,0.14)" : "rgba(255,255,255,0.06)",
-              color: danger ? "#F87171" : "#F5F6FA", fontSize: 13, fontWeight: 600,
-              whiteSpace: "nowrap", opacity: disabled ? 0.4 : 1, cursor: disabled ? "default" : "pointer",
-            }}
-          >
-            {label}
-          </button>
-        );
+        const locked = isTrackLocked(sel.id);
+        const tool = (
+          label: string,
+          icon: ClipIconName,
+          shortcut: string,
+          fn: () => void,
+          opts?: { danger?: boolean; disabled?: boolean; active?: boolean },
+        ) => {
+          const disabled = !!opts?.disabled;
+          return (
+            <button
+              key={label}
+              type="button"
+              className="ap-clip-tool"
+              title={shortcut ? `${label} (${shortcut})` : label}
+              aria-label={label}
+              aria-pressed={opts?.active || undefined}
+              disabled={disabled}
+              onClick={(e) => { e.stopPropagation(); if (!disabled) fn(); }}
+              style={{
+                display: "inline-flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
+                gap: 4, minWidth: 54, height: 50, padding: "6px 8px", flexShrink: 0,
+                borderRadius: 12, border: "none",
+                background: opts?.active ? "rgba(255,255,255,0.08)" : "transparent",
+                color: opts?.danger ? "#F87171" : opts?.active ? brass : "#E7E8EE",
+                fontFamily: "inherit", fontSize: 10.5, fontWeight: 600, letterSpacing: 0.1, lineHeight: 1,
+                whiteSpace: "nowrap", opacity: disabled ? 0.35 : 1, cursor: disabled ? "default" : "pointer",
+              }}
+            >
+              <ClipIcon name={icon} />
+              <span>{label}</span>
+            </button>
+          );
+        };
+        const divider = (key: string) => <span key={key} className="ap-clip-tools-divider" aria-hidden />;
+        const editTools = [
+          tool("Split", "split", "S", () => void splitSelectedAtPlayhead(sel.id), { disabled: takeEditBusy || locked }),
+          sel.url ? tool("Takes", "takes", "R", () => void openTakePicker(sel.id), { disabled: takeEditBusy || locked }) : null,
+          tool("Duplicate", "duplicate", "D", () => void duplicateLayer(sel.id), { disabled: locked }),
+          tool("Copy", "copy", "⌘C", () => void copySelectedClip(sel.id), { disabled: locked }),
+          tool("Paste", "paste", "⌘V", () => void pasteClipAtPlayhead(sel.id), { disabled: !clipClipboard || locked }),
+          tool("Snap", "snap", "Q", () => void quantizeSelectedToBeat(1, sel.id), { disabled: takeEditBusy || tempoBpm == null || locked }),
+          divider("d1"),
+          tool("AI", "ai", "", () => setClipToolsAi(true)),
+          divider("d2"),
+          tool("Delete", "delete", "Del", () => void deleteSelectedClipOrRecording(), { danger: true }),
+        ];
+        const aiTools = [
+          tool("Back", "back", "", () => setClipToolsAi(false)),
+          divider("d3"),
+          tool("Tune", "tune", "AI", () => {
+            patchAutoTune(sel.id, { autoTuneEnabled: 1, autoTuneAmount: 0.65, autoTuneMode: 0 });
+            setEditMsg("Natural tuning on — included in your next finished song");
+          }, { disabled: takeEditBusy }),
+          tool("Tighten", "tighten", "AI", () => void correctSelectedToBeat(), { disabled: takeEditBusy || tempoBpm == null }),
+          tool("Denoise", "denoise", "AI", () => void quickCleanNoise(sel.id), { disabled: takeEditBusy }),
+          tool("Best take", "best", "AI", () => void openTakePicker(sel.id, true), { disabled: takeEditBusy }),
+        ];
         return (
           <div
             ref={clipToolsRef}
             className="ap-clip-tools"
             role="toolbar"
-            aria-label="Edit selected track"
+            aria-label="Edit selected clip"
             onClick={(e) => e.stopPropagation()}
             style={{
               position: "fixed", left: "50%", transform: "translateX(-50%)",
               bottom: "calc(90px + env(safe-area-inset-bottom))", zIndex: 205,
-              display: "flex", gap: 6, padding: 6, maxWidth: "calc(100vw - 16px)", overflowX: "auto",
-              borderRadius: 999, background: "linear-gradient(180deg, rgba(30,32,42,0.9), rgba(14,15,22,0.95))",
-              backdropFilter: "blur(20px) saturate(180%)", border: "1px solid rgba(255,255,255,0.12)",
-              boxShadow: "0 12px 32px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.08)",
+              display: "flex", alignItems: "center", gap: 2, padding: 4, maxWidth: "calc(100vw - 16px)",
+              background: "rgba(17,18,25,0.96)", backdropFilter: "blur(20px) saturate(160%)",
+              border: "1px solid rgba(255,255,255,0.08)", boxShadow: "0 10px 28px rgba(0,0,0,0.45)",
             }}
           >
-            <button className="ap-clip-tools-close" type="button" aria-label="Close track controls" onClick={() => setClipToolsOpen(false)} style={iconBtn(border, surface, text)}>×</button>
+            <button
+              className="ap-clip-tools-close ap-clip-tool"
+              type="button"
+              aria-label="Close clip tools"
+              title="Close (Esc)"
+              onClick={() => setClipToolsOpen(false)}
+              style={{
+                display: "inline-flex", alignItems: "center", justifyContent: "center",
+                width: 40, height: 50, flexShrink: 0, borderRadius: 12, border: "none",
+                background: "transparent", color: "#9A9CA8", cursor: "pointer",
+              }}
+            >
+              <ClipIcon name="close" />
+            </button>
+            {divider("d0")}
             <div className="ap-clip-tools-actions">
-            {btn("✂ Split", "S", () => void splitSelectedAtPlayhead(sel.id), false, takeEditBusy || isTrackLocked(sel.id))}
-            {sel.url ? btn("↻ Older takes", "R", () => void openTakePicker(sel.id), false, takeEditBusy || isTrackLocked(sel.id)) : null}
-            {btn("⧉ Duplicate", "D", () => void duplicateLayer(sel.id), false, isTrackLocked(sel.id))}
-            {btn("Copy", "⌘C", () => void copySelectedClip(sel.id), false, isTrackLocked(sel.id))}
-            {btn("Paste", "⌘V", () => void pasteClipAtPlayhead(sel.id), false, !clipClipboard || isTrackLocked(sel.id))}
-            {btn("♩ Snap", "Q", () => void quantizeSelectedToBeat(1, sel.id), false, takeEditBusy || tempoBpm == null || isTrackLocked(sel.id))}
-            {btn("🎙 Tune", "AI", () => {
-              patchAutoTune(sel.id, { autoTuneEnabled: 1, autoTuneAmount: 0.65, autoTuneMode: 0 });
-              setEditMsg("Natural tuning on — included in your next finished song");
-            }, false, takeEditBusy)}
-            {btn("⏱ Tighten", "AI", () => void correctSelectedToBeat(), false, takeEditBusy || tempoBpm == null)}
-            {btn("✨ Clean noise", "AI", () => void quickCleanNoise(sel.id), false, takeEditBusy)}
-            {btn("★ Best take", "AI", () => void openTakePicker(sel.id, true), false, takeEditBusy)}
-            {btn("🗑 Delete", "Del", () => void deleteSelectedClipOrRecording(), true)}
+              {clipToolsAi ? aiTools : editTools}
             </div>
           </div>
         );
@@ -14949,6 +14992,45 @@ function menuItemStyle(color: string, disabled?: boolean): React.CSSProperties {
     borderRadius: 8,
     opacity: disabled ? 0.55 : 1,
   };
+}
+
+const CLIP_ICON_PATHS = {
+  close: ["M18 6 6 18", "M6 6l12 12"],
+  back: ["m15 18-6-6 6-6"],
+  split: ["M6 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6z", "M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6z", "M20 4 8.12 15.88", "M14.47 14.48 20 20", "M8.12 8.12 12 12"],
+  takes: ["M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8", "M3 3v5h5", "M12 7v5l4 2"],
+  duplicate: ["M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2z", "M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2", "M15 12v6", "M12 15h6"],
+  copy: ["M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2z", "M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"],
+  paste: ["M9 2h6a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z", "M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"],
+  snap: ["M3 3v18", "M9 3v18", "M15 3v18", "M21 3v18", "M7 12h4", "M13 12h4"],
+  ai: ["M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z", "M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"],
+  tune: ["M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z", "M19 10v2a7 7 0 0 1-14 0v-2", "M12 19v3"],
+  tighten: ["M10 2h4", "M12 14l3-3", "M12 22a8 8 0 1 0 0-16 8 8 0 0 0 0 16z"],
+  denoise: ["M2 12h2", "M6 8v8", "M10 5v14", "M14 9v6", "M18 7v10", "M22 12h-2"],
+  best: ["M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01z"],
+  delete: ["M3 6h18", "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6", "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2", "M10 11v6", "M14 11v6"],
+} as const;
+
+type ClipIconName = keyof typeof CLIP_ICON_PATHS;
+
+/** Minimal line icons for the clip toolbar (stroke inherits the button colour). */
+function ClipIcon({ name, size = 18 }: { name: ClipIconName; size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.75}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      {CLIP_ICON_PATHS[name].map((d) => <path key={d} d={d} />)}
+    </svg>
+  );
 }
 
 function iconBtn(border: string, surface: string, text: string): React.CSSProperties {

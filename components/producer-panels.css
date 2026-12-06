@@ -30,9 +30,15 @@
 @media(prefers-reduced-motion:reduce){.ap-work-spinner{animation:none}}
 
 /* Clip tools keep their close control outside the horizontally scrolling actions. */
-.ap-clip-tools{overflow:hidden!important;border-radius:8px!important;align-items:center;width:max-content}
-.ap-clip-tools-close{flex-shrink:0;min-width:44px!important;min-height:44px!important}
-.ap-clip-tools-actions{display:flex;gap:6px;overflow-x:auto;min-width:0;overscroll-behavior:contain}
+.ap-clip-tools{overflow:hidden!important;border-radius:16px!important;align-items:center;width:max-content}
+.ap-clip-tools-close{flex-shrink:0;min-width:40px!important;min-height:44px!important}
+.ap-clip-tools-actions{display:flex;align-items:center;gap:2px;overflow-x:auto;min-width:0;overscroll-behavior:contain;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.ap-clip-tools-actions::-webkit-scrollbar{display:none}
+.ap-clip-tools-divider{flex-shrink:0;width:1px;height:26px;margin:0 3px;background:rgba(255,255,255,0.1)}
+.ap-clip-tool{transition:background-color .12s ease,color .12s ease;-webkit-tap-highlight-color:transparent}
+.ap-clip-tool:hover:not(:disabled){background:rgba(255,255,255,0.06)!important}
+.ap-clip-tool:active:not(:disabled){background:rgba(255,255,255,0.1)!important}
+.ap-clip-tool:focus-visible{outline:2px solid rgba(214,168,79,0.7);outline-offset:-2px}
 @media(max-width:720px){
  .ap-console-header{flex-wrap:wrap!important;height:auto!important;min-height:104px!important;max-height:none!important;overflow:visible!important;gap:6px!important;padding:4px 10px 8px!important}
  .ap-console-header>button,.ap-console-header>a{flex-shrink:0!important}
