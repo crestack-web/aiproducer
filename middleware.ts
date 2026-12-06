@@ -7,7 +7,34 @@ type CookieToSet = {
   options?: Record<string, unknown>;
 };
 
+// Supabase PKCE auth codes are UUIDs.
+const AUTH_CODE_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function middleware(request: NextRequest) {
+  // Safety net: if Supabase falls back to the Site URL (e.g. the callback URL is
+  // missing from Auth > URL Configuration > Redirect URLs), the OAuth / magic-link
+  // ?code= lands on "/" or another page where nothing exchanges it, and the user
+  // ends up on the welcome page logged out. Forward it to /auth/callback instead.
+  const pathname = request.nextUrl.pathname;
+  const authCode = request.nextUrl.searchParams.get("code");
+  if (
+    authCode &&
+    AUTH_CODE_PATTERN.test(authCode) &&
+    !pathname.startsWith("/auth/callback") &&
+    !pathname.startsWith("/api/")
+  ) {
+    const forward = request.nextUrl.clone();
+    forward.pathname = "/auth/callback";
+    forward.search = "";
+    forward.searchParams.set("code", authCode);
+    const next = request.nextUrl.searchParams.get("next");
+    if (next && next.startsWith("/") && !next.startsWith("//")) {
+      forward.searchParams.set("next", next);
+    }
+    return NextResponse.redirect(forward);
+  }
+
   let supabaseResponse = NextResponse.next({ request });
 
   const url = (
