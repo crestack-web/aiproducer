@@ -307,6 +307,20 @@ export type ProducerClip = {
   offsetMs?: number;
 };
 
+/** Copied Console clip: the source take + its trim. Paste copies the take server-side. */
+type ConsoleClipClipboard = {
+  sourceTaskId: string;
+  sourceRecordingId: string;
+  sourceClipId: string;
+  /** Trim start within the source take (clip.offsetMs). */
+  offsetMs: number;
+  /** Clip length (end - start). */
+  durationMs: number;
+  /** Source take's playable URL (instant preview while the paste uploads). */
+  audioUrl: string | null;
+  copiedAt: number;
+};
+
 /** Loose API JSON — use any for response bodies so optional fields typecheck. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type ApiJson = any;
@@ -1422,6 +1436,47 @@ export function ProducerView({
       const saved = savedClipFor(localId);
       return saved ? { id: saved.id, recordingId: saved.recordingId ?? null } : undefined;
     });
+  }
+  /**
+   * Console clip clipboard (Copy / Paste). Holds the copied clip's SOURCE take and trim; a paste
+   * always creates an independent take on the target track via the server (never a clip that
+   * points at another track's recording). Mirrored to sessionStorage so it survives a refresh.
+   */
+  const [clipClipboard, setClipClipboard] = useState<ConsoleClipClipboard | null>(null);
+  const clipClipboardKey = `ap.console.clipClipboard.${projectId || "none"}`;
+  useEffect(() => {
+    try {
+      const raw = typeof window !== "undefined" ? window.sessionStorage.getItem(clipClipboardKey) : null;
+      if (!raw) {
+        setClipClipboard(null);
+        return;
+      }
+      const parsed = JSON.parse(raw) as Partial<ConsoleClipClipboard> | null;
+      if (
+        parsed &&
+        typeof parsed.sourceRecordingId === "string" &&
+        typeof parsed.sourceTaskId === "string" &&
+        typeof parsed.durationMs === "number" &&
+        parsed.durationMs > 0
+      ) {
+        setClipClipboard({
+          sourceTaskId: parsed.sourceTaskId,
+          sourceRecordingId: parsed.sourceRecordingId,
+          sourceClipId: typeof parsed.sourceClipId === "string" ? parsed.sourceClipId : parsed.sourceRecordingId,
+          offsetMs: typeof parsed.offsetMs === "number" && Number.isFinite(parsed.offsetMs) ? parsed.offsetMs : 0,
+          durationMs: parsed.durationMs,
+          audioUrl: typeof parsed.audioUrl === "string" ? parsed.audioUrl : null,
+          copiedAt: typeof parsed.copiedAt === "number" ? parsed.copiedAt : Date.now(),
+        });
+      }
+    } catch {
+      /* sessionStorage unavailable or bad JSON — start with an empty clipboard */
+    }
+  }, [clipClipboardKey]);
+  /** Pasted clips whose server copy has not returned yet (local ids). Locked against edits. */
+  const pendingPasteRef = useRef(new Set<string>());
+  function isClipLocked(clipId: string | null | undefined): boolean {
+    return Boolean(clipId) && pendingPasteRef.current.has(clipId as string);
   }
   const [durationMs, setDurationMs] = useState(durationProp || 0);
   const [playheadMs, setPlayheadMs] = useState(0);
@@ -2638,7 +2693,7 @@ export function ProducerView({
     {
       const sepLock = id.indexOf("::");
       const lockLayerId = sepLock >= 0 ? id.slice(0, sepLock) : id;
-      if (isTrackLocked(lockLayerId)) {
+      if (isTrackLocked(lockLayerId) || (sepLock >= 0 && isClipLocked(id.slice(sepLock + 2)))) {
         e.stopPropagation();
         e.preventDefault();
         showLockedMsg();
@@ -2791,6 +2846,24 @@ export function ProducerView({
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+      // Cmd/Ctrl+C copies the selected clip, Cmd/Ctrl+V pastes it at the playhead on the selected track.
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+        const kc = e.key.toLowerCase();
+        if (kc === "c" || kc === "v") {
+          const selTr = tracks.find((x) => x.id === selectedTrackId);
+          if (!selTr || selTr.kind !== "vocal" || selTr.id === "beat") return;
+          if (kc === "c") {
+            // Never hijack copying selected page text.
+            const textSel = typeof window !== "undefined" ? window.getSelection?.() : null;
+            if (textSel && !textSel.isCollapsed && textSel.toString().trim()) return;
+            if (copySelectedClip(selTr.id)) e.preventDefault();
+          } else if (clipClipboard) {
+            e.preventDefault();
+            void pasteClipAtPlayhead(selTr.id);
+          }
+        }
+        return;
+      }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const sel = tracks.find((x) => x.id === selectedTrackId);
       if (!sel || sel.kind !== "vocal" || sel.id === "beat") return;
@@ -4195,6 +4268,10 @@ export function ProducerView({
     const before = cloneLayersSnap(layers);
     const multi = layer.clips && layer.clips.length > 1 ? layer.clips : null;
     const clipId = clipIdArg !== undefined && clipIdArg !== null ? clipIdArg : selectedClipId;
+    if (clipId && isClipLocked(clipId)) {
+      setEditMsg("This pasted clip is still saving. Try again in a moment.");
+      return;
+    }
 
     if (multi && clipId && multi.some((c) => c.id === clipId)) {
       const nextClips = multi.filter((c) => c.id !== clipId);
@@ -4663,6 +4740,267 @@ export function ProducerView({
   }
 
   /**
+   * Copy the selected clip (or the clip under the playhead) of a track. Stores the clip's
+   * source take id + trim, never audio bytes. Returns true when something was copied.
+   */
+  function copySelectedClip(trackIdArg?: unknown): boolean {
+    const id = typeof trackIdArg === "string" && trackIdArg ? trackIdArg : selectedTrackId;
+    if (!id || id === "beat") {
+      setEditMsg("Select a vocal clip to copy");
+      return false;
+    }
+    if (isTrackLocked(id)) {
+      showLockedMsg();
+      return false;
+    }
+    const layer = layersRef.current.find((l) => l.id === id);
+    if (!layer) {
+      setEditMsg("Select a vocal clip to copy");
+      return false;
+    }
+    const clips = remapProducerClips(clipsForLayer(layer));
+    if (clips.length === 0) {
+      setEditMsg("This track has no clip to copy");
+      return false;
+    }
+    const ph = playheadMsRef.current || playheadMs || 0;
+    const selId = selectedClipId ? savedClipFor(selectedClipId)?.id ?? selectedClipId : null;
+    const clip =
+      (selId ? clips.find((c) => c.id === selId) : undefined) ||
+      clips.find((c) => ph >= c.startMs && ph <= c.endMs) ||
+      (clips.length === 1 ? clips[0] : undefined);
+    if (!clip) {
+      setEditMsg("Select a clip (or put the playhead inside one) to copy");
+      return false;
+    }
+    const recId = clip.recordingId && !isLocalClipId(clip.recordingId) ? clip.recordingId : null;
+    if (isClipLocked(clip.id) || !recId) {
+      setEditMsg("This clip is still saving. Try again in a moment.");
+      return false;
+    }
+    const durationMs = Math.round(clip.endMs - clip.startMs);
+    if (!(durationMs > 0)) {
+      setEditMsg("This clip is empty");
+      return false;
+    }
+    const cb: ConsoleClipClipboard = {
+      sourceTaskId: id,
+      sourceRecordingId: recId,
+      sourceClipId: clip.id,
+      offsetMs: Math.max(0, Math.round(clip.offsetMs || 0)),
+      durationMs,
+      audioUrl: clip.audioUrl && !clip.audioUrl.startsWith("blob:") ? clip.audioUrl : clip.audioUrl ?? null,
+      copiedAt: Date.now(),
+    };
+    setClipClipboard(cb);
+    try {
+      window.sessionStorage.setItem(clipClipboardKey, JSON.stringify(cb));
+    } catch {
+      /* sessionStorage unavailable — clipboard still works for this page */
+    }
+    setEditMsg("Clip copied");
+    return true;
+  }
+
+  /**
+   * Paste the copied clip at the playhead on a track (same or different track). The server
+   * copies the source audio into a NEW take owned by the target track; until it returns, the
+   * pasted clip has a local id ("local-P-…"), is locked against edits, and is never persisted.
+   */
+  async function pasteClipAtPlayhead(trackIdArg?: unknown) {
+    const id = typeof trackIdArg === "string" && trackIdArg ? trackIdArg : selectedTrackId;
+    const cb = clipClipboard;
+    if (!cb) {
+      setEditMsg("Copy a clip first");
+      return;
+    }
+    if (!id || id === "beat" || !projectId) {
+      setEditMsg("Select a vocal track to paste into");
+      return;
+    }
+    if (isTrackLocked(id)) {
+      showLockedMsg();
+      return;
+    }
+    const layer = layersRef.current.find((l) => l.id === id);
+    if (!layer) {
+      setEditMsg("Select a vocal track to paste into");
+      return;
+    }
+    const startMs = Math.max(0, Math.round(playheadMsRef.current || playheadMs || 0));
+    const durMs = Math.max(50, Math.round(cb.durationMs));
+    const localId = `local-P-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const pending: ProducerClip = {
+      id: localId,
+      startMs,
+      endMs: startMs + durMs,
+      audioUrl: cb.audioUrl ?? null,
+      recordingId: null,
+      offsetMs: Math.max(0, Math.round(cb.offsetMs || 0)),
+    };
+    pendingPasteRef.current.add(localId);
+    const before = cloneLayersSnap(layersRef.current);
+    const beforeLayer = before.find((l) => l.id === id);
+    const after = layersRef.current.map((l): ProducerLayer => {
+      if (l.id !== id) return l;
+      // Overlaps are allowed (existing Console overlap behaviour); nothing is removed.
+      const next = [...clipsForLayer(l), pending].sort((a, b) => a.startMs - b.startMs);
+      return {
+        ...l,
+        clips: next,
+        startMs: next[0].startMs,
+        endMs: next[next.length - 1].endMs,
+        audioUrl: l.audioUrl || next[0].audioUrl || null,
+        recordingId: l.recordingId ?? null,
+        uploadFailed: false,
+      };
+    });
+    setLayers(after);
+    pushConsoleHistory({
+      kind: "layers",
+      label: "Paste clip",
+      before,
+      after: cloneLayersSnap(after),
+    });
+    setSelectedTrackId(id);
+    setSelectedClipId(localId);
+    setDurationById((prev) => {
+      const src = prev[cb.sourceClipId] ?? prev[cb.sourceRecordingId];
+      return src != null ? { ...prev, [localId]: src } : prev;
+    });
+    setPeaksById((prev) => {
+      const src = prev[cb.sourceClipId] ?? prev[cb.sourceRecordingId];
+      return src != null ? { ...prev, [localId]: src } : prev;
+    });
+    setEditMsg("Pasting clip…");
+
+    let saved: ProducerClip | null = null;
+    try {
+      const res = await fetch(`/api/recording-tasks/${id}/recordings/copy`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source_recording_id: cb.sourceRecordingId, client_clip_id: localId }),
+      });
+      const j = (await res.json().catch(() => ({}))) as ApiJson;
+      const recId = j && j.recording && typeof j.recording.id === "string" ? (j.recording.id as string) : "";
+      if (!res.ok || !recId) {
+        throw new Error(typeof j?.error === "string" ? j.error : "Paste failed");
+      }
+      const url = audioUrlFromUploadJson(j as RecordingUploadJson);
+      saved = { ...pending, id: recId, recordingId: recId, audioUrl: url || pending.audioUrl || null };
+    } catch (e) {
+      pendingPasteRef.current.delete(localId);
+      // Take the pending clip back off the lane (never leave a local id to be autosaved).
+      setLayers((prev) =>
+        prev.map((l): ProducerLayer => {
+          if (l.id !== id || !l.clips || !l.clips.some((c) => c.id === localId)) return l;
+          const rest = l.clips.filter((c) => c.id !== localId);
+          if (!beforeLayer?.clips && rest.length <= 1 && beforeLayer) {
+            return {
+              ...l,
+              clips: beforeLayer.clips,
+              startMs: rest[0]?.startMs ?? beforeLayer.startMs,
+              endMs: rest[0]?.endMs ?? beforeLayer.endMs,
+              audioUrl: beforeLayer.audioUrl,
+              recordingId: beforeLayer.recordingId,
+              mediaOffsetMs: rest[0]?.offsetMs ?? beforeLayer.mediaOffsetMs,
+            };
+          }
+          return {
+            ...l,
+            clips: rest,
+            startMs: rest[0]?.startMs ?? l.startMs,
+            endMs: rest[rest.length - 1]?.endMs ?? l.endMs,
+          };
+        })
+      );
+      setSelectedClipId((cur) => (cur === localId ? null : cur));
+      setEditMsg(`Paste failed${e instanceof Error ? `: ${e.message}` : ""}`);
+      return;
+    }
+
+    if (!saved) {
+      pendingPasteRef.current.delete(localId);
+      return;
+    }
+    const savedClip: ProducerClip = saved;
+    pendingPasteRef.current.delete(localId);
+    clipIdRemapRef.current.set(localId, savedClip);
+    if (cb.audioUrl && savedClip.audioUrl) {
+      const cached = bufferCache.get(cb.audioUrl);
+      if (cached) bufferCache.set(savedClip.audioUrl, cached);
+    }
+    // Undo/redo snapshots hold the local id: swap it so history never writes it to the server.
+    const remapEntry = (entry: ConsoleHistoryEntry): ConsoleHistoryEntry =>
+      entry.kind === "layers"
+        ? {
+            ...entry,
+            before: entry.before.map((l) => (l.clips ? { ...l, clips: remapProducerClips(l.clips) } : l)),
+            after: entry.after.map((l) => (l.clips ? { ...l, clips: remapProducerClips(l.clips) } : l)),
+          }
+        : entry;
+    consoleUndoRef.current = consoleUndoRef.current.map(remapEntry);
+    consoleRedoRef.current = consoleRedoRef.current.map(remapEntry);
+    setDurationById((prev) => (prev[localId] != null ? { ...prev, [savedClip.id]: prev[localId] } : prev));
+    setPeaksById((prev) => (prev[localId] != null ? { ...prev, [savedClip.id]: prev[localId] } : prev));
+    const drag = dragRef.current;
+    if (drag && drag.id === `${id}::${localId}`) drag.id = `${id}::${savedClip.id}`;
+    setSelectedClipId((cur) => (cur === localId ? savedClip.id : cur));
+
+    const current = layersRef.current.find((l) => l.id === id);
+    const stillOnTimeline = Boolean(current?.clips?.some((c) => c.id === localId));
+    const nextClips = remapProducerClips(current?.clips || []).sort((a, b) => a.startMs - b.startMs);
+    setLayers((prev) =>
+      prev.map((l): ProducerLayer => {
+        if (l.id !== id) return l;
+        return {
+          ...l,
+          clips: l.clips ? remapProducerClips(l.clips) : l.clips,
+          audioUrl: l.audioUrl === pending.audioUrl && !beforeLayer?.audioUrl ? savedClip.audioUrl : l.audioUrl,
+          recordingId: l.recordingId || savedClip.recordingId,
+        };
+      })
+    );
+
+    if (!stillOnTimeline) {
+      // Paste was undone (or the clip deleted) while saving: re-save the current layout so the
+      // new take is not left selected on the server.
+      if (current && nextClips.length > 0) {
+        await saveClipGeometry(id, {
+          start_ms: nextClips[0].startMs,
+          end_ms: nextClips[nextClips.length - 1].endMs,
+          console_clips: nextClips.map((c) => ({
+            id: c.id,
+            start_ms: c.startMs,
+            end_ms: c.endMs,
+            recording_id: c.recordingId || null,
+            offset_ms: c.offsetMs || 0,
+          })),
+        });
+      } else if (current && !current.audioUrl && !current.recordingId) {
+        persistLayerStructure(current, { clearTakes: true });
+      }
+      setEditMsg("Paste undone — nothing to save");
+      return;
+    }
+
+    // Same per-track save chain as clip drags/splits, so saves land in order.
+    await saveClipGeometry(id, {
+      start_ms: nextClips[0].startMs,
+      end_ms: nextClips[nextClips.length - 1].endMs,
+      status: "completed",
+      console_clips: nextClips.map((c) => ({
+        id: c.id,
+        start_ms: c.startMs,
+        end_ms: c.endMs,
+        recording_id: c.recordingId || null,
+        offset_ms: c.offsetMs || 0,
+      })),
+    });
+    setEditMsg("Clip pasted");
+  }
+
+  /**
    * DAW split: cut the clip under the playhead into two regions on the SAME track.
    * Does not create a new track or rename anything.
    */
@@ -4700,6 +5038,10 @@ export function ProducerView({
       existing.find((c) => playheadMs >= c.startMs && playheadMs <= c.endMs);
     if (!target?.audioUrl) {
       setEditMsg("Place the playhead inside a clip on this track to split");
+      return;
+    }
+    if (isClipLocked(target.id)) {
+      setEditMsg("This pasted clip is still saving. Try again in a moment.");
       return;
     }
     const localMs = playheadMs - target.startMs;
@@ -12562,6 +12904,8 @@ placeholder="Ask AP anything…"
             {btn("✂ Split", "S", () => void splitSelectedAtPlayhead(sel.id), false, takeEditBusy || isTrackLocked(sel.id))}
             {sel.url ? btn("↻ Older takes", "R", () => void openTakePicker(sel.id), false, takeEditBusy || isTrackLocked(sel.id)) : null}
             {btn("⧉ Duplicate", "D", () => void duplicateLayer(sel.id), false, isTrackLocked(sel.id))}
+            {btn("Copy", "⌘C", () => void copySelectedClip(sel.id), false, isTrackLocked(sel.id))}
+            {btn("Paste", "⌘V", () => void pasteClipAtPlayhead(sel.id), false, !clipClipboard || isTrackLocked(sel.id))}
             {btn("♩ Snap", "Q", () => void quantizeSelectedToBeat(1, sel.id), false, takeEditBusy || tempoBpm == null || isTrackLocked(sel.id))}
             {btn("🎙 Tune", "AI", () => {
               patchAutoTune(sel.id, { autoTuneEnabled: 1, autoTuneAmount: 0.65, autoTuneMode: 0 });
@@ -12590,6 +12934,8 @@ placeholder="Ask AP anything…"
           split: "M6 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12",
           snap: "M4 4h16v16H4zM4 12h16M12 4v16",
           dup: "M8 8h12v12H8zM4 16V4h12",
+          copy: "M9 9h11v11H9zM5 15H4V4h11v1",
+          paste: "M9 4h6v3H9zM7 5H5v15h14V5h-2M9 13h6M12 10v6",
           fx: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4",
           stack: "M12 3 2 8l10 5 10-5-10-5zM2 13l10 5 10-5",
           rename: "M5 7V5h14v2M12 5v14M9 19h6",
@@ -12859,6 +13205,18 @@ placeholder="Ask AP anything…"
                     }, { disabled: takeEditBusy || tempoBpm == null || isTrackLocked(tr.id) })
                   : null}
                 {isVocal ? tile("Duplicate", "dup", () => void duplicateLayer(tr.id), { disabled: isTrackLocked(tr.id) }) : null}
+                {isVocal
+                  ? tile("Copy clip", "copy", () => {
+                      setSelectedTrackId(tr.id);
+                      copySelectedClip(tr.id);
+                    }, { disabled: isTrackLocked(tr.id) })
+                  : null}
+                {isVocal
+                  ? tile("Paste", "paste", () => {
+                      setSelectedTrackId(tr.id);
+                      void pasteClipAtPlayhead(tr.id);
+                    }, { disabled: !clipClipboard || isTrackLocked(tr.id) })
+                  : null}
                 {tile("Track FX", "fx", () => {
                   setSelectedTrackId(tr.id);
                   setFxOpenId(tr.id);
