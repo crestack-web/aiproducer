@@ -1549,9 +1549,10 @@ export function ProducerView({
     | {
         kind: "layer-geo";
         label: string;
+        /** Track id, or "trackId::clipId" for a clip inside a track's clip list */
         id: string;
-        before: { startMs: number; endMs: number };
-        after: { startMs: number; endMs: number };
+        before: { startMs: number; endMs: number; offsetMs?: number };
+        after: { startMs: number; endMs: number; offsetMs?: number };
       }
     | {
         kind: "fx";
@@ -2859,17 +2860,27 @@ export function ProducerView({
         kind: "layer-geo",
         label: d.mode === "move" ? "Move clip" : "Crop clip",
         id,
-        before: { startMs: originStart, endMs: originEnd },
-        after: { startMs: lastStart, endMs: lastEnd },
+        before: { startMs: originStart, endMs: originEnd, offsetMs: originOffset },
+        after: { startMs: lastStart, endMs: lastEnd, offsetMs: lastOffset },
       });
     }
     // A tap that only SELECTS a clip is not an edit: do not queue a layout save. That save
     // carried the full pre-delete layout and raced the Delete that follows a tap (both PATCHes
     // read the same metadata; the tap-save wrote last and put the deleted half back).
     if (lastStart === originStart && lastEnd === originEnd && lastOffset === originOffset) return;
+    persistClipGeometry(id, lastStart, lastEnd, lastOffset);
+  }
+
+  /**
+   * Save one clip's position/crop. `id` is a track id, or "trackId::clipId" for a clip in a
+   * track's clip list. Always PATCHes the TRACK (never the "::" key, which is not a task id).
+   * offsetMs undefined = keep the current crop.
+   */
+  function persistClipGeometry(id: string, startMs: number, endMs: number, offsetMs?: number) {
     const sep = id.indexOf("::");
     const layerId = sep >= 0 ? id.slice(0, sep) : id;
     const clipId = sep >= 0 ? id.slice(sep + 2) : null;
+    if (!layerId || layerId === "beat") return;
     const layer = layersRef.current.find((l) => l.id === layerId);
     if (clipId && layer?.clips && layer.clips.length > 0) {
       const remap = clipIdRemapRef.current;
@@ -2879,25 +2890,28 @@ export function ProducerView({
           ? { ...c, id: saved.id, audioUrl: saved.audioUrl, recordingId: saved.recordingId }
           : c;
         return c.id === clipId || base.id === clipId
-          ? { ...base, startMs: lastStart, endMs: lastEnd, offsetMs: lastOffset }
+          ? { ...base, startMs, endMs, offsetMs: offsetMs != null ? Math.max(0, offsetMs) : base.offsetMs || 0 }
           : base;
       });
       void saveClipGeometry(layerId, {
-          start_ms: Math.min(...clips.map((c) => c.startMs)),
-          end_ms: Math.max(...clips.map((c) => c.endMs)),
-          console_clips: clips.map((c) => ({
-            id: c.id,
-            start_ms: c.startMs,
-            end_ms: c.endMs,
-            recording_id: c.recordingId || null,
-            offset_ms: c.offsetMs || 0,
-          })),
+        start_ms: Math.min(...clips.map((c) => c.startMs)),
+        end_ms: Math.max(...clips.map((c) => c.endMs)),
+        console_clips: clips.map((c) => ({
+          id: c.id,
+          start_ms: c.startMs,
+          end_ms: c.endMs,
+          recording_id: c.recordingId || null,
+          offset_ms: c.offsetMs || 0,
+        })),
       });
+    } else if (clipId) {
+      // The clip list is gone (e.g. a later structural undo): nothing to save for this clip.
+      return;
     } else {
       void saveClipGeometry(layerId, {
-        start_ms: lastStart,
-        end_ms: lastEnd,
-        metadata: { media_offset_ms: lastOffset },
+        start_ms: startMs,
+        end_ms: endMs,
+        ...(offsetMs != null ? { metadata: { media_offset_ms: Math.max(0, offsetMs) } } : {}),
       });
     }
   }
@@ -4119,9 +4133,18 @@ export function ProducerView({
     bumpHistory();
   }
 
-  function applyLayerGeo(id: string, startMs: number, endMs: number, persist: boolean) {
-    updateLocalLayer(id, startMs, endMs);
-    if (persist) void persistLayer(id, { start_ms: startMs, end_ms: endMs });
+  function applyLayerGeo(
+    id: string,
+    startMs: number,
+    endMs: number,
+    persist: boolean,
+    offsetMs?: number
+  ) {
+    // Undo/redo of a move or crop. The history id can be "trackId::clipId": the old code sent
+    // that straight to /api/recording-tasks/<id> ("Task not found") and dropped the crop offset,
+    // so undoing a left-edge trim shifted the audio.
+    if (persist) persistClipGeometry(id, startMs, endMs, offsetMs);
+    updateLocalLayer(id, startMs, endMs, offsetMs);
   }
 
   function applyFxSnapshot(id: string, fx: TrackFx, persist: boolean) {
@@ -4262,7 +4285,7 @@ export function ProducerView({
     if (!entry) return;
     consoleRedoRef.current.push(entry);
     if (entry.kind === "layer-geo") {
-      applyLayerGeo(entry.id, entry.before.startMs, entry.before.endMs, true);
+      applyLayerGeo(entry.id, entry.before.startMs, entry.before.endMs, true, entry.before.offsetMs);
     } else if (entry.kind === "fx") {
       applyFxSnapshot(entry.id, entry.before, true);
     } else if (entry.kind === "layers") {
@@ -4282,7 +4305,7 @@ export function ProducerView({
     if (!entry) return;
     consoleUndoRef.current.push(entry);
     if (entry.kind === "layer-geo") {
-      applyLayerGeo(entry.id, entry.after.startMs, entry.after.endMs, true);
+      applyLayerGeo(entry.id, entry.after.startMs, entry.after.endMs, true, entry.after.offsetMs);
     } else if (entry.kind === "fx") {
       applyFxSnapshot(entry.id, entry.after, true);
     } else if (entry.kind === "layers") {
