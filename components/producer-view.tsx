@@ -1570,6 +1570,38 @@ export function ProducerView({
       };
   const consoleUndoRef = useRef<ConsoleHistoryEntry[]>([]);
   const consoleRedoRef = useRef<ConsoleHistoryEntry[]>([]);
+
+  /** Swap saved ids into a history entry (split / paste placeholders resolved after it was taken). */
+  function remapHistoryEntry(entry: ConsoleHistoryEntry): ConsoleHistoryEntry {
+    if (entry.kind === "layers") {
+      return {
+        ...entry,
+        before: entry.before.map((l) => (l.clips ? { ...l, clips: remapProducerClips(l.clips) } : l)),
+        after: entry.after.map((l) => (l.clips ? { ...l, clips: remapProducerClips(l.clips) } : l)),
+      };
+    }
+    if (entry.kind === "layer-geo") {
+      // A move/trim done on a half while it was still uploading keeps "trackId::local-…";
+      // without this its undo found no clip and silently did nothing.
+      const sep = entry.id.indexOf("::");
+      if (sep < 0) return entry;
+      const saved = savedClipFor(entry.id.slice(sep + 2));
+      return saved ? { ...entry, id: `${entry.id.slice(0, sep)}::${saved.id}` } : entry;
+    }
+    return entry;
+  }
+
+  /** Exact audio region a clip shows (its crop), so edits never bring trimmed-off audio back. */
+  function sliceBufferMs(ctx: BaseAudioContext, buf: AudioBuffer, startMs: number, endMs: number): AudioBuffer {
+    const sr = buf.sampleRate;
+    const s0 = Math.max(0, Math.min(buf.length - 1, Math.round((startMs * sr) / 1000)));
+    const e0 = Math.max(s0 + 1, Math.min(buf.length, Math.round((endMs * sr) / 1000)));
+    const out = ctx.createBuffer(buf.numberOfChannels, e0 - s0, sr);
+    for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+      out.copyToChannel(buf.getChannelData(ch).subarray(s0, e0), ch);
+    }
+    return out;
+  }
   const [historyTick, setHistoryTick] = useState(0);
   const takeSelDragRef = useRef<{
     mode: "create" | "start" | "end";
@@ -2947,7 +2979,7 @@ export function ProducerView({
       if (!sel || sel.kind !== "vocal" || sel.id === "beat") return;
       const k = e.key.toLowerCase();
       if (k === "s") void splitSelectedAtPlayhead(sel.id);
-      else if (k === "d") void duplicateLayer(sel.id);
+      else if (k === "d") void duplicateLayer(sel.id, { clipId: selectedClipId });
       else if (k === "q") void quantizeSelectedToBeat(1, sel.id);
       else if (k === "delete" || k === "backspace") void deleteSelectedClipOrRecording(sel.id);
       else return;
@@ -3125,7 +3157,12 @@ export function ProducerView({
     return true;
   }
 
-  async function duplicateLayer(id: string) {
+  /**
+   * Duplicate a track onto a new "(copy)" track. With `clipId` (a clip selected in the clip
+   * tools / D key) only THAT clip is copied — duplicating one split half used to copy the whole
+   * track, so the other half came along.
+   */
+  async function duplicateLayer(id: string, opts?: { clipId?: string | null }) {
     if (!projectId || id === "beat") return;
     if (isTrackLocked(id)) {
       showLockedMsg();
@@ -3140,8 +3177,17 @@ export function ProducerView({
       /* a failed save already showed its own message */
     }
     const srcForLayout = layersRef.current.find((l) => l.id === id);
-    const visibleClips =
+    const allVisibleClips =
       srcForLayout?.clips && srcForLayout.clips.length > 0 ? remapProducerClips(srcForLayout.clips) : null;
+    // Selected clip only (match its saved id too, in case it was a split placeholder).
+    const onlyClipId = opts?.clipId || null;
+    const onlyClipSavedId = onlyClipId ? clipIdRemapRef.current.get(onlyClipId)?.id || null : null;
+    const pickedOne =
+      allVisibleClips && onlyClipId && allVisibleClips.length > 1
+        ? allVisibleClips.filter((c) => c.id === onlyClipId || (onlyClipSavedId != null && c.id === onlyClipSavedId))
+        : null;
+    const visibleClips = pickedOne && pickedOne.length === 1 ? pickedOne : allVisibleClips;
+    const copyingOneClip = Boolean(pickedOne && pickedOne.length === 1);
     if (visibleClips && visibleClips.some((c) => isLocalClipId(c.id) || isLocalClipId(c.recordingId))) {
       setEditMsg("This track's split is still saving. Try Duplicate again in a moment.");
       return;
@@ -3164,7 +3210,7 @@ export function ProducerView({
     const srcNow = layersRef.current.find((l) => l.id === id);
     const pendingId = `pending-dup-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const pendingClips: ProducerClip[] = srcNow
-      ? clipsForLayer(srcNow).map((c, i) => ({
+      ? (copyingOneClip && visibleClips ? visibleClips : clipsForLayer(srcNow)).map((c, i) => ({
           ...c,
           id: `${pendingId}-c${i}`,
           recordingId: null,
@@ -3246,11 +3292,11 @@ export function ProducerView({
           startMs:
             dupClips.length > 0
               ? Math.min(...dupClips.map((c) => c.startMs))
-              : Number(task.start_ms) ?? src?.startMs ?? 0,
+              : Number.isFinite(Number(task.start_ms)) ? Number(task.start_ms) : (src?.startMs ?? 0),
           endMs:
             dupClips.length > 0
               ? Math.max(...dupClips.map((c) => c.endMs))
-              : Number(task.end_ms) ?? src?.endMs ?? 8000,
+              : Number.isFinite(Number(task.end_ms)) ? Number(task.end_ms) : (src?.endMs ?? 8000),
           audioUrl: dupRecordingId ? `/api/recordings/${dupRecordingId}/audio` : src?.audioUrl || null,
           recordingId: dupRecordingId,
           clips: dupClips.length > 0 ? dupClips : undefined,
@@ -4232,15 +4278,22 @@ export function ProducerView({
     return saveClipGeometry(layer.id, body);
   }
 
-  function applyLayersSnapshot(snap: ProducerLayer[], persist: boolean) {
+  function applyLayersSnapshot(
+    snap: ProducerLayer[],
+    persist: boolean,
+    removable: Set<string> = new Set()
+  ) {
     // History snapshots taken right after a split still hold "local-L/R" ids; swap in the
     // saved recording ids so undo/redo never writes placeholders back to the server.
-    const next = cloneLayersSnap(snap).map((l) =>
-      l.clips && l.clips.length > 0 ? { ...l, clips: remapProducerClips(l.clips) } : l
-    );
-    // Keep optimistic duplicates that are still being created (they are not in old snapshots).
+    // A finished duplicate's "pending-dup" placeholder must never come back as a ghost track.
+    const next = cloneLayersSnap(snap)
+      .filter((l) => !l.id.startsWith("pending-dup-") || pendingDupRef.current.has(l.id))
+      .map((l) => (l.clips && l.clips.length > 0 ? { ...l, clips: remapProducerClips(l.clips) } : l));
+    // Keep tracks this entry did not remove: duplicates / new tracks made after the snapshot
+    // (undoing an older edit used to take them off the plan) and copies still being created.
     for (const l of layersRef.current) {
-      if (isTrackLocked(l.id) && !next.some((n) => n.id === l.id)) next.push(l);
+      if (next.some((n) => n.id === l.id)) continue;
+      if (isTrackLocked(l.id) || !removable.has(l.id)) next.push(l);
     }
     setLayers(next);
     if (persist) {
@@ -4253,11 +4306,14 @@ export function ProducerView({
         const prev = prevLayers.find((p) => p.id === l.id);
         if (l.id === "beat") continue;
         const clearTakes = Boolean(prev && hasAudio(prev) && !hasAudio(l));
+        // Going back to a single region from a clip list (undo of a paste / split) must
+        // reselect that take too, or the pasted / split takes stay selected after a reload.
+        const prevHadClips = Boolean(prev?.clips && prev.clips.length);
         const restoreRecordingId =
           !clearTakes &&
           !(l.clips && l.clips.length) &&
           l.recordingId &&
-          (!prev || !hasAudio(prev) || prev.recordingId !== l.recordingId)
+          (!prev || !hasAudio(prev) || prevHadClips || prev.recordingId !== l.recordingId)
             ? l.recordingId
             : null;
         persistLayerStructure(l, { clearTakes, restoreRecordingId, backInPlan: !prev });
@@ -4289,7 +4345,10 @@ export function ProducerView({
     } else if (entry.kind === "fx") {
       applyFxSnapshot(entry.id, entry.before, true);
     } else if (entry.kind === "layers") {
-      applyLayersSnapshot(entry.before, true);
+      const added = new Set(
+        entry.after.map((l) => l.id).filter((x) => !entry.before.some((b) => b.id === x))
+      );
+      applyLayersSnapshot(entry.before, true, added);
       setSelectedClipId(null);
       setEditMsg(`Undid: ${entry.label}`);
     }
@@ -4309,7 +4368,10 @@ export function ProducerView({
     } else if (entry.kind === "fx") {
       applyFxSnapshot(entry.id, entry.after, true);
     } else if (entry.kind === "layers") {
-      applyLayersSnapshot(entry.after, true);
+      const removed = new Set(
+        entry.before.map((l) => l.id).filter((x) => !entry.after.some((a) => a.id === x))
+      );
+      applyLayersSnapshot(entry.after, true, removed);
       setSelectedClipId(null);
       setEditMsg(`Redid: ${entry.label}`);
     }
@@ -4440,17 +4502,17 @@ export function ProducerView({
       const after = layers.map((l) => (l.id === trackId ? cleared : l));
       setLayers(cloneLayersSnap(after));
       setSelectedClipId(null);
-      void fetch(`/api/recording-tasks/${trackId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      // Through the per-track save queue: a raw PATCH could land before a queued drag save,
+      // which then re-wrote the clips and brought the cleared take back.
+      void Promise.resolve(
+        saveClipGeometry(trackId, {
           start_ms: cleared.startMs,
           end_ms: cleared.endMs,
           status: "pending",
           console_clips: [],
           clear_takes: true,
-        }),
-      })
+        })
+      )
         .then(() => onLayersChanged?.())
         .catch(() => null);
       pushConsoleHistory({
@@ -4551,7 +4613,11 @@ export function ProducerView({
       const res = await fetch(`/api/recording-tasks/${taskId}/recordings/${take.id}/select`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ exclusive: nextClips.length <= 1 }),
+        // Single region: also drop the old clip layout / crop on the server, or a reload
+        // brings back the previous half (or crops the new take with the old offset).
+        body: JSON.stringify(
+          nextClips.length <= 1 ? { exclusive: true, reset_console_clips: true } : { exclusive: false }
+        ),
       });
       if (!res.ok) throw new Error("Could not select this take");
       const nextLayer: ProducerLayer = {
@@ -4564,6 +4630,7 @@ export function ProducerView({
       setLayers((prev) => prev.map((l) => l.id === taskId ? nextLayer : l));
       setSelectedClipId(take.id);
       if (nextClips.length > 1) persistLayerStructure(nextLayer);
+      else void saveClipGeometry(taskId, { metadata: { media_offset_ms: 0 } });
       setEditMsg(`Take ${take.take_number || "selected"} is now on the timeline`);
       onLayersChanged?.();
     } catch (e) {
@@ -5058,6 +5125,14 @@ export function ProducerView({
       saved = { ...pending, id: recId, recordingId: recId, audioUrl: url || pending.audioUrl || null };
     } catch (e) {
       pendingPasteRef.current.delete(localId);
+      // Layout saves for this lane (e.g. a split) were skipped while the placeholder existed:
+      // write the lane again once the rollback has landed.
+      setTimeout(() => {
+        const cur = layersRef.current.find((l) => l.id === id);
+        if (cur?.clips && cur.clips.length > 0 && !cur.clips.some((c) => c.id === localId)) {
+          void persistLayerStructure(cur);
+        }
+      }, 80);
       // Take the pending clip back off the lane (never leave a local id to be autosaved).
       setLayers((prev) =>
         prev.map((l): ProducerLayer => {
@@ -5099,14 +5174,7 @@ export function ProducerView({
       if (cached) bufferCache.set(savedClip.audioUrl, cached);
     }
     // Undo/redo snapshots hold the local id: swap it so history never writes it to the server.
-    const remapEntry = (entry: ConsoleHistoryEntry): ConsoleHistoryEntry =>
-      entry.kind === "layers"
-        ? {
-            ...entry,
-            before: entry.before.map((l) => (l.clips ? { ...l, clips: remapProducerClips(l.clips) } : l)),
-            after: entry.after.map((l) => (l.clips ? { ...l, clips: remapProducerClips(l.clips) } : l)),
-          }
-        : entry;
+    const remapEntry = remapHistoryEntry;
     consoleUndoRef.current = consoleUndoRef.current.map(remapEntry);
     consoleRedoRef.current = consoleRedoRef.current.map(remapEntry);
     setDurationById((prev) => (prev[localId] != null ? { ...prev, [savedClip.id]: prev[localId] } : prev));
@@ -5184,6 +5252,8 @@ export function ProducerView({
       showLockedMsg();
       return;
     }
+    // Live playhead (state is throttled on iOS, so it lagged the visible line)
+    const ph = playheadMsRef.current || playheadMs;
     const layersNow = layersRef.current;
     const layer = layersNow.find((l) => l.id === id);
     if (!layer) {
@@ -5195,15 +5265,15 @@ export function ProducerView({
     // only when it belongs to this layer's clips and the playhead is inside it.
     const selectedOnLayer = selectedClipId
       ? existing.find(
-          (c) => c.id === selectedClipId && playheadMs >= c.startMs && playheadMs <= c.endMs
+          (c) => c.id === selectedClipId && ph >= c.startMs && ph <= c.endMs
         )
       : undefined;
     const target =
       selectedOnLayer ||
       existing.find(
-        (c) => playheadMs > c.startMs + 200 && playheadMs < c.endMs - 200
+        (c) => ph > c.startMs + 200 && ph < c.endMs - 200
       ) ||
-      existing.find((c) => playheadMs >= c.startMs && playheadMs <= c.endMs);
+      existing.find((c) => ph >= c.startMs && ph <= c.endMs);
     if (!target?.audioUrl) {
       setEditMsg("Place the playhead inside a clip on this track to split");
       return;
@@ -5212,7 +5282,7 @@ export function ProducerView({
       setEditMsg("This pasted clip is still saving. Try again in a moment.");
       return;
     }
-    const localMs = playheadMs - target.startMs;
+    const localMs = ph - target.startMs;
     const clipDur = Math.max(0, target.endMs - target.startMs);
     if (localMs < 250 || localMs > clipDur - 250) {
       setEditMsg("Move the playhead inside the clip (not too close to the edges)");
@@ -5233,7 +5303,11 @@ export function ProducerView({
         full = await decodeAudioUrl(ctx, target.audioUrl!);
         bufferCache.set(target.audioUrl!, full);
       }
-      const { left, right } = splitBufferAtMs(ctx, full, localMs);
+      // Split only what the clip shows: its crop (offset) and trimmed end. Splitting the whole
+      // take put trimmed-off audio back into both halves and cut at the wrong word.
+      const cropOff = Math.max(0, Math.round(target.offsetMs || 0));
+      const region = sliceBufferMs(ctx, full, cropOff, cropOff + clipDur);
+      const { left, right } = splitBufferAtMs(ctx, region, localMs);
       const leftDur = bufferDurationMs(left);
       const rightDur = bufferDurationMs(right);
       // Placement must follow actual buffer cut (may differ slightly from playhead due to min-region clamp)
@@ -5422,14 +5496,7 @@ export function ProducerView({
           for (const [localId, saved] of swap) clipIdRemapRef.current.set(localId, saved);
           // Undo/redo snapshots taken at split time hold the placeholder ids: swap them too, so
           // an undo/redo can never write "local-" ids back to the server.
-          const remapEntry = (entry: ConsoleHistoryEntry): ConsoleHistoryEntry =>
-            entry.kind === "layers"
-              ? {
-                  ...entry,
-                  before: entry.before.map((l) => (l.clips ? { ...l, clips: remapProducerClips(l.clips) } : l)),
-                  after: entry.after.map((l) => (l.clips ? { ...l, clips: remapProducerClips(l.clips) } : l)),
-                }
-              : entry;
+          const remapEntry = remapHistoryEntry;
           consoleUndoRef.current = consoleUndoRef.current.map(remapEntry);
           consoleRedoRef.current = consoleRedoRef.current.map(remapEntry);
           const remapClip = (c: ProducerClip): ProducerClip => {
@@ -5453,7 +5520,18 @@ export function ProducerView({
           setSelectedClipId((cur) => (cur && swap.has(cur) ? swap.get(cur)!.id : cur));
 
           if (!stillOnTimeline || nextClips.length === 0) {
-            // Split was undone or both halves deleted while uploading: do not re-apply it
+            // Split was undone or both halves deleted while uploading: do not re-apply it, but
+            // the halves were just selected on the server, so write the lane as it is now.
+            const cur = layersRef.current.find((l) => l.id === id);
+            if (cur) {
+              const curHasAudio = Boolean(cur.audioUrl || cur.recordingId || (cur.clips && cur.clips.length));
+              void persistLayerStructure(
+                cur,
+                curHasAudio
+                  ? { restoreRecordingId: cur.clips && cur.clips.length ? null : cur.recordingId ?? target.recordingId ?? null }
+                  : { clearTakes: true }
+              );
+            }
             setEditMsg("Split undone — nothing to save");
             return;
           }
@@ -5500,6 +5578,20 @@ export function ProducerView({
   }
 
     /** Snap clip start  /** Snap clip start to the nearest beat (or 1/2 beat). */
+  /** The clip a timing edit applies to: the selected clip on a clip lane, else the region. */
+  function clipForTimingEdit(layer: ProducerLayer): { geoId: string; clip: ProducerClip } | null {
+    if (layer.clips && layer.clips.length > 0) {
+      const selSaved = selectedClipId ? savedClipFor(selectedClipId)?.id : undefined;
+      const sel = selectedClipId
+        ? layer.clips.find((c) => c.id === selectedClipId || (selSaved != null && c.id === selSaved))
+        : undefined;
+      const pick = sel || (layer.clips.length === 1 ? layer.clips[0] : undefined);
+      return pick ? { geoId: `${layer.id}::${pick.id}`, clip: pick } : null;
+    }
+    const c = clipsForLayer(layer)[0];
+    return c ? { geoId: layer.id, clip: c } : null;
+  }
+
   async function quantizeSelectedToBeat(subdivision = 1, trackIdArg?: unknown) {
     const id = typeof trackIdArg === "string" && trackIdArg ? trackIdArg : selectedTrackId;
     if (!id || id === "beat") return;
@@ -5514,16 +5606,35 @@ export function ProducerView({
       setEditMsg("BPM is required to snap to the grid — analyze the beat or set project tempo first");
       return;
     }
-    const dur = Math.max(400, layer.endMs - layer.startMs);
-    const newStart = snapToBeatMs(layer.startMs, bpm, subdivision);
-    const newEnd = newStart + dur;
-    updateLocalLayer(id, newStart, newEnd);
-    const ok = await persistLayer(id, { start_ms: newStart, end_ms: newEnd });
-    setEditMsg(
-      ok
-        ? `Snapped to ${subdivision === 2 ? "1/2 " : ""}beat grid (${Math.round(newStart)} ms)`
-        : "Could not save snap position"
-    );
+    // Snap the selected clip (split lanes used to move only the lane bounds: nothing visible
+    // changed, but the server stacked every half at the lane start).
+    const target = clipForTimingEdit(layer);
+    if (!target) {
+      setEditMsg("Select a clip to snap");
+      return;
+    }
+    if (isClipLocked(target.clip.id)) {
+      setEditMsg("This clip is still saving. Try again in a moment.");
+      return;
+    }
+    const { geoId, clip } = target;
+    const len = Math.max(200, clip.endMs - clip.startMs);
+    const newStart = Math.max(0, snapToBeatMs(clip.startMs, bpm, subdivision));
+    const newEnd = newStart + len;
+    if (Math.round(newStart) === Math.round(clip.startMs)) {
+      setEditMsg("Already on the grid");
+      return;
+    }
+    pushConsoleHistory({
+      kind: "layer-geo",
+      label: "Snap to beat",
+      id: geoId,
+      before: { startMs: clip.startMs, endMs: clip.endMs, offsetMs: clip.offsetMs || 0 },
+      after: { startMs: newStart, endMs: newEnd, offsetMs: clip.offsetMs || 0 },
+    });
+    persistClipGeometry(geoId, newStart, newEnd);
+    updateLocalLayer(geoId, newStart, newEnd);
+    setEditMsg(`Snapped to ${subdivision === 2 ? "1/2 " : ""}beat grid (${Math.round(newStart)} ms)`);
   }
 
   /**
@@ -5538,8 +5649,14 @@ export function ProducerView({
       return;
     }
     const layer = layersRef.current.find((l) => l.id === id);
-    if (!layer?.audioUrl) {
-      setEditMsg("Select a vocal with audio to correct timing");
+    const target = layer ? clipForTimingEdit(layer) : null;
+    const url = target ? target.clip.audioUrl || layer?.audioUrl || null : null;
+    if (!layer || !target || !url) {
+      setEditMsg("Select a vocal clip with audio to correct timing");
+      return;
+    }
+    if (isClipLocked(target.clip.id)) {
+      setEditMsg("This clip is still saving. Try again in a moment.");
       return;
     }
     const bpm = tempoBpm != null && Number.isFinite(tempoBpm) ? Number(tempoBpm) : null;
@@ -5556,23 +5673,37 @@ export function ProducerView({
     setEditMsg("Aligning vocal to the beat…");
     try {
       if (ctx.state === "suspended") await ctx.resume();
-      const buf = await decodeAudioUrl(ctx, layer.audioUrl);
-      const onset = detectOnsetMs(buf);
-      const songOnset = layer.startMs + onset;
+      let buf = bufferCache.get(url);
+      if (!buf) {
+        buf = await decodeAudioUrl(ctx, url);
+        bufferCache.set(url, buf);
+      }
+      const { geoId, clip } = target;
+      const len = Math.max(200, clip.endMs - clip.startMs);
+      const off = Math.max(0, Math.round(clip.offsetMs || 0));
+      // Onset inside what the clip actually plays (its crop), not the whole take
+      const onset = detectOnsetMs(sliceBufferMs(ctx, buf, off, off + len));
+      const songOnset = clip.startMs + onset;
       const snappedOnset = snapToBeatMs(songOnset, bpm, 1);
       let newStart = snappedOnset - onset;
       if (newStart < 0) newStart = 0;
-      const dur = Math.max(400, layer.endMs - layer.startMs);
-      const newEnd = newStart + dur;
-      const shift = Math.round(newStart - layer.startMs);
-      updateLocalLayer(id, newStart, newEnd);
-      const ok = await persistLayer(id, { start_ms: newStart, end_ms: newEnd });
+      const newEnd = newStart + len;
+      const shift = Math.round(newStart - clip.startMs);
+      if (shift !== 0) {
+        pushConsoleHistory({
+          kind: "layer-geo",
+          label: "Correct timing",
+          id: geoId,
+          before: { startMs: clip.startMs, endMs: clip.endMs, offsetMs: clip.offsetMs || 0 },
+          after: { startMs: newStart, endMs: newEnd, offsetMs: clip.offsetMs || 0 },
+        });
+        persistClipGeometry(geoId, newStart, newEnd);
+        updateLocalLayer(geoId, newStart, newEnd);
+      }
       setEditMsg(
-        ok
-          ? shift === 0
-            ? "Already on the grid"
-            : `Timing corrected — shifted ${shift > 0 ? "+" : ""}${shift} ms so the vocal hits the beat`
-          : "Could not save timing correction"
+        shift === 0
+          ? "Already on the grid"
+          : `Timing corrected — shifted ${shift > 0 ? "+" : ""}${shift} ms so the vocal hits the beat`
       );
     } catch (e) {
       setEditMsg(e instanceof Error ? e.message : "Timing correction failed");
@@ -13083,7 +13214,7 @@ placeholder="Ask AP anything…"
         const editTools = [
           tool("Split", "split", "S", () => void splitSelectedAtPlayhead(sel.id), { disabled: takeEditBusy || locked }),
           sel.url ? tool("Takes", "takes", "R", () => void openTakePicker(sel.id), { disabled: takeEditBusy || locked }) : null,
-          tool("Duplicate", "duplicate", "D", () => void duplicateLayer(sel.id), { disabled: locked }),
+          tool("Duplicate", "duplicate", "D", () => void duplicateLayer(sel.id, { clipId: selectedClipId }), { disabled: locked }),
           tool("Copy", "copy", "⌘C", () => void copySelectedClip(sel.id), { disabled: locked }),
           tool("Paste", "paste", "⌘V", () => void pasteClipAtPlayhead(sel.id), { disabled: !clipClipboard || locked }),
           tool("Snap", "snap", "Q", () => void quantizeSelectedToBeat(1, sel.id), { disabled: takeEditBusy || tempoBpm == null || locked }),
