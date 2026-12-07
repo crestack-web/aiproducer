@@ -1188,7 +1188,8 @@ function ClipEdgeHandle({
   wide: boolean;
   onPointerDown: (e: React.PointerEvent) => void;
 }) {
-  const w = wide ? 26 : 16;
+  // Finger-sized grab area (the visible tab stays small)
+  const w = wide ? 28 : 22;
   return (
     <div
       onPointerDown={onPointerDown}
@@ -2671,11 +2672,34 @@ export function ProducerView({
     );
   }
 
+  /** Length of the audio behind a clip (ms), when it is decoded; null if unknown. */
+  function resolveClipAudioMs(id: string): number | null {
+    const sep = id.indexOf("::");
+    const layerId = sep >= 0 ? id.slice(0, sep) : id;
+    const clipId = sep >= 0 ? id.slice(sep + 2) : null;
+    const layer = layersRef.current.find((l) => l.id === layerId);
+    if (!layer) return null;
+    const clip = clipId && layer.clips?.length ? layer.clips.find((x) => x.id === clipId) : null;
+    const recId = clip ? clip.recordingId : layer.recordingId;
+    const urls = [
+      recId ? `/api/recordings/${recId}/audio` : null,
+      clip ? clip.audioUrl : layer.audioUrl,
+      clip ? null : `/api/recording-tasks/${layer.id}/audio`,
+    ];
+    for (const u of urls) {
+      if (!u) continue;
+      const buf = bufferCache.get(u);
+      if (buf && buf.duration > 0.05) return Math.round(buf.duration * 1000);
+    }
+    return null;
+  }
+
   function resolveClipOffset(id: string): number {
     const sep = id.indexOf("::");
     const layerId = sep >= 0 ? id.slice(0, sep) : id;
     const clipId = sep >= 0 ? id.slice(sep + 2) : null;
-    const layer = layers.find((l) => l.id === layerId);
+    // Live layers (not the render snapshot) so back-to-back trims start from the latest crop.
+    const layer = layersRef.current.find((l) => l.id === layerId);
     if (!layer) return 0;
     if (clipId && layer.clips?.length) {
       const c = layer.clips.find((x) => x.id === clipId);
@@ -2707,6 +2731,7 @@ export function ProducerView({
     e.stopPropagation();
     e.preventDefault();
     const originOffset = resolveClipOffset(id);
+    const audioMs = mode === "move" ? null : resolveClipAudioMs(id);
     try {
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     } catch {
@@ -2739,18 +2764,24 @@ export function ProducerView({
         // Move keeps the same audio region
         offset = d.originOffset;
       } else if (d.mode === "trim-start") {
-        // Voice Memo: drag left edge — crop into audio, keep right edge fixed
+        // Voice Memo: drag left edge — crop into audio, keep right edge fixed.
+        // Can't open further left than the first sample (that used to slide the whole
+        // recording earlier instead of trimming).
+        const minStart = Math.max(0, d.originStart - d.originOffset);
         const nextStart = Math.max(
-          0,
+          minStart,
           Math.min(d.originEnd - minLen, d.originStart + dxMs)
         );
-        const delta = nextStart - d.originStart;
-        offset = Math.max(0, d.originOffset + delta);
+        offset = Math.max(0, d.originOffset + (nextStart - d.originStart));
         start = nextStart;
         end = d.originEnd;
       } else {
-        // Trim end — shorten/lengthen without changing audio offset
-        end = Math.max(d.originStart + minLen, d.originEnd + dxMs);
+        // Trim end — shorten, or reopen up to the end of the recording (never into silence)
+        const audioEnd =
+          audioMs != null
+            ? Math.max(d.originEnd, d.originStart + Math.max(minLen, audioMs - d.originOffset))
+            : Number.POSITIVE_INFINITY;
+        end = Math.min(audioEnd, Math.max(d.originStart + minLen, d.originEnd + dxMs));
         start = d.originStart;
         offset = d.originOffset;
       }
@@ -4752,13 +4783,56 @@ export function ProducerView({
     if (opts?.select === false) {
       fd.append("keep_unselected", "1");
     }
-    const up = await fetch(`/api/recording-tasks/${taskId}/recordings`, {
-      method: "POST",
-      body: fd,
-    });
-    const uj = (await up.json().catch(() => ({}))) as RecordingUploadJson;
-    if (!up.ok) {
-      throw new Error(typeof uj.error === "string" ? uj.error : "Upload failed");
+    // Vercel rejects request bodies over ~4.5MB (413, no JSON -> "Upload failed"). A split
+    // half of a 30s+ stereo take is bigger than that, so large halves go straight to storage
+    // with a signed URL, exactly like a fresh recording does.
+    let uj: RecordingUploadJson;
+    if (blob.size > 3_200_000) {
+      const signRes = await fetch(`/api/recording-tasks/${taskId}/recordings`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          duration_ms: bufferDurationMs(buf),
+          content_type: "audio/wav",
+          ...(opts?.placementStartMs != null
+            ? { placement_start_ms: Math.round(opts.placementStartMs) }
+            : {}),
+          recording_offset_ms: 0,
+          source,
+          ...(opts?.clientClipId ? { client_clip_id: opts.clientClipId } : {}),
+          ...(opts?.splitParentRecordingId && !isLocalClipId(opts.splitParentRecordingId)
+            ? { split_parent_recording_id: opts.splitParentRecordingId }
+            : {}),
+        }),
+      });
+      const signJ = (await signRes.json().catch(() => ({}))) as RecordingUploadJson;
+      if (!signRes.ok) {
+        throw new Error(
+          typeof signJ.error === "string" ? signJ.error : `Could not start upload (${signRes.status})`
+        );
+      }
+      const signedUrl = signJ.upload?.signedUrl || signJ.signedUrl || signJ.upload_url || null;
+      if (!signedUrl) throw new Error("No signed upload URL returned");
+      const putHeaders =
+        (signJ.upload?.headers as Record<string, string> | undefined) || { "Content-Type": "audio/wav" };
+      const put = await fetch(signedUrl, { method: "PUT", headers: putHeaders, body: blob });
+      if (!put.ok) throw new Error(`Storage upload failed (${put.status})`);
+      uj = signJ;
+    } else {
+      const up = await fetch(`/api/recording-tasks/${taskId}/recordings`, {
+        method: "POST",
+        body: fd,
+      });
+      uj = (await up.json().catch(() => ({}))) as RecordingUploadJson;
+      if (!up.ok) {
+        throw new Error(
+          typeof uj.error === "string"
+            ? uj.error
+            : up.status === 413
+              ? "Clip too large to upload"
+              : `Upload failed (${up.status})`
+        );
+      }
     }
     const newId = (uj?.recording?.id as string | undefined) || null;
     if (newId && opts?.select !== false) {
@@ -10553,10 +10627,10 @@ export function ProducerView({
                 : primaryClip
                   ? primaryClip.endMs
                   : displayEndMs;
-              const dragKey =
-                multiClips && primaryClip
-                  ? `${tr.id}::${primaryClip.id}`
-                  : tr.id;
+              // Any track with a clip list (even one clip, e.g. after a split half was deleted)
+              // must trim the clip itself: layer start/end are ignored when clips exist, so the
+              // old layer-level key made those trims silently do nothing.
+              const dragKey = primaryClip ? `${tr.id}::${primaryClip.id}` : tr.id;
               const clipW = Math.max(10, msToX(clipEndMs) - msToX(clipStartMs));
               const rowH = trackRowHeight({
                 expanded,
