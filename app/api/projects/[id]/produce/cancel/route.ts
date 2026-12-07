@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { createServiceClient } from "@/lib/supabase/server";
+import { reconcileProduceRefunds } from "@/lib/produce-quota";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -114,10 +115,46 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: upErr.message }, { status: 500 });
   }
 
+  // Put the project back where the artist left it (otherwise a reload lands on a
+  // "producing" screen with no job running), unless another Produce is still live.
+  try {
+    const { data: otherLive } = await service
+      .from("jobs")
+      .select("id")
+      .eq("project_id", projectId)
+      .eq("type", "PRODUCE_SONG")
+      .in("status", ["queued", "processing"])
+      .neq("id", jobId)
+      .limit(1);
+    if (!otherLive || otherLive.length === 0) {
+      const { count: masters } = await service
+        .from("audio_versions")
+        .select("id", { count: "exact", head: true })
+        .eq("project_id", projectId)
+        .eq("kind", "master");
+      await service
+        .from("projects")
+        .update({ status: (masters || 0) > 0 ? "complete" : "recording" })
+        .eq("id", projectId);
+    }
+  } catch (e) {
+    console.warn("[produce/cancel] project status restore failed", e);
+  }
+
+  // Refund a paid extra produce right away (idempotent per job).
+  let refundChecked = false;
+  try {
+    await reconcileProduceRefunds(service, projectId, user.id);
+    refundChecked = true;
+  } catch (e) {
+    console.warn("[produce/cancel] refund reconcile failed", e);
+  }
+
   return NextResponse.json({
     ok: true,
     cancelled: true,
     jobId,
     previousStatus: prevStatus,
+    refund_checked: refundChecked,
   });
 }
