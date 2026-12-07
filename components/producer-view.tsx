@@ -1111,6 +1111,15 @@ function WaveformCanvas({
       );
     }
 
+    // If the clip runs past the end of the recording, the audio only covers part of it.
+    // Draw the bars over that part instead of stretching them across the whole clip
+    // (stretching made the waveform drift away from the playhead toward the end).
+    let drawWidth = width;
+    if (sourceDurationMs && sourceDurationMs > 0 && durationMs != null && durationMs > 0) {
+      const avail = Math.max(0, sourceDurationMs - Math.max(0, offsetMs || 0));
+      if (avail < durationMs) drawWidth = Math.max(2, width * (avail / durationMs));
+    }
+
     if (!drawPeaks || drawPeaks.length === 0) {
       ctx.fillStyle = dimmed ? color + "33" : color + "55";
       ctx.fillRect(0, 0, width, height);
@@ -1133,7 +1142,7 @@ function WaveformCanvas({
     // Fit buckets to the clip width. Drawing every bucket at >=1.5px overflowed short
     // clips (e.g. the left half of a split), so only the first few ms (often silence)
     // were visible and the waveform looked empty.
-    const maxBars = Math.max(1, Math.floor(width / 2));
+    const maxBars = Math.max(1, Math.floor(drawWidth / 2));
     if (drawPeaks.length > maxBars) {
       const src = drawPeaks;
       const fitted = new Float32Array(maxBars);
@@ -1148,7 +1157,7 @@ function WaveformCanvas({
       drawPeaks = fitted;
     }
     const n = drawPeaks.length;
-    const barW = Math.max(1.5, width / n);
+    const barW = Math.max(1.5, drawWidth / n);
     for (let i = 0; i < n; i++) {
       const raw = drawPeaks[i] * norm;
       const amp = Math.min(1, raw * 1.05);
@@ -2670,6 +2679,24 @@ export function ProducerView({
         };
       })
     );
+  }
+
+  /** Decoded length (ms) of the first of these sources that is known; null if none. */
+  function sourceAudioMs(
+    urls: Array<string | null | undefined>,
+    ids: Array<string | null | undefined>
+  ): number | null {
+    for (const u of urls) {
+      if (!u) continue;
+      const buf = bufferCache.get(u);
+      if (buf && buf.duration > 0.05) return Math.round(buf.duration * 1000);
+    }
+    for (const id of ids) {
+      if (!id) continue;
+      const d = durationById[id];
+      if (typeof d === "number" && d > 50) return Math.round(d);
+    }
+    return null;
   }
 
   /** Length of the audio behind a clip (ms), when it is decoded; null if unknown. */
@@ -10866,10 +10893,16 @@ export function ProducerView({
                         }
                         durationMs={Math.max(50, clipEndMs - clipStartMs)}
                         sourceDurationMs={(() => {
-                          const url = primaryClip?.audioUrl || tr.url;
-                          const buf = url ? bufferCache.get(url) : null;
-                          if (buf && buf.duration > 0.05)
-                            return Math.round(buf.duration * 1000);
+                          const recId = primaryClip?.recordingId || tr.recordingId;
+                          const known = sourceAudioMs(
+                            [
+                              recId ? `/api/recordings/${recId}/audio` : null,
+                              primaryClip?.audioUrl,
+                              tr.url,
+                            ],
+                            [primaryClip?.id, tr.id]
+                          );
+                          if (known) return known;
                           const off = primaryClip?.offsetMs ?? tr.mediaOffsetMs ?? 0;
                           return Math.max(off + (clipEndMs - clipStartMs), 1000);
                         })()}
@@ -11026,10 +11059,15 @@ export function ProducerView({
                               offsetMs={clip.offsetMs || 0}
                               durationMs={Math.max(50, clip.endMs - clip.startMs)}
                               sourceDurationMs={(() => {
-                                const url = clip.audioUrl || tr.url;
-                                const buf = url ? bufferCache.get(url) : null;
-                                if (buf && buf.duration > 0.05)
-                                  return Math.round(buf.duration * 1000);
+                                const known = sourceAudioMs(
+                                  [
+                                    clip.recordingId ? `/api/recordings/${clip.recordingId}/audio` : null,
+                                    clip.audioUrl,
+                                    clip.recordingId || clip.audioUrl ? null : tr.url,
+                                  ],
+                                  [clip.id]
+                                );
+                                if (known) return known;
                                 return Math.max(
                                   (clip.offsetMs || 0) + (clip.endMs - clip.startMs),
                                   1000
