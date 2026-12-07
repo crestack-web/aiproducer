@@ -5,8 +5,10 @@ import { PLANS, type PlanId, type BillingInterval } from "@/lib/plans";
 import { whopKey, resolveChargeCurrency, usdToChargeMajor, whopCreateCheckout, planChargeUsd } from "@/lib/whop";
 import { computeSessionCharge } from "@/lib/session-charge";
 import { safeAppReturnPath } from "@/lib/return-path";
+import { getCreditWallet } from "@/lib/credits/wallet";
+import { SONG_PATH_CREDITS } from "@/lib/credits/catalog";
 
-type Body = { plan?: string; interval?: string; returnPath?: string };
+type Body = { plan?: string; interval?: string; returnPath?: string; unlockSong?: boolean };
 
 /**
  * Start Whop checkout after the produce aha moment.
@@ -46,9 +48,12 @@ export async function POST(
   }
 
   const meta = { ...((project.metadata || {}) as Record<string, unknown>) };
-  if (meta.download_unlocked === true || meta.subscription_plan) {
+  // Song already unlocked: nothing to pay for this song (credit packs can still be bought).
+  if (plan === "session" && meta.download_unlocked === true) {
     return NextResponse.json({ unlocked: true, already: true });
   }
+  // Pack bought from a song's paywall: spend 250 of the new credits on this song after payment.
+  const unlockSong = plan !== "session" && body.unlockSong === true && meta.download_unlocked !== true;
 
   if (!whopKey()) {
     if (process.env.AP_ALLOW_DEV_UNLOCK === "1" && plan === "session") {
@@ -106,6 +111,7 @@ export async function POST(
         interval,
         amount_usd: usd,
         reference,
+        unlock_song: unlockSong,
       },
     });
 
@@ -116,6 +122,7 @@ export async function POST(
       plan,
       interval,
       amount_usd: usd,
+      unlock_song: unlockSong,
       currency,
       at: new Date().toISOString(),
     };
@@ -159,7 +166,17 @@ export async function GET(
   if (!project) return NextResponse.json({ error: "Project not found" }, { status: 404 });
   if (project.user_id !== user.id) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   const meta = { ...((project.metadata || {}) as Record<string, unknown>) };
-  const unlocked = meta.download_unlocked === true || !!meta.subscription_plan;
+  const unlocked = meta.download_unlocked === true;
   const charge = await computeSessionCharge(service, projectId, meta);
-  return NextResponse.json({ unlocked, session: charge });
+  let balance: number | null = null;
+  try {
+    balance = (await getCreditWallet(user.id)).balance;
+  } catch {
+    /* ignore */
+  }
+  return NextResponse.json({
+    unlocked,
+    session: charge,
+    credits: { balance, songPathCredits: SONG_PATH_CREDITS },
+  });
 }

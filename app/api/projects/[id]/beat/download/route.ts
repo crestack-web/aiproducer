@@ -41,6 +41,7 @@ export async function GET(_req: Request, ctx: Ctx) {
     ? { ok: true }
     : await assertCommercialDownloadAccess(user.id, projectId, {
         email: user.email,
+        scope: "beat",
       });
   if (!access.ok) {
     // Surface beat cost so the UI can offer a direct checkout

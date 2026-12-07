@@ -4,7 +4,8 @@
  */
 import { PLANS, SESSION_PRICE_USD, type PlanId, type BillingInterval } from "@/lib/plans";
 import { createServiceClient } from "@/lib/supabase/server";
-import { fulfillCreditPackagePurchase } from "@/lib/credits/wallet";
+import { fulfillCreditPackagePurchase, spendCredits } from "@/lib/credits/wallet";
+import { SONG_PATH_CREDITS } from "@/lib/credits/catalog";
 
 const API = (process.env.WHOP_API_BASE || "https://api.whop.com/api/v1").replace(/\/$/, "");
 
@@ -165,31 +166,54 @@ export async function fulfillWhopPayment(
     return { ok: true, projectId, beat: true };
   }
 
-  meta.download_unlocked = true;
-  meta.download_unlocked_at = new Date().toISOString();
-  meta.download_plan = plan;
-  if (plan === "creator" || plan === "band" || plan === "pro") {
-    meta.subscription_plan = plan;
-    meta.subscription_interval = interval;
-    try {
-      const { data: prof } = await service.from("profiles").select("metadata").eq("id", project.user_id).maybeSingle();
-      const pm = { ...((prof?.metadata as Record<string, unknown>) || {}) };
-      pm.subscription_plan = plan;
-      pm.subscription_interval = interval;
-      pm.subscription_updated_at = new Date().toISOString();
-      await service.from("profiles").update({ metadata: pm }).eq("id", project.user_id);
-    } catch (e) {
-      console.warn("[whop] profile subscription stamp failed", e);
-    }
+  const isPack = plan === "creator" || plan === "band" || plan === "pro";
+  if (!isPack) {
+    // $4.99 one-time: unlocks this song only.
+    meta.download_unlocked = true;
+    meta.download_unlocked_at = new Date().toISOString();
+    meta.download_plan = plan;
+  } else {
+    // Credit pack: grant credits to the wallet. A pack does not unlock every song;
+    // each song costs SONG_PATH_CREDITS.
+    let grantedOk = false;
     try {
       const granted = await fulfillCreditPackagePurchase({
         userId: String(project.user_id),
         planId: plan,
         reference: payment.id,
       });
+      grantedOk = granted.ok;
       if (!granted.ok) console.warn("[whop] credit grant failed", granted.error);
     } catch (e) {
       console.warn("[whop] credit grant error", e);
+    }
+    meta.credit_pack_purchased = plan;
+    const rawUnlock = metaIn.unlock_song ?? pending.unlock_song;
+    const unlockSong = rawUnlock === true || rawUnlock === "true";
+    const legacyCheckout = rawUnlock === undefined; // opened before per-song credit unlock shipped
+    if (meta.download_unlocked !== true && grantedOk && unlockSong) {
+      const spent = await spendCredits({
+        userId: String(project.user_id),
+        amount: SONG_PATH_CREDITS,
+        idempotencyKey: `song_path:${projectId}`,
+        entryType: "song_path",
+        projectId,
+        note: `Song path unlock (${SONG_PATH_CREDITS} credits) with ${plan} pack`,
+        metadata: { project_id: projectId, via: "pack_checkout" },
+      });
+      if (spent.ok) {
+        meta.download_unlocked = true;
+        meta.download_unlocked_at = new Date().toISOString();
+        meta.download_plan = "credits_song_path";
+        meta.credits_song_path = SONG_PATH_CREDITS;
+      } else {
+        console.warn("[whop] song unlock with pack credits failed", spent.error);
+      }
+    } else if (meta.download_unlocked !== true && legacyCheckout) {
+      // Honour what in-flight checkouts promised before this change.
+      meta.download_unlocked = true;
+      meta.download_unlocked_at = new Date().toISOString();
+      meta.download_plan = plan;
     }
   }
   delete meta.whop_pending;

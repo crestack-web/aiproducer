@@ -52,14 +52,20 @@ async function resolveUserEmail(userId: string): Promise<string | null> {
 }
 
 /**
- * Full commercial license path: allowlisted email, paid session on this project, or active Artist/Band/Record Label.
+ * Full commercial license path. Pricing rule:
+ * - No credit pack: $4.99 one-time per song (session_paid / download_unlocked).
+ * - Credit pack holders: 250 AP Credits per song via /unlock-with-credits (also sets download_unlocked).
+ * - Allowlisted / comped accounts: always open.
+ * Owning a pack does NOT unlock every song; each song is unlocked once.
+ * scope "beat": a $0.50 beat-only purchase unlocks the beat file, never the full song.
  */
 export async function assertCommercialDownloadAccess(
   userId: string,
   projectId: string,
-  opts?: { email?: string | null }
+  opts?: { email?: string | null; scope?: "song" | "beat" }
 ): Promise<CommercialAccess> {
   const service = createServiceClient();
+  const scope = opts?.scope || "song";
 
   const email =
     (opts?.email && String(opts.email).trim().toLowerCase()) ||
@@ -67,7 +73,7 @@ export async function assertCommercialDownloadAccess(
   if (email && freeDownloadEmails().has(email)) {
     return { ok: true, source: "allowlist" };
   }
-  // Hard-granted subscription (e.g. Record Label for owner)
+  // Hard-granted plan (comped accounts)
   if (email && grantedPlanForEmail(email)) {
     return { ok: true, source: "subscription" };
   }
@@ -86,50 +92,13 @@ export async function assertCommercialDownloadAccess(
   if (meta.download_unlocked === true || meta.session_paid === true) {
     return { ok: true, source: "project_unlock" };
   }
-  // Beat-only purchase unlocks the beat file (not the full song session)
-  if (meta.beat_download_unlocked === true) {
+  if (scope === "beat" && meta.beat_download_unlocked === true) {
     return { ok: true, source: "project_unlock" };
-  }
-
-  // Profile-level subscription (Artist / Band)
-  const { data: profile } = await service
-    .from("profiles")
-    .select("id, metadata")
-    .eq("id", userId)
-    .maybeSingle();
-
-  const pMeta = ((profile as { metadata?: Record<string, unknown> } | null)?.metadata ||
-    {}) as Record<string, unknown>;
-  const plan = String(pMeta.subscription_plan || pMeta.plan || "").toLowerCase();
-
-  if (plan === "creator" || plan === "band" || plan === "pro") {
-    const expires = pMeta.subscription_expires_at
-      ? Date.parse(String(pMeta.subscription_expires_at))
-      : null;
-    if (!expires || Number.isNaN(expires) || expires > Date.now()) {
-      return { ok: true, source: "subscription" };
-    }
-  }
-
-  // Any other project unlocked with subscription_plan for this user (legacy)
-  const { data: subProjects } = await service
-    .from("projects")
-    .select("id, metadata")
-    .eq("user_id", userId)
-    .limit(40);
-
-  for (const row of subProjects || []) {
-    const m = (row.metadata || {}) as Record<string, unknown>;
-    const sp = String(m.subscription_plan || "").toLowerCase();
-    if (sp === "creator" || sp === "band" || sp === "pro") {
-      return { ok: true, source: "subscription" };
-    }
   }
 
   return {
     ok: false,
     reason: "payment_required",
-    message:
-      "Unlock this song to download — pay for this session or subscribe to Artist, Band, or Record Label.",
+    message: "Unlock this song to download: 250 AP Credits, or $4.99 one-time.",
   };
 }

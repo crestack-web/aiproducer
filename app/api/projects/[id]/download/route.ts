@@ -5,6 +5,8 @@ import { createServiceClient } from "@/lib/supabase/service";
 import { isStoragePath, resolveAudioUrl, downloadStorageObject, uploadBuffer } from "@/lib/storage";
 import { recordSongDownloadForBeatUnlock } from "@/lib/music-generation/beat-quota";
 import { wavBufferToMp3 } from "@/lib/ap-engine/render/export-wav-mp3";
+import { getCreditWallet } from "@/lib/credits/wallet";
+import { SONG_PATH_CREDITS } from "@/lib/credits/catalog";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -35,11 +37,20 @@ export async function GET(req: Request, ctx: Ctx) {
     email: user.email,
   });
   if (!access.ok) {
+    let creditBalance: number | null = null;
+    try {
+      creditBalance = (await getCreditWallet(user.id)).balance;
+    } catch {
+      /* ignore */
+    }
     return NextResponse.json(
       {
         error: access.message || "Payment required for commercial download",
         code: "PAYMENT_REQUIRED",
         reason: access.reason,
+        creditBalance,
+        songPathCredits: SONG_PATH_CREDITS,
+        canUnlockWithCredits: creditBalance != null && creditBalance >= SONG_PATH_CREDITS,
       },
       { status: 402 }
     );
@@ -67,31 +78,9 @@ export async function GET(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
-  // Download gate: explicit unlock, plan, env open, or project already produced
-  const projectMeta = (project as { metadata?: Record<string, unknown> }).metadata || {};
-  const status = String((project as { status?: string }).status || "").toLowerCase();
-  const produced =
-    status === "produced" ||
-    status === "complete" ||
-    status === "completed" ||
-    projectMeta.has_master === true;
-  const unlocked =
-    projectMeta.download_unlocked === true ||
-    Boolean(projectMeta.subscription_plan) ||
-    process.env.AP_DOWNLOADS_OPEN === "1" ||
-    produced;
-  if (!unlocked) {
-    return NextResponse.json(
-      {
-        error: "Unlock required",
-        code: "PAYWALL",
-        message: "Purchase this song or a plan to download.",
-      },
-      { status: 402 }
-    );
-  }
+  // Access is decided by assertCommercialDownloadAccess above (unlock / credits / comp).
 
-    const kindFilter =
+  const kindFilter =
     kind === "mix" ? ["mix", "preview_mix"] : kind === "preview_mix" ? ["preview_mix"] : ["master"];
 
   const { data: version } = await service

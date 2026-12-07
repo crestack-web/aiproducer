@@ -53,6 +53,8 @@ export function ApPaywall({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sessionQuote, setSessionQuote] = useState<{ baseUsd: number; beatCostUsd: number; totalUsd: number } | null>(null);
+  const [creditInfo, setCreditInfo] = useState<{ balance: number | null; songPathCredits: number } | null>(null);
+  const [creditBusy, setCreditBusy] = useState(false);
 
   // Real one-song price for this project (adds the AP beat cost once the free beat is used).
   useEffect(() => {
@@ -61,7 +63,14 @@ export function ApPaywall({
     fetch(`/api/projects/${projectIdProp}/checkout`)
       .then((r) => (r.ok ? r.json() : null))
       .then((j) => {
-        if (cancelled || !j?.session) return;
+        if (cancelled || !j) return;
+        if (j.credits && typeof j.credits.songPathCredits === "number") {
+          setCreditInfo({
+            balance: typeof j.credits.balance === "number" ? j.credits.balance : null,
+            songPathCredits: j.credits.songPathCredits,
+          });
+        }
+        if (!j.session) return;
         const q = j.session as { baseUsd: number; beatCostUsd: number; totalUsd: number };
         if (Number.isFinite(q.totalUsd)) setSessionQuote(q);
       })
@@ -70,6 +79,17 @@ export function ApPaywall({
       cancelled = true;
     };
   }, [open, showSessionUnlock, projectIdProp]);
+
+  // Pack holder who ran low: lead with topping up, keep $4.99 as the fallback.
+  const songCost = creditInfo?.songPathCredits ?? 250;
+  const knownBalance = creditInfo?.balance ?? creditBalance ?? null;
+  const canUseCredits =
+    showSessionUnlock && !!projectIdProp && knownBalance != null && knownBalance >= songCost;
+  const lowCredits =
+    showSessionUnlock && knownBalance != null && knownBalance > 0 && knownBalance < songCost;
+  useEffect(() => {
+    if (open && lowCredits) setSelected("creator");
+  }, [open, lowCredits]);
 
   useEffect(() => {
     if (open) trackProductEvent("paywall_open", { projectId: projectIdProp || null, returnPath: returnPath || null });
@@ -97,6 +117,33 @@ export function ApPaywall({
     return id;
   }
 
+  async function unlockWithCredits() {
+    if (!projectIdProp) return;
+    trackProductEvent("checkout_start", { plan: "credits_song_path", projectId: projectIdProp });
+    setCreditBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/projects/${projectIdProp}/unlock-with-credits`, {
+        method: "POST",
+        credentials: "same-origin",
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok || !j.ok) {
+        if (j.error === "insufficient_credits") {
+          setCreditInfo({ balance: typeof j.balance === "number" ? j.balance : 0, songPathCredits: songCost });
+          throw new Error("Not enough credits. Top up or pay once below.");
+        }
+        throw new Error(j.error || "Could not unlock with credits");
+      }
+      onUnlocked?.();
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not unlock with credits");
+    } finally {
+      setCreditBusy(false);
+    }
+  }
+
   async function continuePurchase() {
     trackProductEvent("checkout_start", { plan: selected, projectId: projectIdProp || null });
     setBusy(true);
@@ -106,7 +153,12 @@ export function ApPaywall({
       const res = await fetch(`/api/projects/${projectId}/checkout`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ plan: selected, interval, returnPath }),
+        body: JSON.stringify({
+          plan: selected,
+          interval,
+          returnPath,
+          unlockSong: showSessionUnlock && !!projectIdProp,
+        }),
       });
       const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j.error || "Checkout failed");
@@ -225,7 +277,7 @@ export function ApPaywall({
           </button>
         </div>
 
-        {creditBalance != null && (
+        {knownBalance != null && (
           <div
             style={{
               marginTop: 16,
@@ -241,9 +293,48 @@ export function ApPaywall({
             <span style={{ fontSize: 13, color: muted }}>Your balance</span>
             <span style={{ fontSize: 15, fontWeight: 650, display: "inline-flex", alignItems: "center", gap: 8 }}>
               <span aria-hidden style={{ width: 7, height: 7, borderRadius: 99, background: accent }} />
-              {creditBalance.toLocaleString()} credits
+              {knownBalance.toLocaleString()} credits
             </span>
           </div>
+        )}
+
+        {canUseCredits && (
+          <div style={{ marginTop: 12 }}>
+            <button
+              type="button"
+              disabled={creditBusy}
+              onClick={() => void unlockWithCredits()}
+              style={{
+                width: "100%",
+                padding: "15px 18px",
+                border: "none",
+                borderRadius: 14,
+                fontWeight: 650,
+                fontSize: 16,
+                fontFamily: FONT,
+                cursor: creditBusy ? "wait" : "pointer",
+                color: "#111113",
+                background: accent,
+                opacity: creditBusy ? 0.7 : 1,
+              }}
+            >
+              {creditBusy ? "Unlocking…" : `Unlock for ${songCost} credits`}
+            </button>
+            <p style={{ textAlign: "center", fontSize: 12, color: muted, margin: "8px 0 0" }}>
+              {`${(knownBalance! - songCost).toLocaleString()} credits left after this song`}
+            </p>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, margin: "16px 0 4px", color: muted, fontSize: 12 }}>
+              <span style={{ flex: 1, height: 1, background: line }} />
+              <span>or pay another way</span>
+              <span style={{ flex: 1, height: 1, background: line }} />
+            </div>
+          </div>
+        )}
+
+        {lowCredits && (
+          <p style={{ fontSize: 13, color: muted, margin: "12px 0 0", lineHeight: 1.45 }}>
+            {`A song needs ${songCost} credits. Top up with a pack, or pay once for this song.`}
+          </p>
         )}
 
         {PLANS.some((p) => p.priceUsdYear) ? (
@@ -397,8 +488,9 @@ export function ApPaywall({
             fontSize: 16,
             fontFamily: FONT,
             cursor: busy ? "wait" : "pointer",
-            color: "#111113",
-            background: accent,
+            color: canUseCredits ? text : "#111113",
+            background: canUseCredits ? "transparent" : accent,
+            boxShadow: canUseCredits ? `inset 0 0 0 1.5px ${line}` : "none",
             opacity: busy ? 0.7 : 1,
           }}
         >
