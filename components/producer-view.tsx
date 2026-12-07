@@ -5766,7 +5766,7 @@ export function ProducerView({
       setEditMsg(
         aj.already
           ? "Your tracks are already set up"
-          : `Plan ready: ${Number(aj.created) || 0} empty tracks. Pick one and press Record.`
+          : `Plan ready: ${Number(aj.created) || 0} ${Number(aj.created) === 1 ? "track" : "tracks"}. Start with Lead vocal and press Record.`
       )
       onLayersChanged?.();
     } catch (e) {
@@ -5798,7 +5798,7 @@ export function ProducerView({
       setEditMsg(
         aj.already
           ? "Your tracks are already set up"
-          : `Plan ready: ${Number(aj.created) || 0} empty tracks. Pick one and press Record.`
+          : `Plan ready: ${Number(aj.created) || 0} ${Number(aj.created) === 1 ? "track" : "tracks"}. Start with Lead vocal and press Record.`
       );
       onLayersChanged?.();
     } catch (e) {

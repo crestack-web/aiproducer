@@ -6,6 +6,7 @@ import { listenToBeat } from "@/lib/beat-listen";
 import { MIN_SECTION_MS } from "@/lib/song-form";
 import { planProduction, toDbTaskType } from "@/lib/production-planner";
 import { enhanceBlueprintWithMistral, isMistralConfigured } from "@/lib/ai/mistral-producer";
+import { compactConsolePlan, type ConsolePlanSection, type ConsolePlanSourceTask } from "@/lib/console-plan-compact";
 
 export const maxDuration = 60;
 
@@ -48,11 +49,13 @@ async function insertParts(supabase: any, rows: Record<string, unknown>[]) {
 
 /**
  * POST — build a recording plan inside Console.
- * Creates empty, Console-owned tracks (one per planned part) with the plan's guidance,
- * so the artist can select a track and record straight into it.
- * Uses the same planner as Booth (planProduction + optional Mistral). Never touches
- * Booth-owned parts and never runs if Console already has parts (unless they are all empty
- * plan parts and ?replace=1 is passed).
+ * Creates at most three empty, Console-owned tracks (Lead vocal, Chorus double, Ad-libs)
+ * that span the song, with the plan's per-section guidance kept on the lead track. The
+ * section-level plan (same planner as Booth + optional Mistral) is compacted with
+ * compactConsolePlan so artists aren't handed 20+ lanes.
+ * Never touches Booth-owned parts. Never runs if Console already has parts, unless every
+ * Console part is an empty plan part and ?replace=1 is passed (then those are retired and
+ * the compact plan is built).
  */
 export async function POST(req: Request, ctx: Ctx) {
   const { id: projectId } = await ctx.params;
@@ -83,8 +86,80 @@ export async function POST(req: Request, ctx: Ctx) {
     return st !== "skipped" && st !== "cancelled" && t.active !== false;
   });
   if (consoleParts.length > 0) {
-    return NextResponse.json({ already: true, created: 0, tasks: consoleParts });
+    const replace = new URL(req.url).searchParams.get("replace") === "1";
+    if (!replace) {
+      return NextResponse.json({ already: true, created: 0, tasks: consoleParts });
+    }
+    // Only empty AP plan parts may be replaced; anything recorded or made by hand stays.
+    const ids = consoleParts.map((t) => t.id);
+    const { data: withTakes } = await supabase
+      .from("recordings")
+      .select("task_id")
+      .in("task_id", ids)
+      .limit(1000);
+    const recorded = new Set(((withTakes || []) as Array<{ task_id: string }>).map((r) => r.task_id));
+    const isPlanPart = (t: Row) => {
+      const meta = (t.metadata && typeof t.metadata === "object" ? t.metadata : {}) as Record<string, unknown>;
+      return meta.console_plan === true || Boolean(meta.from_booth_task_id);
+    };
+    const emptyPlanParts = consoleParts.filter((t) => !recorded.has(t.id) && isPlanPart(t));
+    if (emptyPlanParts.length !== consoleParts.length) {
+      return NextResponse.json(
+        {
+          already: true,
+          created: 0,
+          tasks: consoleParts,
+          error: "Some tracks already have recordings or were added by you, so the plan was left as is.",
+        },
+        { status: 409 }
+      );
+    }
+    const { error: retireErr } = await supabase
+      .from("recording_tasks")
+      .update({ status: "skipped", active: false })
+      .in(
+        "id",
+        emptyPlanParts.map((t) => t.id)
+      );
+    if (retireErr) return NextResponse.json({ error: retireErr.message }, { status: 500 });
   }
+
+  const { data: sectionRows } = await supabase
+    .from("song_sections")
+    .select("*")
+    .eq("project_id", projectId)
+    .order("order_index", { ascending: true });
+  const knownSections = ((sectionRows || []) as Array<Record<string, unknown>>).map((s) => ({
+    id: (s.id as string) ?? null,
+    type: String(s.type || ""),
+    label: String(s.label || ""),
+    start_ms: Number(s.start_ms) || 0,
+    end_ms: Number(s.end_ms) || 0,
+    order_index: Number(s.order_index) || 0,
+  })) as ConsolePlanSection[];
+
+  const toRows = (
+    parts: ReturnType<typeof compactConsolePlan>,
+    extraMeta: Record<string, unknown>
+  ): Record<string, unknown>[] =>
+    parts.map((p) => ({
+      project_id: projectId,
+      section_id: p.section_id,
+      type: p.type,
+      title: p.title,
+      instruction: p.instruction,
+      reason: p.reason,
+      start_ms: Math.max(0, Math.round(p.start_ms)),
+      end_ms: Math.max(Math.round(p.start_ms) + 1000, Math.round(p.end_ms)),
+      required: p.required,
+      priority: p.priority,
+      status: "pending",
+      active: true,
+      selected_in_plan: true,
+      plan_source: "console",
+      recommendation: p.required ? "recommended" : "optional",
+      metadata: { ...p.metadata, ...extraMeta, plan_source: "console", console_plan: true, compact_plan: true },
+    }));
 
   // 1) A Booth plan already exists (made before the hand-off): bring its parts over as empty tracks.
   const boothPlan = tasks.filter((t) => {
@@ -97,25 +172,15 @@ export async function POST(req: Request, ctx: Ctx) {
   let source: "booth_plan" | "planner" = "planner";
   if (boothPlan.length > 0) {
     source = "booth_plan";
-    rows = boothPlan.map((t) => {
-      const meta = (t.metadata && typeof t.metadata === "object" ? t.metadata : {}) as Record<string, unknown>;
-      return {
-        project_id: projectId,
-        section_id: t.section_id ?? null,
-        type: t.type || "lead",
-        title: t.title || null,
-        instruction: t.instruction || null,
-        reason: t.reason || null,
-        start_ms: t.start_ms ?? 0,
-        end_ms: t.end_ms ?? (Number(t.start_ms) || 0) + 8000,
-        required: Boolean(t.required),
-        priority: t.priority ?? 0,
-        status: "pending",
-        active: true,
-        selected_in_plan: true,
-        plan_source: "console",
-        metadata: { ...meta, plan_source: "console", console_plan: true, from_booth_task_id: t.id },
-      };
+    const boothTasks: ConsolePlanSourceTask[] = boothPlan.map((t) => ({
+      type: String(t.type || "lead"),
+      title: t.title ?? null,
+      instruction: t.instruction ?? null,
+      start_ms: Number(t.start_ms) || 0,
+      end_ms: Number(t.end_ms) || (Number(t.start_ms) || 0) + 8000,
+    }));
+    rows = toRows(compactConsolePlan({ tasks: boothTasks, sections: knownSections }), {
+      from_booth_task_ids: boothPlan.map((t) => t.id),
     });
   } else {
     // 2) No plan yet: build one from the beat, same engine as Booth.
@@ -136,13 +201,7 @@ export async function POST(req: Request, ctx: Ctx) {
           ? heard.durationMs
           : 180_000;
 
-    const { data: existingSections } = await supabase
-      .from("song_sections")
-      .select("*")
-      .eq("project_id", projectId)
-      .order("order_index", { ascending: true });
-
-    let sections = (existingSections || []) as Array<{
+    let sections = (sectionRows || []) as Array<{
       id?: string;
       type: string;
       label: string;
@@ -211,31 +270,29 @@ export async function POST(req: Request, ctx: Ctx) {
         /* deterministic plan is fine */
       }
     }
-    rows = production.tasks.map((t) => ({
-      project_id: projectId,
-      section_id: byOrder.get(t.section_order)?.id ?? null,
-      type: toDbTaskType(t.type),
-      title: t.title,
-      instruction: t.instruction,
-      reason: t.reason,
-      start_ms: t.start_ms,
-      end_ms: t.end_ms,
-      required: Boolean(t.required),
-      priority: t.priority,
-      status: "pending",
-      active: true,
-      selected_in_plan: true,
-      plan_source: "console",
-      recommendation: t.required ? "recommended" : "optional",
-      metadata: {
-        ...t.metadata,
-        plan_source: "console",
-        console_plan: true,
-        section_label: t.section_label,
-        section_type: t.section_type,
-        production_type: t.type,
-      },
+    const planSections: ConsolePlanSection[] = sections.map((s) => ({
+      id: s.id ?? byOrder.get(s.order_index)?.id ?? null,
+      type: s.type,
+      label: s.label,
+      start_ms: Number(s.start_ms) || 0,
+      end_ms: Number(s.end_ms) || 0,
+      order_index: s.order_index,
     }));
+    rows = toRows(
+      compactConsolePlan({
+        tasks: production.tasks.map((t) => ({
+          type: toDbTaskType(t.type),
+          title: t.title,
+          instruction: t.instruction,
+          start_ms: t.start_ms,
+          end_ms: t.end_ms,
+          section_label: t.section_label,
+          section_type: t.section_type,
+        })),
+        sections: planSections,
+      }),
+      { planned_parts: production.tasks.length }
+    );
   }
 
   if (rows.length === 0) return NextResponse.json({ error: "The plan came back empty" }, { status: 500 });
