@@ -42,7 +42,48 @@ export async function runInternalApProduceJob(opts: {
           : {}),
         ...(stage === "failed" && extra?.error ? { error: String(extra.error) } : {}),
       })
-      .eq("id", jobId);
+      .eq("id", jobId)
+      // Never resurrect a job the artist cancelled or a newer Produce superseded.
+      .in("status", ["queued", "processing"]);
+  };
+
+  /** True while this job is still the live run (not cancelled / superseded / failed elsewhere). */
+  const stillActive = async (): Promise<boolean> => {
+    const { data: j } = await supabase
+      .from("jobs")
+      .select("status, output_data")
+      .eq("id", jobId)
+      .maybeSingle();
+    if (!j) return false;
+    const st = String(j.status || "").toLowerCase();
+    if (st !== "processing" && st !== "queued") return false;
+    const o =
+      j.output_data && typeof j.output_data === "object"
+        ? (j.output_data as Record<string, unknown>)
+        : {};
+    return o.cancelled !== true && o.superseded !== true;
+  };
+
+  /** Move the project out of "processing" only if no newer Produce owns it. */
+  const restoreProjectIfOwner = async () => {
+    const { data: newer } = await supabase
+      .from("jobs")
+      .select("id")
+      .eq("project_id", projectId)
+      .eq("type", "PRODUCE_SONG")
+      .in("status", ["queued", "processing"])
+      .neq("id", jobId)
+      .limit(1);
+    if (newer && newer.length) return;
+    const { count: masters } = await supabase
+      .from("audio_versions")
+      .select("id", { count: "exact", head: true })
+      .eq("project_id", projectId)
+      .eq("kind", "master");
+    await supabase
+      .from("projects")
+      .update({ status: (masters || 0) > 0 ? "complete" : "recording" })
+      .eq("id", projectId);
   };
 
   const report = async (stage: ApStage) => {
@@ -84,7 +125,7 @@ export async function runInternalApProduceJob(opts: {
         error: "Beat validation failed — add a beat before Produce.",
         beatDiag,
       });
-      await supabase.from("projects").update({ status: "recording" }).eq("id", projectId);
+      await restoreProjectIfOwner();
       return { complete: false, error: "Beat validation failed" };
     }
     const beat = resolvedBeat;
@@ -151,7 +192,7 @@ export async function runInternalApProduceJob(opts: {
         error: errorMsg,
         vocalDiag,
       });
-      await supabase.from("projects").update({ status: "recording" }).eq("id", projectId);
+      await restoreProjectIfOwner();
       return { complete: false, error: errorMsg };
     }
 
@@ -212,7 +253,7 @@ export async function runInternalApProduceJob(opts: {
     if (!phased.complete) {
       if (phased.error) {
         console.error("[ap-tick] full engine error", phased.error);
-        await supabase.from("projects").update({ status: "recording" }).eq("id", projectId);
+        await restoreProjectIfOwner();
         return { complete: false, error: phased.error };
       }
       // Checkpoint saved — next worker poll resumes full engine.
@@ -224,6 +265,16 @@ export async function runInternalApProduceJob(opts: {
       ...metaExtra,
       ...(phased.metaExtra || {}),
     };
+
+    // Cancelled or superseded while rendering: don't publish a version, count it toward the
+    // free produces, or flip the job back to complete.
+    if (!(await stillActive())) {
+      console.info(
+        "[ap-tick] job no longer active at export; skipping catalog + completion",
+        JSON.stringify({ jobId, projectId })
+      );
+      return { complete: false, error: "Produce was cancelled or replaced by a newer run" };
+    }
 
     // Catalog writes are best-effort — never fail a successful export over a songs row.
     // Every produce is its own song version: "<project title> V<n>" (n per project, produce order).
@@ -283,8 +334,18 @@ export async function runInternalApProduceJob(opts: {
       if (avErr) console.warn("[ap-tick] audio_versions insert skipped", avErr.message || avErr);
     }
 
-    // Always mark complete after successful phased export (master is on R2)
-    const { error: completeErr } = await supabase
+    // Always mark complete after successful phased export (master is on R2).
+    // Merge (don't replace) output_data, and only complete a still-live job.
+    const { data: prevJob } = await supabase
+      .from("jobs")
+      .select("output_data")
+      .eq("id", jobId)
+      .maybeSingle();
+    const prevOut =
+      prevJob?.output_data && typeof prevJob.output_data === "object"
+        ? (prevJob.output_data as Record<string, unknown>)
+        : {};
+    const { data: completedRows, error: completeErr } = await supabase
       .from("jobs")
       .update({
         status: "complete",
@@ -292,6 +353,7 @@ export async function runInternalApProduceJob(opts: {
         progress: 100,
         error: null,
         output_data: {
+          ...prevOut,
           mode: "ap",
           provider: "ap-internal",
           engineVersion,
@@ -306,7 +368,16 @@ export async function runInternalApProduceJob(opts: {
         },
         completed_at: new Date().toISOString(),
       })
-      .eq("id", jobId);
+      .eq("id", jobId)
+      .in("status", ["queued", "processing"])
+      .select("id");
+    if (!completeErr && (!completedRows || completedRows.length === 0)) {
+      console.warn(
+        "[ap-tick] job was cancelled/superseded during export; not marking complete",
+        JSON.stringify({ jobId, projectId })
+      );
+      return { complete: false, error: "Produce was cancelled or replaced by a newer run" };
+    }
     if (completeErr) {
       console.error("[ap-tick] failed to mark job complete", completeErr);
       await patch("failed", 100, {
@@ -332,7 +403,7 @@ export async function runInternalApProduceJob(opts: {
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     await patch("failed", 100, { error: msg });
-    await supabase.from("projects").update({ status: "recording" }).eq("id", projectId);
+    await restoreProjectIfOwner();
     return { complete: false, error: msg };
   }
 }

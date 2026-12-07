@@ -53,7 +53,51 @@ function log(event: string, extra?: Record<string, unknown>) {
   console.log(JSON.stringify(line));
 }
 
+/** Job this worker is currently running (for graceful shutdown hand-back). */
+let currentJobId: string | null = null;
+
+/**
+ * After the worker stops a job (ceiling / max rounds), put the project back where the
+ * artist left it so a reload doesn't land on a "producing" screen with nothing running.
+ */
+async function restoreProjectAfterStop(jobId: string): Promise<void> {
+  try {
+    const supabase = createServiceClient();
+    const { data: job } = await supabase.from("jobs").select("project_id").eq("id", jobId).maybeSingle();
+    const projectId = job?.project_id as string | undefined;
+    if (!projectId) return;
+    const { data: live } = await supabase
+      .from("jobs")
+      .select("id")
+      .eq("project_id", projectId)
+      .eq("type", "PRODUCE_SONG")
+      .in("status", ["queued", "processing"])
+      .limit(1);
+    if (live && live.length) return;
+    const { count: masters } = await supabase
+      .from("audio_versions")
+      .select("id", { count: "exact", head: true })
+      .eq("project_id", projectId)
+      .eq("kind", "master");
+    await supabase
+      .from("projects")
+      .update({ status: (masters || 0) > 0 ? "complete" : "recording" })
+      .eq("id", projectId);
+  } catch (err) {
+    log("PROJECT_RESTORE_ERROR", { jobId, error: err instanceof Error ? err.message : String(err) });
+  }
+}
+
 async function processJob(jobId: string): Promise<void> {
+  currentJobId = jobId;
+  try {
+    await processJobInner(jobId);
+  } finally {
+    currentJobId = null;
+  }
+}
+
+async function processJobInner(jobId: string): Promise<void> {
   log("JOB_CLAIMED", { jobId, tickMs: TICK_MS, jobCeilingMs: JOB_CEILING_MS });
   const supabase = createServiceClient();
   const maxRounds = Number(process.env.WORKER_MAX_ROUNDS || 60);
@@ -100,6 +144,7 @@ async function processJob(jobId: string): Promise<void> {
         })
         .eq("id", jobId)
         .in("status", ["queued", "processing"]);
+      await restoreProjectAfterStop(jobId);
       return;
     }
 
@@ -161,6 +206,7 @@ async function processJob(jobId: string): Promise<void> {
     })
     .eq("id", jobId)
     .in("status", ["queued", "processing"]);
+  await restoreProjectAfterStop(jobId);
 }
 
 function sleep(ms: number) {
@@ -207,14 +253,36 @@ async function loop() {
   }
 }
 
-process.on("SIGTERM", () => {
-  log("WORKER_SIGTERM");
+/**
+ * On shutdown (deploy / restart), hand the running job back to the queue instead of leaving it
+ * "processing" until the stale lock expires (~25 min of a frozen progress bar for the artist).
+ * ap_checkpoint stays in output_data, so the next worker resumes from the last checkpoint.
+ */
+let shuttingDown = false;
+async function shutdown(signal: "SIGTERM" | "SIGINT") {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  log(signal === "SIGTERM" ? "WORKER_SIGTERM" : "WORKER_SIGINT", { currentJobId });
+  const jobId = currentJobId;
+  if (jobId) {
+    try {
+      const supabase = createServiceClient();
+      const requeue = supabase
+        .from("jobs")
+        .update({ status: "queued", stage: "queued" })
+        .eq("id", jobId)
+        .eq("status", "processing")
+        .then(() => undefined);
+      await Promise.race([requeue, sleep(4000)]);
+      log("JOB_REQUEUED_ON_SHUTDOWN", { jobId });
+    } catch (err) {
+      log("JOB_REQUEUE_ERROR", { jobId, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
   process.exit(0);
-});
-process.on("SIGINT", () => {
-  log("WORKER_SIGINT");
-  process.exit(0);
-});
+}
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+process.on("SIGINT", () => void shutdown("SIGINT"));
 
 loop().catch((err) => {
   log("WORKER_FATAL", { error: err instanceof Error ? err.message : String(err) });

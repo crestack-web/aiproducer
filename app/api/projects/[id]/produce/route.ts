@@ -176,6 +176,29 @@ export async function POST(req: Request, ctx: Ctx) {
       );
     }
 
+    // Persist the credit charge on the job so reconcileProduceRefunds can refund it if the
+    // job later fails, is cancelled, or is superseded (previously never written = never refunded).
+    if (charge) {
+      try {
+        const { data: jr } = await service
+          .from("jobs")
+          .select("input_data")
+          .eq("id", result.job_id)
+          .maybeSingle();
+        const prevInput =
+          jr?.input_data && typeof jr.input_data === "object"
+            ? (jr.input_data as Record<string, unknown>)
+            : {};
+        const { error: chErr } = await service
+          .from("jobs")
+          .update({ input_data: { ...prevInput, credit_charge: charge } })
+          .eq("id", result.job_id);
+        if (chErr) console.error("[produce] could not record credit charge on job", chErr.message);
+      } catch (e) {
+        console.error("[produce] could not record credit charge on job", e);
+      }
+    }
+
     console.info(
       "[produce] enqueued",
       JSON.stringify({
@@ -187,7 +210,7 @@ export async function POST(req: Request, ctx: Ctx) {
       })
     );
 
-    return NextResponse.json(
+    const res = NextResponse.json(
       {
         jobId: result.job_id,
         job_id: result.job_id,
@@ -208,6 +231,11 @@ export async function POST(req: Request, ctx: Ctx) {
       },
       { status: 202 }
     );
+    // One confirmation = one charge: clear the confirm cookie so the next paid tap asks again.
+    if (charge) {
+      res.cookies.set(`ap_produce_confirm_${projectId}`, "", { path: "/", maxAge: 0 });
+    }
+    return res;
   } catch (e) {
     const message = e instanceof Error ? e.message : "Produce failed";
     await refundCharge("produce could not start");

@@ -237,6 +237,12 @@ export async function enqueueProduceSong(
     }
   }
 
+  // Readiness first: a Produce tap that can't start must never kill the run already in flight.
+  const ready = await checkProjectProduceReady(projectId);
+  if (!ready.canProduce) {
+    throw new Error(ready.reason || "Record at least one selected part before producing.");
+  }
+
   // force, or stale inflight: cancel ALL queued/processing produce jobs for this project
   if (inflight && inflight.length > 0) {
     for (const job of inflight) {
@@ -272,11 +278,6 @@ export async function enqueueProduceSong(
         .eq("id", job.id)
         .in("status", ["queued", "processing"]);
     }
-  }
-
-  const ready = await checkProjectProduceReady(projectId);
-  if (!ready.canProduce) {
-    throw new Error(ready.reason || "Record at least one selected part before producing.");
   }
 
   const { count: priorCount } = await supabase
