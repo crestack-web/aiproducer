@@ -158,34 +158,18 @@ export function AppShell({
     window.addEventListener("studio-tour-start", onStart);
     return () => window.removeEventListener("studio-tour-start", onStart);
   }, [tour.start]);
-  const [softTab, setSoftTab] = useState<AppNavKey | null>(null);
   const [pendingNav, setPendingNav] = useState<AppNavKey | "booth" | "console" | null>(null);
-  // Prefer soft tab (instant bottom-nav) then URL
-  const search =
-    typeof window !== "undefined"
-      ? window.location.search
-      : "";
-  const current = softTab || resolveActive(pathname, search, active);
+  const search = typeof window !== "undefined" ? window.location.search : "";
+  const current = resolveActive(pathname, search, active);
   const visual = pendingNav || current;
 
   useEffect(() => {
-    function onShellTab(e: Event) {
-      const tabKey = (e as CustomEvent<{ tab?: AppNavKey }>).detail?.tab;
-      if (tabKey === "home" || tabKey === "library" || tabKey === "profile" || tabKey === "studio") {
-        setSoftTab(tabKey);
-        setPendingNav(null);
-      }
+    function onShellTab() {
+      setPendingNav(null);
     }
     window.addEventListener("ap-shell-tab", onShellTab);
     return () => window.removeEventListener("ap-shell-tab", onShellTab);
   }, []);
-
-  // Clear soft tab when leaving /app shell routes
-  useEffect(() => {
-    if (!(pathname === "/app" || pathname === "/app/")) {
-      setSoftTab(null);
-    }
-  }, [pathname]);
 
   // Clear optimistic highlight when the URL catches up
   useEffect(() => {
@@ -244,28 +228,14 @@ export function AppShell({
 
       setPendingNav(key);
 
-      // Soft tab switch inside /app — no Next.js route work, instant UI
+      // Paint the selected tab immediately, then let Next own the single URL update.
+      // Writing history directly as well used to race the router and leave stale tabs on refresh/back.
       if (onAppShell && (key === "home" || key === "library" || key === "profile")) {
         const url =
           key === "home" ? "/app" : key === "library" ? "/app?tab=library" : "/app?tab=profile";
-        try {
-          window.history.replaceState(
-            { ...(window.history.state || {}), as: url, apTab: key },
-            "",
-            url
-          );
-        } catch {
-          /* ignore */
-        }
-        setSoftTab(key);
         window.dispatchEvent(new CustomEvent("ap-shell-tab", { detail: { tab: key } }));
-        // Background URL sync — do not block UI
         startTransition(() => {
-          try {
-            router.replace(url, { scroll: false });
-          } catch {
-            /* ignore */
-          }
+          router.replace(url, { scroll: false });
         });
         return;
       }
