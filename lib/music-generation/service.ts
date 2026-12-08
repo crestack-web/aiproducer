@@ -1,4 +1,5 @@
 import { createServiceClient } from "@/lib/supabase/server";
+import { spendCredits } from "@/lib/credits/wallet";
 import { beatPath, uploadBuffer } from "@/lib/storage";
 import { buildInstrumentalPrompt } from "./provider";
 import type { MusicGenerationProvider } from "./provider";
@@ -298,6 +299,28 @@ export async function enqueueMusicGeneration(
         .eq("user_id", req.userId);
     } catch {
       /* ignore */
+    }
+  }
+
+  // Beats beyond the free allowance are paid with credits, charged once per generation.
+  if (!quotaSnap.isPaid && quotaSnap.billableGeneration && !req.skipQuotaCheck) {
+    const beatCost = Math.max(1, Math.floor(Number(process.env.BEAT_CREDIT_COST || 10)));
+    const spent = await spendCredits({
+      userId: req.userId,
+      amount: beatCost,
+      idempotencyKey: `beat-charge:${idem}`,
+      entryType: "beat",
+      projectId: req.projectId,
+      note: `Beat generation (${beatCost} credits)`,
+    });
+    if (!spent.ok) {
+      throw new MusicGenerationError(
+        "LIMIT_EXCEEDED",
+        spent.error === "insufficient_credits"
+          ? `Not enough credits for a new beat (${beatCost} needed, balance ${spent.balance ?? 0}).`
+          : "Could not charge credits for this beat. Please try again.",
+        { details: { code: "BEAT_NEEDS_CREDITS", needsCredits: true, cost: beatCost, balance: spent.balance ?? 0 } }
+      );
     }
   }
 
@@ -877,3 +900,4 @@ export async function getMusicGenerationJob(jobId: string, userId: string) {
 }
 
 export { publicErrorMessage, sanitizeClientErrorMessage, publicBeatLimitMessage, MusicGenerationError };
+
