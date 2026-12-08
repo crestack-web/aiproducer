@@ -49,6 +49,12 @@
  .ap-console-position{order:-1;flex:0 0 auto;min-width:0!important;padding:4px 8px!important;box-sizing:border-box}
  .ap-console-secondary{display:none!important}
  .ap-console-header>button[aria-label="Record vocal"],.ap-console-header>button[aria-label="Stop recording"]{width:36px!important;min-width:36px!important}
+ /* Menu open: the row collapses to the position readout + ⋯, plus stop while recording. */
+ .ap-console-header--menu{overflow:hidden!important}
+ .ap-console-header--menu>*{display:none!important}
+ .ap-console-header--menu>.ap-console-position{display:block!important}
+ .ap-console-header--menu>button[aria-label="More tools"]{display:inline-flex!important}
+ .ap-console-header--menu>button[aria-label="Stop recording"]{display:inline-flex!important}
 }
 
 /* Desktop Console header: controls keep their size; only the song title flexes. */
