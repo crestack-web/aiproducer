@@ -8,6 +8,7 @@ import { normalizeToInternalPcm } from "@/lib/ap-engine/ingestion/normalize";
 import { generateStack, type StackMode } from "@/lib/ap-engine/fullness";
 import { resolvePlacementStartMs } from "@/lib/audio/session-timeline";
 import { resolveChoirProvider } from "@/lib/choir";
+import { consoleOwnedTaskFields } from "@/lib/edit-ownership";
 import type {
   ChoirArrangement,
   ChoirBalance,
@@ -812,7 +813,9 @@ export async function POST(req: Request, ctx: Ctx) {
       start_ms: startMs,
       end_ms: endMs,
       priority: 0,
-      metadata: {
+      // Console filters out Booth-owned tasks. Mark both the column and metadata
+      // fallback so newly created choir layers survive the soft refresh.
+      ...consoleOwnedTaskFields({
         choir_source_task_id: taskId,
         choir_source_recording_id: rec?.id ?? null,
         choir_role: v.role,
@@ -828,7 +831,7 @@ export async function POST(req: Request, ctx: Ctx) {
           (task.section_type as string) ||
           (srcMeta.section_label as string) ||
           null,
-      },
+      }),
     };
     if (task.section_id) taskRow.section_id = task.section_id;
 

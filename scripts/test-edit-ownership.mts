@@ -7,6 +7,7 @@ import {
   canAiPlanRun,
   canAiPlanTouch,
   canConsoleTouch,
+  consoleOwnedTaskFields,
   filterAiTouchable,
   normalizeEditMode,
   partOwner,
@@ -63,6 +64,13 @@ test("a plan refresh over a mixed song keeps every Console part out", () => {
 test("unknown edit_mode values fall back to booth", () => {
   assert.equal(normalizeEditMode("CONSOLE"), "console");
   assert.equal(normalizeEditMode("whatever"), "booth");
+});
+
+test("Console-generated choir tasks stay visible through both ownership fallbacks", () => {
+  const fields = consoleOwnedTaskFields({ generated_by: "ap_choir" });
+  assert.equal(partOwner(fields.plan_source), "console");
+  assert.equal(partOwner(fields.metadata.plan_source), "console");
+  assert.equal(fields.metadata.generated_by, "ap_choir");
 });
 
 console.log(`\n${n} edit-ownership tests passed`);

@@ -34,6 +34,20 @@ export function isConsoleOwned(planSource: unknown): boolean {
   return partOwner(planSource) === "console";
 }
 
+/**
+ * Mark tasks created by Console in both ownership locations. The metadata fallback
+ * keeps them visible on databases that predate the plan_source column.
+ */
+export function consoleOwnedTaskFields(metadata: Record<string, unknown> = {}): {
+  plan_source: "console";
+  metadata: Record<string, unknown>;
+} {
+  return {
+    plan_source: "console",
+    metadata: { ...metadata, plan_source: "console" },
+  };
+}
+
 /** Read a task's plan_source from the column, falling back to metadata. */
 export function taskPlanSource(task: {
   plan_source?: string | null;
