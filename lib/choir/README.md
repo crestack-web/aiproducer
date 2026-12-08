@@ -48,3 +48,9 @@ KITS_VOICE_BASS=...
 - EL STS alone → **same melody**, different timbres (real multi-singer doubles).
 - **Musical intervals** require Kits `pitchShift` (or a future Controlla choir API).
 - Without either key → local DSP stack, clearly flagged non-AI.
+
+## Single-vocal quality safeguards
+
+- Choir presets use unison voice conversion, not fixed chromatic thirds/fifths. A static interval is not a chord-aware harmony and may clash with the song. Harmony intensity controls ensemble density, not invented harmony notes.
+- Local ensemble voices use bounded, coherent mono timing/pitch drift with per-singer tone and breath variation. Console pan places each singer once; no independent L/R delays or granular resampling in unison stacks.
+- This remains an ensemble derived from one performance, not a replacement for independently sung SATB parts. Naturalness depends on the dry source and configured singing-voice models.

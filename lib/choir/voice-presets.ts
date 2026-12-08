@@ -112,7 +112,7 @@ export function resolveSectionSpecs(opts: {
       add({
         role: "soprano",
         label: "Soprano",
-        pitchShift: harm >= 2 ? 4 : 0, // ~major third when moderate+
+        pitchShift: 0, // No chord-aware melody: a fixed major third can clash.
         pan: -0.55,
         gainDb: -16,
         voiceEnvKey: "KITS_VOICE_SOPRANO",
@@ -121,7 +121,7 @@ export function resolveSectionSpecs(opts: {
       add({
         role: "alto",
         label: "Alto",
-        pitchShift: harm >= 3 ? 3 : 0,
+        pitchShift: 0,
         pan: -0.25,
         gainDb: -15.5,
         voiceEnvKey: "KITS_VOICE_ALTO",
@@ -132,7 +132,7 @@ export function resolveSectionSpecs(opts: {
       add({
         role: "tenor",
         label: "Tenor",
-        pitchShift: harm >= 2 ? -5 : 0,
+        pitchShift: 0,
         pan: 0.3,
         gainDb: -15.5,
         voiceEnvKey: "KITS_VOICE_TENOR",
@@ -141,7 +141,7 @@ export function resolveSectionSpecs(opts: {
       add({
         role: "bass",
         label: "Bass",
-        pitchShift: harm >= 2 ? -12 : 0, // octave down when moderate+
+        pitchShift: 0, // Preserve sung register; conversion supplies timbre.
         pan: 0.55,
         gainDb: -16.5,
         voiceEnvKey: "KITS_VOICE_BASS",
@@ -163,7 +163,7 @@ export function resolveSectionSpecs(opts: {
       add({
         role: "soprano",
         label: "Soprano · high",
-        pitchShift: 7,
+        pitchShift: 0,
         pan: -0.7,
         gainDb: -17,
         voiceEnvKey: "KITS_VOICE_SOPRANO",

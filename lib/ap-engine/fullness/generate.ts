@@ -35,32 +35,6 @@ function delayPcm(pcm: PcmStereo, delaySamples: number): PcmStereo {
 }
 
 /**
- * Independent L/R fractional delay — decorrelates the copy so it stops
- * phase-locking with the lead (the main “one person, two tracks” tell).
- */
-function delayPcmStereoSplit(
-  pcm: PcmStereo,
-  delayL: number,
-  delayR: number
-): PcmStereo {
-  const n = pcm.left.length;
-  const left = new Float32Array(n);
-  const right = new Float32Array(n);
-  const read = (ch: Float32Array, src: number): number => {
-    if (src < 0) return 0;
-    if (src >= n - 1) return ch[n - 1] || 0;
-    const i0 = Math.floor(src);
-    const f = src - i0;
-    return (ch[i0] || 0) * (1 - f) + (ch[Math.min(n - 1, i0 + 1)] || 0) * f;
-  };
-  for (let i = 0; i < n; i++) {
-    left[i] = read(pcm.left, i - delayL);
-    right[i] = read(pcm.right, i - delayR);
-  }
-  return { left, right, sampleRate: pcm.sampleRate };
-}
-
-/**
  * Chorus-style modulated delay — creates natural pitch shimmer without
  * grain pitch-shift (grain OLA is the main metallic / robotic artifact).
  * depthMs ~0.4–2.0, rateHz ~0.3–1.8 feels like real singers drifting.
@@ -76,10 +50,10 @@ function modulatedDelay(
   const base = Math.max(0, (opts.baseMs / 1000) * sr);
   const depth = Math.max(0, (opts.depthMs / 1000) * sr);
   const phase = opts.phase ?? Math.random() * Math.PI * 2;
-  // Slightly different L/R rates → stereo width without processing sameness
+  // One coherent singer per track; the mixer positions singers in stereo.
   const rateL = opts.rateHz;
-  const rateR = opts.rateHz * (0.87 + Math.random() * 0.2);
-  const phaseR = phase + 0.7 + Math.random() * 0.9;
+  const rateR = rateL;
+  const phaseR = phase;
   const read = (ch: Float32Array, src: number): number => {
     if (src < 0) return 0;
     if (src >= n - 1) return ch[n - 1] || 0;
@@ -90,7 +64,7 @@ function modulatedDelay(
   for (let i = 0; i < n; i++) {
     const t = i / sr;
     const modL = Math.sin(2 * Math.PI * rateL * t + phase) * depth;
-    const modR = Math.sin(2 * Math.PI * rateR * t + phaseR) * depth * 0.92;
+    const modR = Math.sin(2 * Math.PI * rateR * t + phaseR) * depth;
     left[i] = read(pcm.left, i - (base + modL));
     right[i] = read(pcm.right, i - (base + modR));
   }
@@ -229,37 +203,46 @@ function generateUnisonVoice(
   }
 ): PcmStereo {
   const sr = pcm.sampleRate;
-  const absCents = Math.abs(opts.cents);
-  // Base timing offset + L/R split so the copy is not mono-correlated with the lead
-  const baseSamples = (opts.delayMs / 1000) * sr;
-  const split = 0.15 + Math.random() * 0.55; // ms-ish in samples later
-  let v = delayPcmStereoSplit(
-    pcm,
-    baseSamples,
-    baseSamples + (split / 1000) * sr * (8 + Math.random() * 18)
-  );
-
-  // Chorus modulation = natural pitch drift without metallic grains
-  const depthMs = 0.55 + Math.min(1.4, absCents * 0.06) + Math.random() * 0.45;
-  const rateHz = 0.28 + Math.random() * 1.1;
-  v = modulatedDelay(v, {
-    baseMs: 0.4 + Math.random() * 1.2,
+  // A singer is a coherent mono source, not two independently delayed ears.
+  // Opposing input channels must not be summed into silence.
+  const mono = new Float32Array(pcm.left.length);
+  let midPower = 0;
+  let leftPower = 0;
+  let rightPower = 0;
+  for (let i = 0; i < mono.length; i++) {
+    const l = pcm.left[i] || 0;
+    const r = pcm.right[i] || 0;
+    mono[i] = (l + r) * 0.5;
+    midPower += mono[i] * mono[i];
+    leftPower += l * l;
+    rightPower += r * r;
+  }
+  if (midPower < Math.max(leftPower, rightPower) * 0.1) {
+    mono.set(leftPower >= rightPower ? pcm.left : pcm.right);
+  }
+  const source = { left: mono, right: mono, sampleRate: sr };
+  const rateHz = 0.35 + Math.random() * 0.35;
+  // d(delay)/dt determines pitch, so bound drift to the requested cents.
+  const cents = Math.min(7, Math.abs(opts.cents));
+  const depthMs = Math.min(1.5, cents * Math.LN2 * 1000 / (1200 * 2 * Math.PI * rateHz));
+  let v = modulatedDelay(source, {
+    baseMs: Math.max(depthMs + 1, Math.min(32, opts.delayMs)),
     depthMs,
     rateHz,
     phase: Math.random() * Math.PI * 2,
   });
-
-  // Only apply grain pitch-shift above ~10 cents; keep it tiny
-  if (absCents >= 10) {
-    const capped = Math.max(-18, Math.min(18, opts.cents));
-    v = pitchShiftRatio(v, Math.pow(2, capped / 1200));
-  }
-
+  // No granular resampling: it drifts syllables and smears consonants.
   spectralTint(v, opts.brightness ?? (Math.random() * 0.7 - 0.45));
-  v = humanizeVoice(v, { gainDepth: 0.04 + Math.random() * 0.025 });
+  v = humanizeVoice(v, { gainDepth: 0.025 });
+  const fade = Math.min(v.left.length, Math.ceil(sr * 0.005));
+  for (let i = 0; i < fade; i++) {
+    const index = v.left.length - 1 - i;
+    const gain = i / Math.max(1, fade - 1);
+    v.left[index] *= gain;
+    v.right[index] *= gain;
+  }
   applyGainStereo(v, opts.gainLinear);
-  // Choir protect: mild width only — aggressive widening causes phase-y mono collapse
-  applyWidth(v, 0.22 + Math.random() * 0.14, opts.pan);
+  // Pan is metadata consumed by the Console mixer, never baked in twice.
   return v;
 }
 

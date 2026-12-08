@@ -4,3 +4,5 @@
 
 - Keep clip tool visibility separate from track selection; single selection and dragging must not open editing overlays.
 - Keep transient recording guidance tied to cue identity rather than playhead ticks, with timing and tap rules in lib/console-guidance.ts so they can be tested independently.
+
+- Keep single-vocal choir presets in unison until chord-aware harmony is available, and keep each DSP singer mono with pan as mixer metadata; this avoids dissonant fixed intervals and mono phase cancellation.
