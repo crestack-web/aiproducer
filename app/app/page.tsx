@@ -108,7 +108,10 @@ function AppInner() {
   }, []);
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<Tab>("home");
+  const [tab, setTab] = useState<Tab>(() => {
+    const initialTab = searchParams.get("tab");
+    return initialTab === "library" || initialTab === "profile" ? initialTab : "home";
+  });
   const [libraryTab, setLibraryTab] = useState<"songs" | "beats" | "recordings">("songs");
   const [librarySearchOpen, setLibrarySearchOpen] = useState(false);
   const [libraryQuery, setLibraryQuery] = useState("");
@@ -161,9 +164,9 @@ function AppInner() {
 
   useEffect(() => {
     const t = searchParams.get("tab");
-    if (t === "library" || t === "profile" || t === "home") setTab(t);
+    setTab(t === "library" || t === "profile" ? t : "home");
     if (t === "profile" && searchParams.get("view") === "settings") setProfileSubView("settings");
-    if (t && t !== "profile") setProfileSubView("main");
+    if (t !== "profile") setProfileSubView("main");
     if (t === "create" || t === "studio") router.replace("/app/studio");
     if (searchParams.get("tour") === "1") {
       window.dispatchEvent(new Event("studio-tour-start"));
@@ -184,6 +187,15 @@ function AppInner() {
     return () => window.removeEventListener("ap-shell-tab", onShellTab);
   }, []);
 
+  function selectTab(next: Tab) {
+    setTab(next);
+    if (next !== "profile") setProfileSubView("main");
+    const url = next === "home" ? "/app" : `/app?tab=${next}`;
+    if (`${window.location.pathname}${window.location.search}` !== url) {
+      router.replace(url, { scroll: false });
+    }
+  }
+
   useEffect(() => {
     if (tab !== "library") {
       setFullPlayerOpen(false);
@@ -196,84 +208,98 @@ function AppInner() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      // Paint cached list immediately when returning from Studio / other routes
-      const cached = appListCache;
-      if (cached && Date.now() - cached.at < APP_CACHE_TTL_MS) {
-        setUserName(cached.userName);
-        setUserEmail(cached.userEmail);
-        setUserId(cached.userId);
-        setUserGenre(cached.userGenre);
-        setUserPlan(cached.userPlan);
-        setEditName(cached.userName);
-        setProjects(cached.projects);
-        setLoading(false);
+      try {
+        const supabase = createClient();
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+        if (cancelled) return;
+        if (!user) {
+          router.replace("/auth?mode=login");
+          return;
+        }
+
+        // Only reuse fresh data belonging to this signed-in artist. This avoids both
+        // another account's projects flashing and an expired list replacing live data.
+        const cached =
+          appListCache?.userId === user.id && Date.now() - appListCache.at < APP_CACHE_TTL_MS
+            ? appListCache
+            : null;
+        if (cached) {
+          setUserName(cached.userName);
+          setUserEmail(cached.userEmail);
+          setUserId(cached.userId);
+          setUserGenre(cached.userGenre);
+          setUserPlan(cached.userPlan);
+          setEditName(cached.userName);
+          setEditGenre(cached.userGenre || "");
+          setProjects(cached.projects);
+          setLoading(false);
+        }
+
+        const { data: profile } = await supabase
+          .from("profiles")
+          .select("display_name, genre, metadata")
+          .eq("id", user.id)
+          .maybeSingle();
+        if (cancelled) return;
+        const name =
+          (profile as { display_name?: string } | null)?.display_name ||
+          user.email?.split("@")[0] ||
+          "Artist";
+        setUserName(name);
+        setUserEmail(user.email || null);
+        setUserId(user.id);
+        const genre = ((profile as { genre?: string | null } | null)?.genre as string) || null;
+        setUserGenre(genre);
+        const meta = ((profile as { metadata?: Record<string, unknown> } | null)?.metadata ||
+          {}) as Record<string, unknown>;
+        const resolved = resolveSubscriptionPlan({
+          email: user.email,
+          metadata: meta,
+        });
+        const planLabel = planDisplayName(resolved);
+        setUserPlan(planLabel);
+        setEditName(name);
+        setEditGenre(genre || "");
+
+        const res = await fetch("/api/projects", { cache: "no-store" });
+        if (cancelled) return;
+        if (res.ok) {
+          const json = await res.json();
+          const list: Project[] = (json.projects || [])
+            .filter((p: Project) => p.status !== "draft")
+            .map((p: Project) => {
+              const meta =
+                p.metadata && typeof p.metadata === "object"
+                  ? (p.metadata as Record<string, unknown>)
+                  : {};
+              const cover =
+                (typeof p.cover_url === "string" && p.cover_url) ||
+                (typeof meta.cover_url === "string" && meta.cover_url) ||
+                null;
+              return { ...p, cover_url: cover, metadata: meta };
+            });
+          setProjects(list);
+          appListCache = {
+            at: Date.now(),
+            projects: list,
+            userName: name,
+            userEmail: user.email || null,
+            userId: user.id,
+            userGenre: genre,
+            userPlan: planLabel,
+          };
+        }
+        // A failed refresh deliberately leaves the last verified list untouched.
+      } catch {
+        // Auth/network failures must not replace visible real projects with empty/demo content.
+      } finally {
+        if (!cancelled) setLoading(false);
       }
 
-      const supabase = createClient();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (!user) {
-        router.replace("/auth?mode=login");
-        return;
-      }
-      const { data: profile } = await supabase
-        .from("profiles")
-        .select("display_name, genre, metadata")
-        .eq("id", user.id)
-        .maybeSingle();
-      if (cancelled) return;
-      const name =
-        (profile as { display_name?: string } | null)?.display_name ||
-        user.email?.split("@")[0] ||
-        "Artist";
-      setUserName(name);
-      setUserEmail(user.email || null);
-      setUserId(user.id);
-      const genre = ((profile as { genre?: string | null } | null)?.genre as string) || null;
-      setUserGenre(genre);
-      const meta = ((profile as { metadata?: Record<string, unknown> } | null)?.metadata ||
-        {}) as Record<string, unknown>;
-      const resolved = resolveSubscriptionPlan({
-        email: user.email,
-        metadata: meta,
-      });
-      const planLabel = planDisplayName(resolved);
-      setUserPlan(planLabel);
-      setEditName(name);
-      setEditGenre(genre || "");
-      const res = await fetch("/api/projects");
-      if (cancelled) return;
-      let list: Project[] = cached?.projects || [];
-      if (res.ok) {
-        const json = await res.json();
-        list = (json.projects || [])
-          .filter((p: Project) => p.status !== "draft")
-          .map((p: Project) => {
-            const meta =
-              p.metadata && typeof p.metadata === "object"
-                ? (p.metadata as Record<string, unknown>)
-                : {};
-            const cover =
-              (typeof p.cover_url === "string" && p.cover_url) ||
-              (typeof meta.cover_url === "string" && meta.cover_url) ||
-              null;
-            return { ...p, cover_url: cover, metadata: meta };
-          });
-        setProjects(list);
-      }
-      appListCache = {
-        at: Date.now(),
-        projects: list,
-        userName: name,
-        userEmail: user.email || null,
-        userId: user.id,
-        userGenre: genre,
-        userPlan: planLabel,
-      };
-      setLoading(false);
       try {
-        const wr = await fetch("/api/credits/wallet");
+        const wr = await fetch("/api/credits/wallet", { cache: "no-store" });
         if (wr.ok && !cancelled) {
           const wj = await wr.json();
           if (typeof wj?.wallet?.balance === "number") setCreditBalance(wj.wallet.balance);
@@ -1182,7 +1208,7 @@ function AppInner() {
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 18 }}>
               <button
                 type="button"
-                onClick={() => setTab("profile")}
+                onClick={() => selectTab("profile")}
                 style={{ display: "flex", alignItems: "center", gap: 12, background: "none", border: "none", padding: 0, cursor: "pointer", color: "inherit", fontFamily: "inherit", minWidth: 0 }}
               >
                 <ArtistAvatar seed={stableAvatarSeed({ userId, email: userEmail, name: userName })} size={46} />
@@ -1255,7 +1281,7 @@ function AppInner() {
                   key={a.label}
                   type="button"
                   className="ap-home-qa ap-home-press"
-                  onClick={() => (a.href ? router.push(a.href) : a.tab && setTab(a.tab))}
+                  onClick={() => (a.href ? router.push(a.href) : a.tab && selectTab(a.tab))}
                 >
                   <span className="ap-home-qa-icon" aria-hidden>
                     <HomeGlyph name={a.icon} />
@@ -1300,7 +1326,7 @@ function AppInner() {
             <div style={{ marginTop: 36, display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 12 }}>
               <h2 className="ap-home-title">Recent projects</h2>
               {projects.length > 0 && (
-                <button type="button" onClick={() => setTab("library")} style={{ background: "none", border: "none", padding: 0, color: "var(--hl-text)", fontFamily: "inherit", fontSize: 14, fontWeight: 600, cursor: "pointer" }}>
+                <button type="button" onClick={() => selectTab("library")} style={{ background: "none", border: "none", padding: 0, color: "var(--hl-text)", fontFamily: "inherit", fontSize: 14, fontWeight: 600, cursor: "pointer" }}>
                   See all
                 </button>
               )}
@@ -1874,10 +1900,7 @@ function AppInner() {
                       })}
                       {settingsRow("My Downloads", {
                         sub: "Beats & masters you saved",
-                        onClick: () => {
-                          setTab("library");
-                          router.replace("/app?tab=library");
-                        },
+                        onClick: () => selectTab("library"),
                       })}
                       {settingsRow("How Studio works", {
                         sub: "Quick product tour",
@@ -2259,10 +2282,7 @@ function AppInner() {
                         </div>
                         <button
                           type="button"
-                          onClick={() => {
-                            setTab("library");
-                            router.replace("/app?tab=library");
-                          }}
+                          onClick={() => selectTab("library")}
                           style={{
                             display: "inline-flex",
                             alignItems: "center",
