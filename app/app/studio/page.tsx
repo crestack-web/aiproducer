@@ -269,31 +269,45 @@ function StudioPageInner() {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
     (async () => {
-      const supabase = createClient();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (!user) {
-        router.replace("/auth?mode=login");
-        return;
-      }
-      const { data: profile } = await supabase
-        .from("profiles")
-        .select("display_name, genre")
-        .eq("id", user.id)
-        .maybeSingle();
-      setUserName(profile?.display_name || user.email?.split("@")[0] || "Artist");
-      setUserEmail(user.email || null);
-      setUserId(user.id);
-      if (profile?.genre) setGenre(profile.genre);
-      const res = await fetch("/api/projects");
-      if (res.ok) {
+      try {
+        const supabase = createClient();
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+        if (cancelled) return;
+        if (!user) {
+          router.replace("/auth?mode=login");
+          return;
+        }
+        const { data: profile } = await supabase
+          .from("profiles")
+          .select("display_name, genre")
+          .eq("id", user.id)
+          .maybeSingle();
+        if (cancelled) return;
+        setUserName(profile?.display_name || user.email?.split("@")[0] || "Artist");
+        setUserEmail(user.email || null);
+        setUserId(user.id);
+        if (profile?.genre) setGenre(profile.genre);
+        const res = await fetch("/api/projects", { cache: "no-store" });
+        if (!res.ok) throw new Error("Could not refresh your projects");
         const json = await res.json();
-        setProjects((json.projects || []).filter((p: Project) => p.status !== "draft" && (p.status !== "failed" || p.has_beat)));
+        if (!cancelled) {
+          setProjects((json.projects || []).filter((p: Project) => p.status !== "draft" && (p.status !== "failed" || p.has_beat)));
+          setError(null);
+        }
+      } catch (e) {
+        // Keep the last real list visible during a temporary network failure.
+        if (!cancelled && e instanceof Error) setError(e.message);
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-      setLoading(false);
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [router]);
 
   async function measureBeatFile(file: File) {
