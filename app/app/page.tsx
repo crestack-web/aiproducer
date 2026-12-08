@@ -78,7 +78,8 @@ function AppInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { colors: C } = useTheme();
-  const [userName, setUserName] = useState("Artist");
+  const [userName, setUserName] = useState("");
+  const [profileReady, setProfileReady] = useState(false);
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [userId, setUserId] = useState<string | null>(null);
   const [userGenre, setUserGenre] = useState<string | null>(null);
@@ -221,6 +222,12 @@ function AppInner() {
 
         // Only reuse fresh data belonging to this signed-in artist. This avoids both
         // another account's projects flashing and an expired list replacing live data.
+        if (!appListCache && typeof window !== "undefined") {
+          try {
+            const raw = sessionStorage.getItem("ap_app_cache");
+            if (raw) appListCache = JSON.parse(raw) as AppListCache;
+          } catch {}
+        }
         const cached =
           appListCache?.userId === user.id && Date.now() - appListCache.at < APP_CACHE_TTL_MS
             ? appListCache
@@ -234,6 +241,7 @@ function AppInner() {
           setEditName(cached.userName);
           setEditGenre(cached.userGenre || "");
           setProjects(cached.projects);
+          setProfileReady(true);
           setLoading(false);
         }
 
@@ -262,6 +270,7 @@ function AppInner() {
         setUserPlan(planLabel);
         setEditName(name);
         setEditGenre(genre || "");
+        setProfileReady(true);
 
         const res = await fetch("/api/projects", { cache: "no-store" });
         if (cancelled) return;
@@ -290,6 +299,9 @@ function AppInner() {
             userGenre: genre,
             userPlan: planLabel,
           };
+          try {
+            sessionStorage.setItem("ap_app_cache", JSON.stringify(appListCache));
+          } catch {}
         }
         // A failed refresh deliberately leaves the last verified list untouched.
       } catch {
@@ -1696,7 +1708,17 @@ function AppInner() {
           </>
         )}
 
-        {tab === "profile" && (
+        {tab === "profile" && !profileReady && (
+          <div style={{ width: "100%", maxWidth: 520, margin: "0 auto", padding: "40px 16px", display: "flex", flexDirection: "column", alignItems: "center", gap: 14 }}>
+            <div className="ap-skel" style={{ width: 108, height: 108, borderRadius: "50%" }} />
+            <div className="ap-skel" style={{ width: 160, height: 26, borderRadius: 8 }} />
+            <div className="ap-skel" style={{ width: 100, height: 16, borderRadius: 6 }} />
+            <div className="ap-skel" style={{ width: 240, height: 18, borderRadius: 6 }} />
+            <div className="ap-skel" style={{ width: "100%", height: 50, borderRadius: 25, marginTop: 16 }} />
+            <SkeletonRows count={3} />
+          </div>
+        )}
+        {tab === "profile" && profileReady && (
           <div
             style={{
               width: "100%",
