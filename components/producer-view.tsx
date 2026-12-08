@@ -8620,7 +8620,7 @@ export function ProducerView({
         }}
       >
       {/* Stable transport and guidance rows on mobile. */}
-      <div className="ap-console-header"
+      <div className={`ap-console-header${isNarrow && headerMoreOpen ? " ap-console-header--menu" : ""}`}
         style={{
           display: "flex",
           alignItems: "center",
