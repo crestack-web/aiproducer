@@ -6,3 +6,5 @@
 - Keep transient recording guidance tied to cue identity rather than playhead ticks, with timing and tap rules in lib/console-guidance.ts so they can be tested independently.
 
 - Keep single-vocal choir presets in unison until chord-aware harmony is available, and keep each DSP singer mono with pan as mixer metadata; this avoids dissonant fixed intervals and mono phase cancellation.
+
+- Pass Console page chrome through ProducerView's optional appBar slot and give its portaled menus an explicit overlay layer; the full-screen timeline otherwise covers navigation and body portals.

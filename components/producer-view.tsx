@@ -476,6 +476,8 @@ export type ProducerSection = {
 };
 
 type Props = {
+  /** Optional page chrome inside the full-screen flex layout. */
+  appBar?: React.ReactNode;
   projectTitle?: string;
   projectId?: string;
   beatUrl: string | null;
@@ -1309,6 +1311,7 @@ function isProduceJobActive(status: string): boolean {
 }
 
 export function ProducerView({
+  appBar,
   projectTitle,
   projectId,
   beatUrl,
@@ -8555,6 +8558,7 @@ export function ProducerView({
         overflow: "hidden",
       } as React.CSSProperties}
     >
+      {appBar}
       <div
         style={{
           display: "flex",
@@ -8562,7 +8566,7 @@ export function ProducerView({
           flexShrink: 0,
           background: "rgba(17,17,19,0.98)",
           borderBottom: `1px solid ${border}`,
-          paddingTop: "max(8px, env(safe-area-inset-top))",
+          paddingTop: appBar ? 8 : "max(8px, env(safe-area-inset-top))",
           backdropFilter: "blur(18px)",
           boxShadow: "0 8px 30px rgba(0,0,0,0.18)",
         }}

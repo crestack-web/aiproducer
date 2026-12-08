@@ -83,6 +83,7 @@ type Colors = {
 };
 
 type InviteSheetProps = {
+  zIndex?: number;
   open: boolean;
   onClose: () => void;
   userName: string;
@@ -92,6 +93,7 @@ type InviteSheetProps = {
 };
 
 export function InviteFriendsSheet({
+  zIndex = 120,
   open,
   onClose,
   userName,
@@ -223,7 +225,7 @@ export function InviteFriendsSheet({
       style={{
         position: "fixed",
         inset: 0,
-        zIndex: 120,
+        zIndex,
         background: "rgba(0,0,0,0.55)",
         display: "flex",
         alignItems: "flex-end",
@@ -331,13 +333,14 @@ export function InviteFriendsSheet({
 }
 
 type NotifProps = {
+  zIndex?: number;
   open: boolean;
   onClose: () => void;
   onInvite: () => void;
   colors: Colors;
 };
 
-export function NotificationsPanel({ open, onClose, onInvite, colors: C }: NotifProps) {
+export function NotificationsPanel({ open, onClose, onInvite, colors: C, zIndex = 110 }: NotifProps) {
   if (!open || typeof document === "undefined") return null;
 
   return createPortal(
@@ -349,7 +352,7 @@ export function NotificationsPanel({ open, onClose, onInvite, colors: C }: Notif
       style={{
         position: "fixed",
         inset: 0,
-        zIndex: 110,
+        zIndex,
         background: "rgba(0,0,0,0.5)",
         display: "flex",
         justifyContent: "center",

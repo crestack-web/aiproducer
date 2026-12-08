@@ -7,6 +7,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { ConsoleAppBar } from "@/components/console-app-bar";
 import {
   ProducerView,
   DEFAULT_TRACK_FX,
@@ -538,8 +539,12 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
     }
   }
 
+  const appBar = <ConsoleAppBar />;
+
   if (needsHandoff) {
     return (
+      <>
+      {appBar}
       <ConsoleHandoffSheet
         open
         songTitle={title}
@@ -547,19 +552,25 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
         onConfirm={() => void confirmHandoff()}
         onCancel={() => router.push(`/app/studio/${projectId}`)}
       />
+      </>
     );
   }
 
   if (loading) {
     return (
-      <div style={{ minHeight: "100dvh", display: "grid", gridTemplateColumns: "minmax(0, 1fr)", placeItems: "center", padding: 24, boxSizing: "border-box", overflowX: "hidden", background: "#0B0A0F", color: "#9B96A3", fontFamily: "system-ui, sans-serif", textAlign: "center" }}>
+      <>
+      {appBar}
+      <div style={{ minHeight: "calc(100dvh - 52px - env(safe-area-inset-top, 0px))", display: "grid", gridTemplateColumns: "minmax(0, 1fr)", placeItems: "center", padding: 24, boxSizing: "border-box", overflowX: "hidden", background: "#0B0A0F", color: "#9B96A3", fontFamily: "system-ui, sans-serif", textAlign: "center" }}>
         <div style={{ minWidth: 0, maxWidth: 360, width: "100%" }}>Opening Console…</div>
       </div>
+      </>
     );
   }
   if (error) {
     return (
-      <div style={{ minHeight: "100dvh", display: "grid", placeItems: "center", background: "#0B0A0F", color: "#F4F1EC", fontFamily: "system-ui, sans-serif", padding: 24, textAlign: "center" }}>
+      <>
+      {appBar}
+      <div style={{ minHeight: "calc(100dvh - 52px - env(safe-area-inset-top, 0px))", display: "grid", placeItems: "center", background: "#0B0A0F", color: "#F4F1EC", fontFamily: "system-ui, sans-serif", padding: 24, textAlign: "center" }}>
         <div>
           <p style={{ color: "#F07167", overflowWrap: "anywhere" }}>{error}</p>
           <button type="button" onClick={() => router.push(`/app/studio/${projectId}`)} style={{ marginTop: 16, padding: "10px 16px", borderRadius: 999, border: "none", background: "#C17A12", color: "#0B0A0F", fontWeight: 700, cursor: "pointer" }}>
@@ -567,12 +578,14 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
           </button>
         </div>
       </div>
+      </>
     );
   }
 
   return (
     <>
     <ProducerView
+      appBar={<ConsoleAppBar />}
       projectId={projectId}
       projectTitle={title}
       beatUrl={beatUrl}
