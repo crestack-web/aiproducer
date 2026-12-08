@@ -8540,6 +8540,54 @@ export function ProducerView({
   }
 
 
+  /** Loop toggle shared by the header button and the mobile overflow sheet. */
+  function toggleLoopRegion() {
+    setLoopOn((v) => {
+      const next = !v;
+      if (next) {
+        // Prefer selected/armed track as the loop target
+        const tid = selectedTrackId || armedTrackId;
+        const tr = tid ? tracks.find((x) => x.id === tid) : null;
+        if (tr && tr.kind === "vocal") {
+          let s = tr.startMs;
+          let e = tr.endMs;
+          if (selectedClipId && tr.clips?.length) {
+            const clip = tr.clips.find((c) => c.id === selectedClipId);
+            if (clip) {
+              s = clip.startMs;
+              e = clip.endMs;
+            }
+          }
+          const region = {
+            startMs: Math.max(0, s),
+            endMs: Math.max(s + 200, e),
+          };
+          loopRangeRef.current = region;
+          setLoopRange(region);
+          // Jump into the loop if playhead is outside
+          const ph = playheadMsRef.current;
+          if (ph < region.startMs - 20 || ph > region.endMs + 20) {
+            setPlayheadMs(region.startMs);
+            playheadMsRef.current = region.startMs;
+            if (playingRef.current) {
+              void startPlayback(region.startMs);
+            }
+          }
+        } else {
+          // No vocal selected — loop full session
+          const region = { startMs: 0, endMs: Math.max(totalMs || 0, 1) };
+          loopRangeRef.current = region;
+          setLoopRange(region);
+        }
+      } else {
+        loopRangeRef.current = null;
+        setLoopRange(null);
+      }
+      return next;
+    });
+  }
+
+
   return (
     <div
       style={{
@@ -8590,48 +8638,7 @@ export function ProducerView({
           boxSizing: "border-box",
         }}
       >
-        <a
-          href={libraryHref || "/app"}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: isNarrow ? 0 : 8,
-            textDecoration: "none",
-            color: text,
-            flexShrink: 0,
-            maxWidth: isNarrow ? 36 : 120,
-            overflow: "hidden",
-            lineHeight: 1,
-          }}
-          title="Back to Library"
-          aria-label="Library"
-        >
-          <img
-            src={STUDIO_LOGO_URL}
-            alt=""
-            width={28}
-            height={28}
-            style={{ borderRadius: 8, objectFit: "cover", display: "block", flexShrink: 0 }}
-          />
-          {!isNarrow && (
-            <span
-              className="ap-hdr-brand"
-              style={{
-                fontWeight: 800,
-                fontSize: 12,
-                letterSpacing: "0.04em",
-                color: brass,
-                whiteSpace: "nowrap",
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                lineHeight: 1,
-              }}
-            >
-              CONSOLE
-            </span>
-          )}
-        </a>
+        {/* Brand + home live in the Console app bar above; this row is controls only. */}
 
         {/* Desktop: title inline */}
         {!isNarrow && (
@@ -9147,51 +9154,7 @@ export function ProducerView({
 
         <button
           type="button"
-          onClick={() => {
-            setLoopOn((v) => {
-              const next = !v;
-              if (next) {
-                // Prefer selected/armed track as the loop target
-                const tid = selectedTrackId || armedTrackId;
-                const tr = tid ? tracks.find((x) => x.id === tid) : null;
-                if (tr && tr.kind === "vocal") {
-                  let s = tr.startMs;
-                  let e = tr.endMs;
-                  if (selectedClipId && tr.clips?.length) {
-                    const clip = tr.clips.find((c) => c.id === selectedClipId);
-                    if (clip) {
-                      s = clip.startMs;
-                      e = clip.endMs;
-                    }
-                  }
-                  const region = {
-                    startMs: Math.max(0, s),
-                    endMs: Math.max(s + 200, e),
-                  };
-                  loopRangeRef.current = region;
-                  setLoopRange(region);
-                  // Jump into the loop if playhead is outside
-                  const ph = playheadMsRef.current;
-                  if (ph < region.startMs - 20 || ph > region.endMs + 20) {
-                    setPlayheadMs(region.startMs);
-                    playheadMsRef.current = region.startMs;
-                    if (playingRef.current) {
-                      void startPlayback(region.startMs);
-                    }
-                  }
-                } else {
-                  // No vocal selected — loop full session
-                  const region = { startMs: 0, endMs: Math.max(totalMs || 0, 1) };
-                  loopRangeRef.current = region;
-                  setLoopRange(region);
-                }
-              } else {
-                loopRangeRef.current = null;
-                setLoopRange(null);
-              }
-              return next;
-            });
-          }}
+          onClick={toggleLoopRegion}
           style={{
             ...iconBtn(border, surface, text),
             color: loopOn ? brass : text,
@@ -9220,31 +9183,7 @@ export function ProducerView({
           <LoopIcon />
         </button>
 
-        {/* Mobile: undo/redo live in the first row to fill its spare space */}
-        {isNarrow && (
-          <>
-            <button
-              type="button"
-              disabled={!undoEnabled}
-              onClick={() => consoleUndo()}
-              aria-label="Undo"
-              title="Undo"
-              style={{ ...iconBtn(border, surface, text), width: 36, height: 36, flexShrink: 0, opacity: undoEnabled ? 1 : 0.35 }}
-            >
-              ↺
-            </button>
-            <button
-              type="button"
-              disabled={!redoEnabled}
-              onClick={() => consoleRedo()}
-              aria-label="Redo"
-              title="Redo"
-              style={{ ...iconBtn(border, surface, text), width: 36, height: 36, flexShrink: 0, opacity: redoEnabled ? 1 : 0.35 }}
-            >
-              ↻
-            </button>
-          </>
-        )}
+        {/* Mobile: undo/redo live in the ⋯ sheet, not this row */}
         {/* Mobile: one overflow control instead of a scrolling toolbar */}
         {isNarrow && (
           <button
@@ -9440,6 +9379,88 @@ export function ProducerView({
             >
               Library
             </a>
+          </div>
+          {/* Second group: controls that no longer fit the minimal mobile header row */}
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+            <button
+              type="button"
+              aria-pressed={countInEnabled}
+              disabled={!makeCountInPlan(tempoBpm, 4)}
+              onClick={() => setCountInEnabled((v) => !v)}
+              title={tempoBpm ? `Four-click count-in at ${Math.round(tempoBpm)} BPM` : "Set a project BPM to use count-in"}
+              style={{
+                ...iconBtn(border, surface, text),
+                width: "auto", minWidth: "max-content", padding: "0 14px", whiteSpace: "nowrap",
+                fontSize: 12, fontWeight: 700,
+                color: countInEnabled ? brass : text,
+                borderColor: countInEnabled ? brass : border,
+                background: countInEnabled ? "rgba(193,122,18,0.15)" : surface,
+                opacity: makeCountInPlan(tempoBpm, 4) ? 1 : 0.45,
+              }}
+            >
+              {countInBeat != null ? `${countInBeat} / 4` : "Count-in"}
+            </button>
+            {lyricTimeline.length ? (
+              <button
+                type="button"
+                aria-pressed={lyricsOpen}
+                onClick={() => { setLyricsOpen((v) => !v); setGuideReplay((v) => v + 1); }}
+                style={{
+                  ...iconBtn(border, surface, text),
+                  width: "auto", minWidth: "max-content", padding: "0 14px", whiteSpace: "nowrap",
+                  fontSize: 12, fontWeight: 700,
+                  color: lyricsOpen ? brass : text,
+                  borderColor: lyricsOpen ? brass : border,
+                  background: lyricsOpen ? "rgba(193,122,18,0.15)" : surface,
+                }}
+              >
+                AI guide
+              </button>
+            ) : null}
+            <button
+              type="button"
+              aria-pressed={loopOn}
+              onClick={toggleLoopRegion}
+              title={loopOn ? "Loop on — click to disable" : "Loop the selected part, or the whole song"}
+              style={{
+                ...iconBtn(border, surface, text),
+                width: "auto", minWidth: "max-content", padding: "0 14px", whiteSpace: "nowrap",
+                fontSize: 12, fontWeight: 700,
+                color: loopOn ? brass : text,
+                borderColor: loopOn ? brass : border,
+                background: loopOn ? "rgba(193,122,18,0.15)" : surface,
+              }}
+            >
+              Loop
+            </button>
+            <button
+              type="button"
+              disabled={!undoEnabled}
+              onClick={() => consoleUndo()}
+              aria-label="Undo"
+              title="Undo"
+              style={{
+                ...iconBtn(border, surface, text),
+                width: "auto", minWidth: "max-content", padding: "0 14px", whiteSpace: "nowrap",
+                fontSize: 12, fontWeight: 700, opacity: undoEnabled ? 1 : 0.35,
+              }}
+            >
+              ↺ Undo
+            </button>
+            <button
+              type="button"
+              disabled={!redoEnabled}
+              onClick={() => consoleRedo()}
+              aria-label="Redo"
+              title="Redo"
+              style={{
+                ...iconBtn(border, surface, text),
+                width: "auto", minWidth: "max-content", padding: "0 14px", whiteSpace: "nowrap",
+                fontSize: 12, fontWeight: 700, opacity: redoEnabled ? 1 : 0.35,
+              }}
+            >
+              ↻ Redo
+            </button>
           </div>
         </div>
       )}
