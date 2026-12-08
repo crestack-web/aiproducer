@@ -40,13 +40,14 @@
 .ap-clip-tool:active:not(:disabled){background:rgba(255,255,255,0.1)!important}
 .ap-clip-tool:focus-visible{outline:2px solid rgba(214,168,79,0.7);outline-offset:-2px}
 @media(max-width:720px){
- .ap-console-header{flex-wrap:wrap!important;height:auto!important;min-height:104px!important;max-height:none!important;overflow:visible!important;gap:6px!important;padding:4px 10px 8px!important}
+ /* Minimal mobile header: position + mixer + produce + record + play + ⋯.
+    Count-in, AI guide, loop and undo/redo live in the ⋯ sheet. */
+ .ap-console-header{flex-wrap:wrap!important;height:auto!important;min-height:56px!important;max-height:none!important;overflow:visible!important;gap:6px!important;padding:4px 10px 8px!important}
  .ap-console-header>button,.ap-console-header>a{flex-shrink:0!important}
  .ap-console-header>button[aria-label="Mixer"]{width:36px!important;min-width:36px!important}
  .ap-console-header>button[aria-label="More tools"]{margin-left:auto}
- .ap-console-position{order:10;flex:1 0 88px;min-width:88px!important;box-sizing:border-box}
- .ap-console-secondary{order:11;height:38px!important;min-height:38px!important}
- .ap-console-count-in,.ap-console-guide{width:auto!important;padding:0 10px!important;white-space:nowrap;font-size:12px!important}
+ .ap-console-position{order:-1;flex:0 0 auto;min-width:0!important;padding:4px 8px!important;box-sizing:border-box}
+ .ap-console-secondary{display:none!important}
  .ap-console-header>button[aria-label="Record vocal"],.ap-console-header>button[aria-label="Stop recording"]{width:36px!important;min-width:36px!important}
 }
 
@@ -54,7 +55,7 @@
 @media(min-width:721px){
  .ap-console-header>*{flex-shrink:0!important}
  .ap-console-header>.ap-console-title{flex:1 1 120px!important;min-width:120px!important}
- /* The logo already links to Library — drop the duplicate text button */
+ /* The app bar's logo already links home — drop the duplicate text button */
  .ap-console-dup-library{display:none!important}
 }
 @media(min-width:721px) and (max-width:1180px){
