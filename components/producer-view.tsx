@@ -6005,8 +6005,16 @@ export function ProducerView({
       const merged: ProducerLayer[] = layersProp.map((l): ProducerLayer => {
         const local = prevById.get(l.id);
         const audioUrl = l.audioUrl || local?.audioUrl || null;
+        // A soft reload can return console_clips saved before the newest take finished
+        // persisting. Keep the local lane when it holds every server clip plus newer takes,
+        // otherwise a second/third take vanishes until a full page refresh.
+        const localIds = new Set((local?.clips || []).map((c) => c.id));
+        const localIsNewer =
+          !!local?.clips &&
+          local.clips.length > (l.clips?.length || 0) &&
+          (l.clips || []).every((c) => localIds.has(c.id) || (c.recordingId != null && local.clips!.some((lc) => lc.recordingId === c.recordingId)));
         const rawClips =
-          l.clips && l.clips.length > 0 ? l.clips : local?.clips;
+          l.clips && l.clips.length > 0 && !localIsNewer ? l.clips : local?.clips || l.clips;
         // Never resurrect split placeholder ids from either side of the merge.
         const clips = rawClips ? remapProducerClips(rawClips) : rawClips;
         // Keep free-record playhead placement when server still has plan window
@@ -6024,7 +6032,7 @@ export function ProducerView({
           local &&
           local.clips &&
           local.clips.length > 0 &&
-          !(l.clips && l.clips.length > 0)
+          (!(l.clips && l.clips.length > 0) || localIsNewer)
         ) {
           startMs = local.startMs;
           endMs = local.endMs;
