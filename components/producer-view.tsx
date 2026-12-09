@@ -11145,7 +11145,12 @@ export function ProducerView({
                         }}
                       />
                     ) : null}
-                    {tr.kind === "vocal" && !isTakeEditing && (
+                    {tr.kind === "vocal" &&
+                      !isTakeEditing &&
+                      ((selectedClipId != null &&
+                        primaryClip != null &&
+                        selectedClipId === primaryClip.id) ||
+                        selectedTrackId === tr.id) && (
                       <>
                         <ClipEdgeHandle
                           side="start"
@@ -11262,34 +11267,38 @@ export function ProducerView({
                               })()}
                               selected={selectedClipId === clip.id}
                             />
-                            <ClipEdgeHandle
-                              side="start"
-                              wide={isNarrow}
-                              onPointerDown={(e) => {
-                                e.stopPropagation();
-                                onClipPointerDown(
-                                  e,
-                                  cKey,
-                                  "trim-start",
-                                  clip.startMs,
-                                  clip.endMs
-                                );
-                              }}
-                            />
-                            <ClipEdgeHandle
-                              side="end"
-                              wide={isNarrow}
-                              onPointerDown={(e) => {
-                                e.stopPropagation();
-                                onClipPointerDown(
-                                  e,
-                                  cKey,
-                                  "trim-end",
-                                  clip.startMs,
-                                  clip.endMs
-                                );
-                              }}
-                            />
+                            {selectedClipId === clip.id && (
+                              <>
+                                <ClipEdgeHandle
+                                  side="start"
+                                  wide={isNarrow}
+                                  onPointerDown={(e) => {
+                                    e.stopPropagation();
+                                    onClipPointerDown(
+                                      e,
+                                      cKey,
+                                      "trim-start",
+                                      clip.startMs,
+                                      clip.endMs
+                                    );
+                                  }}
+                                />
+                                <ClipEdgeHandle
+                                  side="end"
+                                  wide={isNarrow}
+                                  onPointerDown={(e) => {
+                                    e.stopPropagation();
+                                    onClipPointerDown(
+                                      e,
+                                      cKey,
+                                      "trim-end",
+                                      clip.startMs,
+                                      clip.endMs
+                                    );
+                                  }}
+                                />
+                              </>
+                            )}
                           </div>
                         );
                       })
