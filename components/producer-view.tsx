@@ -5065,8 +5065,18 @@ export function ProducerView({
       setEditMsg("Select a vocal track to paste into");
       return;
     }
-    const startMs = Math.max(0, Math.round(playheadMsRef.current || playheadMs || 0));
     const durMs = Math.max(50, Math.round(cb.durationMs));
+    let startMs = Math.max(0, Math.round(playheadMsRef.current || playheadMs || 0));
+    // Never stack a paste on top of existing audio (doubled, messy choir): if the playhead spot
+    // overlaps a clip on this lane, drop the paste right after the clips it would cover.
+    {
+      const laneClips = [...clipsForLayer(layer)].sort((a, b) => a.startMs - b.startMs);
+      for (let guard = 0; guard < 64; guard++) {
+        const hit = laneClips.find((c) => c.startMs < startMs + durMs && c.endMs > startMs);
+        if (!hit) break;
+        startMs = Math.round(hit.endMs);
+      }
+    }
     const localId = `local-P-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const pending: ProducerClip = {
       id: localId,
