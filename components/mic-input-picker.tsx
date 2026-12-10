@@ -21,13 +21,15 @@ type Props = {
   /** Hide during active recording */
   disabled?: boolean;
   compact?: boolean;
+  /** Console: no card, heading or tips — just the choices */
+  minimal?: boolean;
 };
 
 /**
  * Mobile-friendly mic discovery + selection + level test.
  * Labels come only from MediaDevices after permission.
  */
-export function MicInputPicker({ selectedDeviceId, onSelect, disabled, compact }: Props) {
+export function MicInputPicker({ selectedDeviceId, onSelect, disabled, compact, minimal }: Props) {
   const { colors: C } = useTheme();
   const [devices, setDevices] = useState<MicDevice[]>([]);
   const [perm, setPerm] = useState<"unknown" | "granted" | "denied" | "prompt">("unknown");
@@ -191,13 +193,14 @@ export function MicInputPicker({ selectedDeviceId, onSelect, disabled, compact }
   return (
     <div
       style={{
-        marginTop: compact ? 10 : 14,
-        padding: compact ? 12 : 14,
+        marginTop: minimal ? 0 : compact ? 10 : 14,
+        padding: minimal ? 0 : compact ? 12 : 14,
         borderRadius: 14,
-        border: `1px solid ${C.border}`,
-        background: C.surface,
+        border: minimal ? "none" : `1px solid ${C.border}`,
+        background: minimal ? "transparent" : C.surface,
       }}
     >
+      {!minimal && (<>
       <div
         style={{
           fontSize: 11,
@@ -215,6 +218,7 @@ export function MicInputPicker({ selectedDeviceId, onSelect, disabled, compact }
         For the cleanest vocal, use headphones or earbuds while recording so the beat does not bleed
         into the mic.
       </p>
+      </>)}
 
       {perm !== "granted" && devices.every((d) => !d.label || d.label.startsWith("Microphone ")) && (
         <button
@@ -347,14 +351,16 @@ export function MicInputPicker({ selectedDeviceId, onSelect, disabled, compact }
         </div>
       )}
 
+      {!minimal && (
       <p style={{ margin: "10px 0 0", fontSize: 11.5, color: C.textMuted, lineHeight: 1.4 }}>
         Best setup: keep EarPods / headphones plugged in for the beat, and pick the phone mic only if
         you want the built-in mic. We keep echo cancellation on so the beat is less likely to bleed
         into your take. Bluetooth can add latency.
       </p>
+      )}
 
       {error && (
-        <p style={{ margin: "8px 0 0", fontSize: 12.5, color: C.danger, lineHeight: 1.35 }}>{error}</p>
+        <p role="alert" style={{ margin: "8px 0 0", fontSize: 12.5, color: C.danger, lineHeight: 1.35 }}>{error}</p>
       )}
     </div>
   );
