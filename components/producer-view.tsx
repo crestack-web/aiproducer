@@ -36,7 +36,6 @@ import {
   writePreferredMicId,
   writePreferredSpeakerId,
   micSummaryLabel,
-  speakerSummaryLabel,
 } from "@/lib/audio/device-prefs";
 import {
   parseConsoleCommands,
@@ -9817,64 +9816,56 @@ export function ProducerView({
       })()}
 
       {audioSetupOpen && (
-        <div
+        <section
+          aria-labelledby="console-audio-setup-title"
           style={{
             flexShrink: 0,
             margin: "0 12px 8px",
-            padding: 12,
-            borderRadius: 12,
+            padding: "12px 14px 14px",
+            borderRadius: 18,
             border: `1px solid ${border}`,
             background: surface,
-            maxHeight: "42vh",
+            boxShadow: "0 12px 32px -16px rgba(0,0,0,0.6)",
+            maxHeight: "46vh",
             overflowY: "auto",
           }}
         >
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 8,
-              marginBottom: 8,
-            }}
-          >
-            <div style={{ fontSize: 12, fontWeight: 700, letterSpacing: "0.04em", color: brass }}>
-              AUDIO INTERFACE
-            </div>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 10 }}>
+            <h2 id="console-audio-setup-title" style={{ margin: 0, fontSize: 15, fontWeight: 700, color: text }}>
+              Audio setup
+            </h2>
             <button
               type="button"
+              aria-label="Close audio setup"
               onClick={() => setAudioSetupOpen(false)}
               style={{
+                width: 44,
+                height: 44,
+                marginRight: -10,
                 border: "none",
+                borderRadius: 999,
                 background: "transparent",
                 color: mutedText,
                 cursor: "pointer",
-                fontFamily: "inherit",
-                fontSize: 12,
+                fontSize: 20,
+                lineHeight: 1,
               }}
             >
-              Close
+              <span aria-hidden="true">✕</span>
             </button>
           </div>
-          <p style={{ margin: "0 0 10px", fontSize: 12, color: mutedText, lineHeight: 1.4 }}>
-            Same capture path as Booth. Select your interface, then Record into the armed track.
-          </p>
-          <div style={{ fontSize: 11, color: faint, marginBottom: 6 }}>
-            Input: {micSummaryLabel(selectedMicId)}
-          </div>
+          <div style={{ fontSize: 12, fontWeight: 600, color: mutedText, margin: "0 0 6px" }}>Input</div>
           <MicInputPicker
             selectedDeviceId={selectedMicId}
             disabled={isConsoleRecording}
             compact
+            minimal
             onSelect={(id) => {
               setSelectedMicId(id);
               writePreferredMicId(id);
             }}
           />
-          <div style={{ height: 12 }} />
-          <div style={{ fontSize: 11, color: faint, marginBottom: 6 }}>
-            Monitor: {speakerSummaryLabel(selectedSpeakerId)}
-          </div>
+          <div style={{ height: 1, background: border, margin: "14px 0 2px" }} />
           <SpeakerOutputPicker
             selectedDeviceId={selectedSpeakerId}
             disabled={isConsoleRecording}
@@ -9883,7 +9874,7 @@ export function ProducerView({
               writePreferredSpeakerId(id);
             }}
           />
-        </div>
+        </section>
       )}
 
 
