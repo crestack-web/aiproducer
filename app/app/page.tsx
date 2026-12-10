@@ -1189,6 +1189,7 @@ function AppInner() {
         <style>{`
               .ap-home, .ap-tracks { --hl-lime: #C17A12; --hl-lime-ink: #0B0A0F; --hl-orange: #C17A12; --hl-card: #13141B; --hl-card-hi: #1A1B24; --hl-line: rgba(255,255,255,0.08); --hl-text: #F5F6FA; --hl-muted: #8E92A0; --hl-display: "Archivo", "Inter", system-ui, sans-serif; color: var(--hl-text); }
               .ap-home-title { font-family: var(--hl-display); font-stretch: 125%; font-weight: 800; font-size: clamp(1.35rem, 5.6vw, 1.75rem); letter-spacing: -0.01em; line-height: 1.1; margin: 0; }
+              .ap-home { padding-bottom: calc(112px + env(safe-area-inset-bottom, 0px)); }
               .ap-home-actions { scrollbar-width: none; }
               .ap-home-actions::-webkit-scrollbar { display: none; }
               @keyframes apHomeEq { 0%,100% { transform: scaleY(0.3); } 50% { transform: scaleY(1); } }
