@@ -338,9 +338,20 @@ type NotifProps = {
   onClose: () => void;
   onInvite: () => void;
   colors: Colors;
+  items?: NotifItem[];
 };
 
-export function NotificationsPanel({ open, onClose, onInvite, colors: C, zIndex = 110 }: NotifProps) {
+export type NotifItem = {
+  id: string;
+  title: string;
+  body: string;
+  time: string;
+  unread?: boolean;
+  accent?: string;
+  onClick?: () => void;
+};
+
+export function NotificationsPanel({ open, onClose, onInvite, colors: C, zIndex = 110, items = [] }: NotifProps) {
   if (!open || typeof document === "undefined") return null;
 
   return createPortal(
@@ -466,6 +477,30 @@ export function NotificationsPanel({ open, onClose, onInvite, colors: C, zIndex 
             </span>
           </button>
 
+          {items.length > 0 && (
+            <div style={{ marginTop: 22, fontSize: 12, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: C.textMuted }}>
+              Recent activity
+            </div>
+          )}
+          <ul style={{ listStyle: "none", margin: "10px 0 0", padding: 0, display: "grid", gap: 8 }}>
+            {items.map((n) => (
+              <li key={n.id}>
+                <button
+                  type="button"
+                  onClick={() => { onClose(); n.onClick?.(); }}
+                  style={{ width: "100%", display: "flex", gap: 12, alignItems: "flex-start", padding: "12px 14px", borderRadius: 16, border: `1px solid ${C.border}`, background: n.unread ? C.surface : "transparent", color: C.text, textAlign: "left", cursor: n.onClick ? "pointer" : "default", fontFamily: "inherit" }}
+                >
+                  <span aria-hidden style={{ marginTop: 5, width: 9, height: 9, borderRadius: 99, flexShrink: 0, background: n.unread ? (n.accent || "#C8F542") : C.border }} />
+                  <span style={{ flex: 1, minWidth: 0 }}>
+                    <span style={{ display: "block", fontWeight: 650, fontSize: 14 }}>{n.title}</span>
+                    <span style={{ display: "block", fontSize: 12.5, color: C.textMuted, marginTop: 2 }}>{n.body}</span>
+                  </span>
+                  <span style={{ fontSize: 11.5, color: C.textMuted, flexShrink: 0, marginTop: 2 }}>{n.time}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          {items.length === 0 && (
           <div
             style={{
               marginTop: 28,
@@ -476,6 +511,7 @@ export function NotificationsPanel({ open, onClose, onInvite, colors: C, zIndex 
           >
             You’re all caught up
           </div>
+          )}
         </div>
       </div>
     </div>,
