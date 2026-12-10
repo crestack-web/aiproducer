@@ -7213,10 +7213,15 @@ export function ProducerView({
                   setProduceProgress(0);
                   return "failed";
                 }
+                // Heavy mixing can block the worker's heartbeat for a while; keep
+                // waiting with a calm note instead of abandoning a live job.
+                if ((stNow === "processing" || stNow === "running") && idleMs > 4 * 60_000) {
+                  setProduceStage("Still mixing — heavy section, hang tight…");
+                }
                 // Processing but no stage/progress change → worker died mid-job
                 if (
                   (stNow === "processing" || stNow === "running") &&
-                  idleMs > 7 * 60_000
+                  idleMs > 20 * 60_000
                 ) {
                   produceJobIdRef.current = null;
                   setProduceJobId(null);
