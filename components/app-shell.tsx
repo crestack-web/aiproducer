@@ -192,22 +192,18 @@ export function AppShell({
   const projectIdFromPath = projectPathMatch?.[2] || null;
   const onBoothPage = projectPathMatch?.[1] === "studio";
   const onStudioPage = projectPathMatch?.[1] === "console";
-  const tabParam =
-    typeof window !== "undefined"
-      ? new URLSearchParams(window.location.search).get("tab")
-      : null;
-  /** Home hub only — logo + wordmark. Everywhere else: page name (Suno/Mureka style). */
+  // Header follows the rendered page, not a stale URL or optimistic nav highlight.
   const isHomeShell =
     (pathname === "/app" || pathname === "/app/") &&
-    (!tabParam || tabParam === "home") &&
+    current === "home" &&
     !projectIdFromPath;
   const mobileHeaderTitle = (() => {
     if (onBoothPage) return "Booth";
     if (onStudioPage) return "Console";
     if (pathname?.startsWith("/app/studio")) return "Studio";
-    if (visual === "library" || tabParam === "library") return "Library";
-    if (visual === "profile" || tabParam === "profile") return "Profile";
-    if (visual === "studio") return "Studio";
+    if (current === "library") return "Library";
+    if (current === "profile") return "Profile";
+    if (current === "home") return "Home";
     return "Studio";
   })();
 
@@ -849,7 +845,7 @@ export function AppShell({
             >
               <IconBell size={17} color={C.text} />
             </HeaderIconButton>
-            {visual !== "home" && (
+            {!isHomeShell && (
                         <button
               type="button"
               onClick={() => go("profile", "/app?tab=profile")}
