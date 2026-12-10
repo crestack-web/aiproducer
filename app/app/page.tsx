@@ -29,6 +29,7 @@ import { forceDownloadFromApi } from "@/lib/download-audio";
 import { ApPaywall } from "@/components/ap-paywall";
 import { ArtistAvatar, IconSettingsCog, stableAvatarSeed } from "@/components/artist-avatar";
 import { FeatureBanner } from "@/components/feature-banner";
+import { SONG_PATH_CREDITS } from "@/lib/credits/catalog";
 
 type MasterVersion = {
   job_id: string;
@@ -1012,35 +1013,6 @@ function AppInner() {
     );
   }
 
-  function HomeGlyph({ name, size = 18 }: { name: string; size?: number }) {
-    const common = { width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
-    if (name === "mic")
-      return (
-        <svg {...common}>
-          <circle cx="15" cy="9" r="5" />
-          <path d="M11.5 12.5 4 20l0 0M7 17l-2 2" />
-        </svg>
-      );
-    if (name === "wave")
-      return (
-        <svg {...common}>
-          <path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4" />
-        </svg>
-      );
-    if (name === "user")
-      return (
-        <svg {...common}>
-          <circle cx="12" cy="8" r="4" />
-          <path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6" />
-        </svg>
-      );
-    return (
-      <svg {...common}>
-        <path d="M12 5v14M5 12h14" />
-      </svg>
-    );
-  }
-
   /** One track card used everywhere (Home, Library, Profile) so tracks look the same across the app. */
   function TrackCard({
     p,
@@ -1190,10 +1162,15 @@ function AppInner() {
               .ap-home, .ap-tracks { --hl-lime: #C17A12; --hl-lime-ink: #0B0A0F; --hl-orange: #C17A12; --hl-card: #13141B; --hl-card-hi: #1A1B24; --hl-line: rgba(255,255,255,0.08); --hl-text: #F5F6FA; --hl-muted: #8E92A0; --hl-display: "Archivo", "Inter", system-ui, sans-serif; color: var(--hl-text); }
               .ap-home-title { font-family: var(--hl-display); font-stretch: 125%; font-weight: 800; font-size: clamp(1.35rem, 5.6vw, 1.75rem); letter-spacing: -0.01em; line-height: 1.1; margin: 0; }
               .ap-home { padding-bottom: calc(112px + env(safe-area-inset-bottom, 0px)); }
-              .ap-home-actions { scrollbar-width: none; }
-              .ap-home-actions::-webkit-scrollbar { display: none; }
-              @keyframes apHomeEq { 0%,100% { transform: scaleY(0.3); } 50% { transform: scaleY(1); } }
-              .ap-home-eq span { animation: apHomeEq 0.9s ease-in-out infinite; transform-origin: bottom; }
+              .ap-home-create-copy { min-width: 0; }
+              .ap-home-create-action { flex-shrink: 0; }
+              .ap-home-create-compact { display: flex; align-items: center; gap: 16px; padding: 18px !important; }
+              .ap-home-create-compact .ap-home-create-copy { flex: 1; }
+              .ap-home-create-compact .ap-home-create-badge, .ap-home-create-compact .ap-home-create-copy p { display: none !important; }
+              .ap-home-create-compact h1 { margin-top: 0 !important; font-size: 20px; line-height: 1.25; letter-spacing: 0; }
+              .ap-home-create-compact button { margin-top: 0 !important; padding: 12px 16px !important; white-space: nowrap; }
+              @media (max-width: 359px) { .ap-home-create-compact { gap: 10px; padding: 14px !important; } .ap-home-create-compact h1 { font-size: 18px; } .ap-home-create-compact button { padding: 12px !important; font-size: 13px !important; } }
+              @media (prefers-reduced-motion: reduce) { .ap-home-press, .ap-home-card { transition: none; } }
               .ap-home-press { transition: transform .15s ease; }
               .ap-home-press:active { transform: scale(0.96); }
               .ap-home-card { position: relative; display: block; width: 100%; aspect-ratio: 1 / 1; border-radius: 28px; overflow: hidden; text-decoration: none; color: inherit; isolation: isolate; box-shadow: 0 18px 40px -22px rgba(0,0,0,0.8); transition: transform 240ms ease; }
@@ -1238,7 +1215,7 @@ function AppInner() {
                 </span>
               </button>
               {creditBalance != null && (
-                <button type="button" onClick={() => setSubscribeOpen(true)} aria-label="Buy credits" style={{ flexShrink: 0, display: "inline-flex", alignItems: "center", gap: 7, padding: "8px 12px 8px 14px", borderRadius: 999, border: "1px solid var(--hl-line)", background: "rgba(255,255,255,0.02)", color: "inherit", fontFamily: "inherit", fontSize: 13, fontWeight: 550, cursor: "pointer" }}>
+                <button type="button" onClick={() => setSubscribeOpen(true)} aria-label={`Buy credits; ${creditBalance.toLocaleString()} available`} style={{ flexShrink: 0, display: "inline-flex", alignItems: "center", gap: 7, padding: "8px 12px 8px 14px", borderRadius: 999, border: "1px solid var(--hl-line)", background: "rgba(255,255,255,0.02)", color: "inherit", fontFamily: "inherit", fontSize: 13, fontWeight: 550, cursor: "pointer" }}>
                   <span aria-hidden style={{ width: 9, height: 9, borderRadius: 99, background: "var(--hl-lime)", boxShadow: "0 0 8px rgba(193,122,18,0.6)" }} />
                   {creditBalance.toLocaleString()} credits
                   <span aria-hidden style={{ marginLeft: 2, width: 18, height: 18, borderRadius: 99, background: "rgba(255,255,255,0.1)", display: "grid", placeItems: "center", fontSize: 14, lineHeight: 1 }}>+</span>
@@ -1246,72 +1223,13 @@ function AppInner() {
               )}
             </div>
 
-            {/* Hero */}
-            <div
-              style={{
-                position: "relative",
-                overflow: "hidden",
-                borderRadius: 30,
-                padding: "26px 22px 24px",
-                border: "1px solid var(--hl-line)",
-                background:
-                  "radial-gradient(110% 120% at 100% 100%, rgba(214,51,108,0.55), transparent 60%), radial-gradient(80% 90% at 0% 0%, rgba(193,122,18,0.10), transparent 60%), linear-gradient(135deg, #15161E 0%, #1A1520 55%, #3A1626 100%)",
-              }}
-            >
-              <div className="ap-home-eq" aria-hidden style={{ position: "absolute", right: 22, top: 26, display: "flex", alignItems: "flex-end", gap: 4, height: 52, opacity: 0.9 }}>
-                {[0, 1, 2, 3, 4, 5].map((i) => (
-                  <span key={i} style={{ width: 5, height: "100%", borderRadius: 99, background: "var(--hl-lime)", animationDelay: `${i * 0.12}s` }} />
-                ))}
-              </div>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "5px 11px", borderRadius: 999, background: "rgba(193,122,18,0.12)", color: "var(--hl-lime)", fontSize: 11, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase" }}>
-                AI Producer
-              </span>
-              <h1 className="ap-home-title" style={{ marginTop: 14, maxWidth: 260 }}>
-                What are we making today?
-              </h1>
-              <p style={{ margin: "8px 0 0", maxWidth: 240, fontSize: 14, color: "var(--hl-muted)" }}>
-                Drop a beat, follow the plan and hit record.
-              </p>
-              <button
-                type="button"
-                className="ap-home-press"
-                onClick={() => router.push("/app/studio")}
-                style={{ marginTop: 20, display: "inline-flex", alignItems: "center", gap: 8, border: "none", borderRadius: 999, padding: "14px 26px", background: "var(--hl-lime)", color: "var(--hl-lime-ink)", fontFamily: "inherit", fontSize: 15, fontWeight: 700, cursor: "pointer", boxShadow: "0 10px 26px -10px rgba(193,122,18,0.6)" }}
-              >
-                <span aria-hidden style={{ fontSize: 18, lineHeight: 1 }}>+</span> Start a song
-              </button>
-            </div>
-
-            {/* Quick actions */}
-            <div className="ap-home-actions" style={{ display: "flex", gap: 12, overflowX: "auto", margin: "22px -20px 0", padding: "0 20px" }}>
-              {[
-                { label: "New song", sub: "From an idea", href: "/app/studio", icon: "plus" },
-                { label: "Library", sub: "Songs & beats", tab: "library" as Tab, icon: "wave" },
-                { label: "Booth", sub: "Record vocals", href: "/app/studio", icon: "mic" },
-                { label: "Profile", sub: "Plan & credits", tab: "profile" as Tab, icon: "user" },
-              ].map((a) => (
-                <button
-                  key={a.label}
-                  type="button"
-                  className="ap-home-qa ap-home-press"
-                  onClick={() => (a.href ? router.push(a.href) : a.tab && selectTab(a.tab))}
-                >
-                  <span className="ap-home-qa-icon" aria-hidden>
-                    <HomeGlyph name={a.icon} />
-                  </span>
-                  <span style={{ display: "block", marginTop: 26, fontSize: 16, fontWeight: 600 }}>{a.label}</span>
-                  <span style={{ display: "block", marginTop: 2, fontSize: 13.5, color: "var(--hl-muted)" }}>{a.sub}</span>
-                </button>
-              ))}
-            </div>
-
             {/* Continue latest */}
             {!loading && projects[0] && (
               <>
-                <h2 className="ap-home-title" style={{ marginTop: 36 }}>Pick up where you left off</h2>
-                <div style={{ marginTop: 16, display: "flex", alignItems: "center", gap: 16, padding: 14, borderRadius: 28, border: "1px solid var(--hl-line)", background: "var(--hl-card)" }}>
+                <h2 className="ap-home-title" style={{ marginTop: 0, fontSize: 20 }}>Pick up where you left off</h2>
+                <div style={{ marginTop: 12, marginBottom: 20, display: "flex", alignItems: "center", gap: 12, padding: 12, borderRadius: 20, border: "1px solid var(--hl-line)", background: "var(--hl-card)" }}>
                   <Link href={`/app/studio/${projects[0].id}`} style={{ display: "flex", alignItems: "center", gap: 16, flex: 1, minWidth: 0, color: "inherit", textDecoration: "none" }}>
-                    <span style={{ position: "relative", width: 72, height: 72, borderRadius: 20, overflow: "hidden", flexShrink: 0, display: "block" }}>
+                    <span style={{ position: "relative", width: 56, height: 56, borderRadius: 20, overflow: "hidden", flexShrink: 0, display: "block" }}>
                       <HomeCover p={projects[0]} small />
                     </span>
                     <span style={{ minWidth: 0, flex: 1 }}>
@@ -1326,15 +1244,52 @@ function AppInner() {
                   </Link>
                   <Link
                     href={`/app/studio/${projects[0].id}`}
-                    aria-label="Open booth"
+                    aria-label={`Resume ${projects[0].title}`}
                     className="ap-home-press"
-                    style={{ width: 50, height: 50, borderRadius: 999, display: "grid", placeItems: "center", background: "var(--hl-orange)", color: "#0B0A0F", flexShrink: 0, boxShadow: "0 10px 24px -10px rgba(193,122,18,0.7)" }}
+                    style={{ width: 50, height: 50, borderRadius: 999, display: "grid", placeItems: "center", background: "var(--hl-orange)", color: "var(--hl-lime-ink)", flexShrink: 0, boxShadow: "0 10px 24px -10px rgba(193,122,18,0.7)" }}
                   >
-                    <HomeGlyph name="mic" size={20} />
+                    <IconPlay size={20} color="currentColor" />
                   </Link>
                 </div>
               </>
             )}
+
+            {/* New artists see the full invitation; returning artists get a compact CTA. */}
+            <div
+              className={`ap-home-create${loading || projects.length > 0 ? " ap-home-create-compact" : ""}`}
+              style={{
+                position: "relative",
+                overflow: "hidden",
+                borderRadius: 30,
+                padding: "26px 22px 24px",
+                border: "1px solid var(--hl-line)",
+                background:
+                  "radial-gradient(110% 120% at 100% 100%, rgba(214,51,108,0.55), transparent 60%), radial-gradient(80% 90% at 0% 0%, rgba(193,122,18,0.10), transparent 60%), linear-gradient(135deg, #15161E 0%, #1A1520 55%, #3A1626 100%)",
+              }}
+            >
+              <div className="ap-home-create-copy">
+              <span className="ap-home-create-badge" style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "5px 11px", borderRadius: 999, background: "rgba(193,122,18,0.12)", color: "var(--hl-lime)", fontSize: 11, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase" }}>
+                AI Producer
+              </span>
+              <h1 className="ap-home-title" style={{ marginTop: 14, maxWidth: 260 }}>
+                What are we making today?
+              </h1>
+              <p style={{ margin: "8px 0 0", maxWidth: 240, fontSize: 14, color: "var(--hl-muted)" }}>
+                Drop a beat, follow the plan and hit record.
+              </p>
+              </div>
+              <div className="ap-home-create-action">
+              <button
+                type="button"
+                className="ap-home-press"
+                onClick={() => router.push("/app/studio")}
+                style={{ marginTop: 20, display: "inline-flex", alignItems: "center", gap: 8, border: "none", borderRadius: 999, padding: "14px 26px", background: "var(--hl-lime)", color: "var(--hl-lime-ink)", fontFamily: "inherit", fontSize: 15, fontWeight: 700, cursor: "pointer", boxShadow: "0 10px 26px -10px rgba(193,122,18,0.6)" }}
+              >
+                <span aria-hidden style={{ fontSize: 18, lineHeight: 1 }}>+</span> Start a song
+              </button>
+              <p style={{ margin: "8px 0 0", fontSize: 12, color: "var(--hl-muted)" }}>Song unlock · {SONG_PATH_CREDITS} credits</p>
+              </div>
+            </div>
 
             <div style={{ marginTop: 36, display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 12 }}>
               <h2 className="ap-home-title">Recent projects</h2>
