@@ -85,6 +85,56 @@ type TaskRow = {
   song_sections?: { label?: string | null; type?: string | null } | null;
 };
 
+/**
+ * True while any Console modal (mixer, take picker, FX editor, handoff, …) is on screen.
+ * Every modal in this app renders with role="dialog" + aria-modal="true", so a DOM scan
+ * is enough — the floating "Takes" tab must never sit on top of one.
+ */
+function useModalOpen(): boolean {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    let raf = 0;
+    const read = () => {
+      raf = 0;
+      let found = false;
+      const nodes = document.querySelectorAll('[role="dialog"], [aria-modal="true"]');
+      for (const node of Array.from(nodes)) {
+        const el = node as HTMLElement;
+        if (el.closest("template")) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) continue;
+        // Must actually be on screen: a dialog parked off-viewport is not open.
+        if (r.bottom <= 0 || r.right <= 0) continue;
+        if (r.top >= window.innerHeight || r.left >= window.innerWidth) continue;
+        found = true;
+        break;
+      }
+      setOpen((prev) => (prev === found ? prev : found));
+    };
+    const schedule = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(read);
+    };
+    read();
+    const mo = new MutationObserver(schedule);
+    mo.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["style", "class", "hidden", "aria-hidden"],
+    });
+    window.addEventListener("resize", schedule);
+    window.addEventListener("scroll", schedule, true);
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      mo.disconnect();
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("scroll", schedule, true);
+    };
+  }, []);
+  return open;
+}
+
 export default function ConsolePage({ projectId }: { projectId: string }) {
   const router = useRouter();
   const [loading, setLoading] = useState(true);
@@ -106,6 +156,8 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
   const dismissedLongTakeRef = useRef<Set<string>>(new Set());
   const produceConfirmedAtRef = useRef<number>(0);
   const [takesSheetOpen, setTakesSheetOpen] = useState(false);
+  /** A Console modal is open: the floating Takes tab must not float over it. */
+  const modalOpen = useModalOpen();
   const [relabelTaskId, setRelabelTaskId] = useState<string | null>(null);
   const [relabelBusy, setRelabelBusy] = useState(false);
   const [relabelError, setRelabelError] = useState<string | null>(null);
@@ -603,6 +655,7 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
         "Add a beat or record a take to start directing AP"
       }
     />
+    {!modalOpen ? (
     <button
       type="button"
       onClick={() => setTakesSheetOpen(true)}
@@ -630,6 +683,7 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
     >
       Takes
     </button>
+    ) : null}
     <RelabelTracksSheet
       open={takesSheetOpen}
       tracks={relabelRows}
