@@ -849,6 +849,7 @@ export function AppShell({
             >
               <IconBell size={17} color={C.text} />
             </HeaderIconButton>
+            {visual !== "home" && (
                         <button
               type="button"
               onClick={() => go("profile", "/app?tab=profile")}
@@ -868,6 +869,7 @@ export function AppShell({
             >
               <ArtistAvatar seed={avatarSeed} size={32} />
             </button>
+            )}
           </div>
         </header>
 
