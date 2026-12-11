@@ -1147,6 +1147,7 @@ export default function ProjectDetailPage() {
           stage?: string;
           created_at?: string;
           started_at?: string;
+          output_data?: { tick_lock_at?: string } | null;
         }[];
         const produceJob = jobs.find((j) => j.type === "PRODUCE_SONG");
         const js = (produceJob?.status || "").toLowerCase();
@@ -1156,8 +1157,12 @@ export default function ProjectDetailPage() {
             String(produceJob?.started_at || produceJob?.created_at || "")
           );
           const ageMs = origin && Number.isFinite(origin) ? Date.now() - origin : 0;
-          // 8 min with no live advance = stalled (worker restart / empty queue), not "still working"
-          if (ageMs > 8 * 60_000) {
+          // Stalled = no engine heartbeat for 20 min. Total age alone is not a stall:
+          // big sessions keep layering tracks well past 8 min.
+          const beat = Date.parse(String(produceJob?.output_data?.tick_lock_at || ""));
+          const lastAlive = Math.max(Number.isFinite(beat) ? beat : 0, Number.isFinite(origin) ? origin : 0);
+          const idleMs = lastAlive ? Date.now() - lastAlive : 0;
+          if (idleMs > 20 * 60_000) {
             setError(
               "A previous produce job stalled. Tap Produce again to start a fresh job — your recordings are safe."
             );

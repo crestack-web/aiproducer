@@ -7493,12 +7493,24 @@ export function ProducerView({
         const js = (produceJob?.status || "").toLowerCase();
         if (produceJob?.id) setProduceJobId(String(produceJob.id));
         if (js === "queued" || js === "processing" || js === "running") {
-          const startedRaw = (produceJob as { started_at?: string })?.started_at
-            || (produceJob as { created_at?: string })?.created_at;
-          const startedMs = startedRaw ? Date.parse(String(startedRaw)) : 0;
-          const ageMs = startedMs ? Date.now() - startedMs : 0;
-          // Older than 8 minutes with no active poll session → treat as stalled, not "working"
-          if (ageMs > 8 * 60_000 && js !== "queued") {
+          // Judge by the engine's last heartbeat, not total job age: big sessions
+          // legitimately run well past 8 min while layering many choir/double tracks.
+          const pj = produceJob as {
+            started_at?: string;
+            created_at?: string;
+            output_data?: { tick_lock_at?: string } | null;
+          };
+          const toMs = (v?: string | null) => {
+            const n = v ? Date.parse(String(v)) : 0;
+            return Number.isFinite(n) ? n : 0;
+          };
+          const anchorMs = Math.max(
+            toMs(pj?.output_data?.tick_lock_at),
+            toMs(pj?.started_at),
+            toMs(pj?.created_at)
+          );
+          const idleMs = anchorMs ? Date.now() - anchorMs : 0;
+          if (idleMs > 20 * 60_000 && js !== "queued") {
             setProduceUi("failed");
             setProduceStage("failed");
             setProduceError(
