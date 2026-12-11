@@ -5,8 +5,13 @@
  * Copy link + email invite; roles: artist / producer / listener.
  */
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { ApSession, ApSessionMember, ApSessionRole } from "@/lib/sessions/types";
+import {
+  INITIAL_VOICE_ROOM_STATE,
+  SessionVoiceRoom,
+  type VoiceRoomSnapshot,
+} from "@/lib/sessions/voice-room";
 
 type Props = {
   projectId: string;
@@ -73,6 +78,12 @@ export default function ApSessionsPanel({
   const [copied, setCopied] = useState(false);
   const [tab, setTab] = useState<"collaborate" | "chat">("collaborate");
   const [projectTitle, setProjectTitle] = useState("Project");
+  const [voiceState, setVoiceState] = useState<VoiceRoomSnapshot>(INITIAL_VOICE_ROOM_STATE);
+  const voiceRoomRef = useRef<SessionVoiceRoom | null>(null);
+  const voiceJoinIdRef = useRef(0);
+  const voiceOptOutRef = useRef(false);
+  const membersRef = useRef(members);
+  membersRef.current = members;
 
   const canInvite = myRole === "owner" || myRole === "producer" || myRole == null;
 
@@ -214,6 +225,68 @@ export default function ApSessionsPanel({
       setSending(false);
     }
   }, [email, session, inviteRole, ensureSession]);
+
+  const joinVoice = useCallback(async (sessionId: string) => {
+    const joinId = ++voiceJoinIdRef.current;
+    voiceOptOutRef.current = false;
+    const previous = voiceRoomRef.current;
+    voiceRoomRef.current = null;
+    if (previous) void previous.leave();
+    setVoiceState({ ...INITIAL_VOICE_ROOM_STATE, phase: "joining" });
+
+    try {
+      const { createClient } = await import("@/lib/supabase/client");
+      const supabase = createClient();
+      const { data: { user }, error: userError } = await supabase.auth.getUser();
+      if (userError || !user) throw new Error("Sign in again to join voice chat.");
+      if (joinId !== voiceJoinIdRef.current) return;
+      const memberName = membersRef.current.find((member) => member.user_id === user.id)?.display_name;
+      const room = new SessionVoiceRoom({
+        supabase,
+        sessionId,
+        userId: user.id,
+        displayName: memberName || user.email?.split("@")[0] || "Collaborator",
+        onChange: (snapshot) => {
+          if (joinId === voiceJoinIdRef.current) setVoiceState(snapshot);
+        },
+      });
+      voiceRoomRef.current = room;
+      await room.start();
+      if (joinId !== voiceJoinIdRef.current) await room.leave();
+    } catch (error) {
+      if (joinId === voiceJoinIdRef.current) {
+        setVoiceState({
+          ...INITIAL_VOICE_ROOM_STATE,
+          phase: "error",
+          error: error instanceof Error ? error.message : "Could not join voice chat.",
+        });
+      }
+    }
+  }, []);
+
+  const leaveVoice = useCallback(async () => {
+    voiceOptOutRef.current = true;
+    voiceJoinIdRef.current += 1;
+    const room = voiceRoomRef.current;
+    voiceRoomRef.current = null;
+    setVoiceState({ ...INITIAL_VOICE_ROOM_STATE, phase: "closed" });
+    if (room) await room.leave();
+  }, []);
+
+  useEffect(() => {
+    if (open) voiceOptOutRef.current = false;
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || !session || session.status !== "active" || voiceOptOutRef.current) return;
+    void joinVoice(session.id);
+    return () => {
+      voiceJoinIdRef.current += 1;
+      const room = voiceRoomRef.current;
+      voiceRoomRef.current = null;
+      if (room) void room.leave();
+    };
+  }, [open, session?.id, session?.status, joinVoice]);
 
   useEffect(() => {
     if (!open) return;
@@ -676,6 +749,76 @@ export default function ApSessionsPanel({
 
         {tab === "chat" && (
           <div style={{ position: "relative", padding: "16px 18px 20px" }}>
+            {session && (
+              <div
+                aria-live="polite"
+                style={{
+                  marginBottom: 14,
+                  padding: 14,
+                  borderRadius: 16,
+                  border: `1px solid ${voiceState.phase === "connected" ? "rgba(52,211,153,0.24)" : "rgba(255,255,255,0.08)"}`,
+                  background: voiceState.phase === "connected" ? "rgba(52,211,153,0.06)" : "rgba(255,255,255,0.03)",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <span style={{ width: 34, height: 34, borderRadius: 11, display: "grid", placeItems: "center", background: "rgba(52,211,153,0.12)", color: "#34D399" }}>
+                    <Icon d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3" size={17} />
+                  </span>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 14, fontWeight: 750 }}>Voice chat</div>
+                    <div style={{ fontSize: 11.5, color: muted, marginTop: 2 }}>
+                      {voiceState.phase === "joining"
+                        ? "Allow microphone access to join…"
+                        : voiceState.phase === "connected"
+                          ? voiceState.muted
+                            ? "Muted — unmute when you want to talk."
+                            : `Open mic — just speak. ${voiceState.connectedPeers} ${voiceState.connectedPeers === 1 ? "person" : "people"} connected.`
+                          : "Talk hands-free with everyone in this session."}
+                    </div>
+                  </div>
+                </div>
+                {voiceState.error && (
+                  <div style={{ marginTop: 10, fontSize: 12, lineHeight: 1.45, color: "#F87171" }}>{voiceState.error}</div>
+                )}
+                {voiceState.phase === "connected" || voiceState.phase === "joining" ? (
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 7, marginTop: 12 }}>
+                    <button
+                      type="button"
+                      disabled={voiceState.phase === "joining"}
+                      aria-pressed={voiceState.muted}
+                      onClick={() => voiceRoomRef.current?.setMuted(!voiceState.muted)}
+                      style={{ ...ghostBtn, padding: "9px 6px", borderRadius: 11, color: voiceState.muted ? "#F87171" : text, opacity: voiceState.phase === "joining" ? 0.5 : 1 }}
+                    >
+                      {voiceState.muted ? "Unmute" : "Mute"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={voiceState.phase === "joining"}
+                      aria-pressed={voiceState.speakerMuted}
+                      onClick={() => voiceRoomRef.current?.setSpeakerMuted(!voiceState.speakerMuted)}
+                      style={{ ...ghostBtn, padding: "9px 6px", borderRadius: 11, color: text, opacity: voiceState.phase === "joining" ? 0.5 : 1 }}
+                    >
+                      {voiceState.speakerMuted ? "Speakers on" : "Speakers off"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void leaveVoice()}
+                      style={{ ...ghostBtn, padding: "9px 6px", borderRadius: 11, color: "#F87171" }}
+                    >
+                      Leave
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void joinVoice(session.id)}
+                    style={{ ...primaryBtn, marginTop: 12, padding: "10px 14px", fontSize: 13 }}
+                  >
+                    Join voice
+                  </button>
+                )}
+              </div>
+            )}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 14 }}>
               {[
                 { k: "Status", v: live ? "Live" : session ? roleLabel(session.status) : "Not started", c: live ? "#34D399" : text },
@@ -718,6 +861,7 @@ export default function ApSessionsPanel({
                 }}
                 onClick={async () => {
                   if (!session) return;
+                  await leaveVoice();
                   await fetch(`/api/sessions/${session.id}`, {
                     method: "PATCH",
                     headers: { "Content-Type": "application/json" },
