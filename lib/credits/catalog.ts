@@ -1,20 +1,20 @@
 /**
- * AP Credits catalog — package face value maps 1 credit = $0.01.
+ * AP Credits catalog — package face value maps 10 credits = $1 (one 2-min beat).
  * Song-path spend uses plan per-song economics (cheaper than $4.99 session download).
  */
 import { PLANS, SESSION_PRICE_USD, type PlanId } from "@/lib/plans";
 
-/** 1 credit ≡ $0.01 USD of package face value */
-export const CREDITS_PER_USD = 100;
+/** 10 credits = $1 = cost of generating one beat */
+export const CREDITS_PER_USD = 10;
 
 /** Unified song-path cost in credits (= Artist ~$2.50/song). Cheaper than session $4.99. */
-export const SONG_PATH_CREDITS = 250;
+export const SONG_PATH_CREDITS = 25;
 
 /** Session cash unlock — unchanged */
 export const SESSION_DOWNLOAD_USD = SESSION_PRICE_USD;
 
 /** Credits to redeem instead of $4.99 (same entitlement as cash unlock) */
-export const SESSION_DOWNLOAD_CREDITS = Math.round(SESSION_PRICE_USD * CREDITS_PER_USD); // 499
+export const SESSION_DOWNLOAD_CREDITS = Math.round(SESSION_PRICE_USD * CREDITS_PER_USD); // 50
 
 export type CreditPackageId = Extract<PlanId, "creator" | "band" | "pro">;
 
