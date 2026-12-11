@@ -19,6 +19,7 @@ import { useTheme } from "@/lib/theme";
 import { grantedPlanForEmail, planDisplayName, resolveSubscriptionPlan } from "@/lib/subscription-grants";
 import { ApPaywall } from "@/components/ap-paywall";
 import { ApLoader } from "@/components/loading-states";
+import { CREDITS_PER_USD } from "@/lib/credits/catalog";
 
 const GENRES = [
   "R&B",
@@ -1278,15 +1279,15 @@ function StudioPageInner() {
                     <div style={{ marginTop: 8, fontSize: 11.5, color: C.textFaint, lineHeight: 1.4 }}>
                       {beatDurationSec <= FREE_MAX_SEC ? (
                         <>
-                          <span style={{ color: C.brass }}>Free · up to {Math.max(1, Math.round(FREE_MAX_SEC / 60))} min</span>
+                          <span style={{ color: C.brass }}>Free allowance · up to {FREE_MAX_SEC}s</span>
                           {" · "}
-                          Est. cost ~${estimateStudioBeatCostUsd(beatDurationSec).toFixed(2)}
+                          Est. ~{Number((estimateStudioBeatCostUsd(beatDurationSec) * CREDITS_PER_USD).toFixed(2))} AP Credits
                           {" · "}AP covers {FREE_GEN_COUNT} free generation
                         </>
                       ) : (
                         <>
-                          Above free {Math.max(1, Math.round(FREE_MAX_SEC / 60))} min — shorten or upgrade · Est. ~$
-                          {estimateStudioBeatCostUsd(beatDurationSec).toFixed(2)}
+                          Above free {FREE_MAX_SEC}s — shorten or upgrade · Est. ~
+                          {Number((estimateStudioBeatCostUsd(beatDurationSec) * CREDITS_PER_USD).toFixed(2))} AP Credits
                         </>
                       )}
                     </div>
@@ -1406,19 +1407,18 @@ function StudioPageInner() {
               }}
             >
               <div style={{ fontWeight: 700, color: C.brass, marginBottom: 4, fontSize: 11, letterSpacing: 0.04, textTransform: "uppercase" }}>
-                Free AP beat
+                Beat credits
               </div>
               You get <strong style={{ color: C.text }}>{FREE_GEN_COUNT} free beat</strong> (up to{" "}
               <strong style={{ color: C.text }}>90 seconds</strong>).
-              {" "}Listening in Studio is free — <strong style={{ color: C.text }}>downloading</strong> requires
-              paying for the session or finishing the full song and unlocking it.
-              After your free generation, AP can still make more beats; those are{" "}
-              <strong style={{ color: C.text }}>billable on song download</strong> after Produce.
+              {" "}Listening in Studio is free. Additional beats are priced in{" "}
+              <strong style={{ color: C.text }}>AP Credits</strong> based on length —{" "}
+              {CREDITS_PER_USD} credits = $1. Downloads require an unlocked session or song.
               <div style={{ marginTop: 6, color: C.text }}>
-                This length (~{beatDurationSec}s) estimates{" "}
-                <strong>~${estimateStudioBeatCostUsd(beatDurationSec).toFixed(2)}</strong>
+                Estimated beat cost ({beatDurationSec}s):{" "}
+                <strong>~{Number((estimateStudioBeatCostUsd(beatDurationSec) * CREDITS_PER_USD).toFixed(2))} AP Credits</strong>
                 {beatDurationSec <= FREE_MAX_SEC
-                  ? " — covered by your free generation if you still have it"
+                  ? " — free if your one-time allowance is unused"
                   : " — above free length; upgrade or shorten"}
                 .
               </div>
