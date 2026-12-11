@@ -52,7 +52,7 @@ export async function POST(
   if (plan === "session" && meta.download_unlocked === true) {
     return NextResponse.json({ unlocked: true, already: true });
   }
-  // Pack bought from a song's paywall: spend 250 of the new credits on this song after payment.
+  // Pack bought from a song's paywall: spend 25 of the new credits on this song after payment.
   const unlockSong = plan !== "session" && body.unlockSong === true && meta.download_unlocked !== true;
 
   if (!whopKey()) {
