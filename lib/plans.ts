@@ -14,7 +14,7 @@ export type PlanDef = {
   priceUsdYear?: number;
   /** AP Credits granted by a one-time pack (1 credit = $0.01 face; bigger packs include bonus credits) */
   credits?: number;
-  /** Song paths the pack covers at SONG_PATH_CREDITS (250) each. Packs are one-time, not monthly. */
+  /** Song paths the pack covers at SONG_PATH_CREDITS (25) each. Packs are one-time, not monthly. */
   songsPerMonth?: number;
   perSongHint?: string;
   features: string[];
@@ -43,12 +43,12 @@ export const PLANS: PlanDef[] = [
     tagline: "Credit pack for independent artists — never expires",
     badge: "Most popular",
     priceUsd: 25,
-    credits: 2500,
+    credits: 250,
     songsPerMonth: 10,
     perSongHint: "$2.50 / song",
     features: [
-      "2,500 AP Credits (never expire)",
-      "10 songs at 250 credits ($2.50 each vs $4.99 download)",
+      "250 AP Credits (never expire)",
+      "10 songs at 25 credits ($2.50 each vs $4.99 download)",
       "One-time purchase — buy again only when you need more",
       "WAV + MP3 export when unlocked",
       "Professional mix & master",
@@ -61,12 +61,12 @@ export const PLANS: PlanDef[] = [
     tagline: "Credit pack for EPs and multiple releases — never expires",
     badge: "Best value",
     priceUsd: 59,
-    credits: 6500,
+    credits: 650,
     songsPerMonth: 26,
     perSongHint: "~$2.27 / song",
     features: [
-      "6,500 AP Credits (never expire) — 10% bonus",
-      "26 songs at 250 credits (~$2.27 each vs $4.99 download)",
+      "650 AP Credits (never expire) — 10% bonus",
+      "26 songs at 25 credits (~$2.27 each vs $4.99 download)",
       "One-time purchase — credits roll until you use them",
       "Everything in Artist pack",
       "Priority mastering queue",
@@ -80,12 +80,12 @@ export const PLANS: PlanDef[] = [
     tagline: "Credit pack for labels and high volume — never expires",
     badge: "Studio scale",
     priceUsd: 129,
-    credits: 15500,
+    credits: 1550,
     songsPerMonth: 62,
     perSongHint: "~$2.08 / song",
     features: [
-      "15,500 AP Credits (never expire) — 20% bonus",
-      "62 songs at 250 credits (~$2.08 each vs $4.99 download)",
+      "1,550 AP Credits (never expire) — 20% bonus",
+      "62 songs at 25 credits (~$2.08 each vs $4.99 download)",
       "One-time purchase — no monthly burn of unused capacity",
       "Everything in Band pack",
       "Priority mastering queue",
@@ -118,7 +118,7 @@ export function planPriceLabel(
   }
   const songs = plan.songsPerMonth || 1;
   const perSong = plan.priceUsd / songs;
-  const credits = plan.credits ?? Math.round(plan.priceUsd * 100);
+  const credits = plan.credits ?? Math.round(plan.priceUsd * 10);
   return {
     primary: `${formatUsd(plan.priceUsd)}`,
     secondary: `one-time · ${credits.toLocaleString()} credits · ${songs} songs · ~${formatUsd(Math.round(perSong * 100) / 100)}/song`,
