@@ -3,7 +3,7 @@
  *
  * - Every completed produce is its own song version: "<project title> V<n>".
  * - AP_FREE_PRODUCES_PER_SONG (default 5) completed produces are included per song.
- * - Beyond that, each extra produce costs AP_EXTRA_PRODUCE_CREDITS (default 50 = $0.50 face)
+ * - Beyond that, each extra produce costs AP_EXTRA_PRODUCE_CREDITS (default 5 = $0.50 face)
  *   from the AP Credits wallet. Charged when the job is accepted; refunded if the job fails.
  * - Song unlock stays project-level (projects.metadata.download_unlocked) and covers all versions.
  */
@@ -24,7 +24,7 @@ export function freeProducesPerSong(): number {
 
 /** Credits charged for each produce past the free limit (1 credit = $0.01). */
 export function extraProduceCredits(): number {
-  return intEnv("AP_EXTRA_PRODUCE_CREDITS", 50, 1);
+  return intEnv("AP_EXTRA_PRODUCE_CREDITS", 5, 1);
 }
 
 export function versionLabel(n: number): string {
