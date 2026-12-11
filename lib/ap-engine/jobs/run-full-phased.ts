@@ -466,7 +466,7 @@ export async function runFullProduceWithCheckpoints(opts: {
             const i = Number(layerMatch[1]);
             const n = Math.max(1, Number(layerMatch[2]));
             await reportWithProgress("arranging", {
-              progressHint: 80 + Math.floor((6 * (i - 1)) / n),
+              progressHint: 79 + Math.floor((9 * i) / n), // 79..88: visibly moves every few layers
               layer: i,
               of: n,
               role: "vocal",
@@ -475,9 +475,9 @@ export async function runFullProduceWithCheckpoints(opts: {
           }
           const hint =
             s.includes("mix") || s.includes("blend")
-              ? 88
+              ? 89
               : s.includes("master")
-                ? 92
+                ? 93
                 : 80;
           await reportWithProgress(
             s.includes("master") ? "mastering" : s.includes("mix") ? "mixing" : "arranging",
