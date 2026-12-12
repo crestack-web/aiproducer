@@ -71,11 +71,13 @@ try {
     model: string;
     stream: boolean;
     messages: Array<{ role: string; content: string }>;
+    audio?: { voice?: string; format?: string };
+    modalities?: unknown;
   };
   assert.equal(body.model, "google/lyria-3-pro-preview");
   assert.equal(body.stream, false);
-  assert.equal("modalities" in body, false, "Lyria does not support the speech modalities parameter");
-  assert.equal("audio" in body, false, "Lyria does not support speech voice/audio settings");
+  assert.equal("modalities" in body, false, "Lyria rejects the speech modalities parameter");
+  assert.deepEqual(body.audio, { voice: "alloy", format: "mp3" }, "Audio must be requested or OpenRouter omits it");
   assert.equal(body.messages[0]?.role, "user");
   assert.match(body.messages[0]?.content ?? "", /NO VOCALS OR HUMAN VOICE: instruments only\. No singing, rapping, spoken word, choir, humming, lyrics, or vocal samples\./);
   assert.equal(result.buffer.equals(audio), true);
@@ -159,6 +161,66 @@ try {
     assert.equal(generated.buffer.equals(audio), true, "Keep all generated audio bytes");
     assert.equal(calls, 1, "Handling a generated beat must not generate or bill again");
   }
+
+  // Real Lyria shape: audio is a top-level hosted asset, not a chat message.
+  const assetAudio = Buffer.alloc(2048, 9);
+  assetAudio.write("ID3", 0, "ascii");
+  let assetCalls = 0;
+  globalThis.fetch = async (input: string | URL | Request): Promise<Response> => {
+    assetCalls++;
+    if (String(input).includes("model-assets.openrouter.ai")) {
+      return new Response(new Uint8Array(assetAudio), {
+        status: 200,
+        headers: { "Content-Type": "audio/mpeg" },
+      });
+    }
+    return new Response(
+      JSON.stringify({
+        id: "gen-test-assets",
+        output_assets: [
+          {
+            url: "https://model-assets.openrouter.ai/model-examples/google/lyria-3-pro-preview/beat.mp3",
+            media_type: "audio/mpeg",
+            size_bytes: assetAudio.length,
+            text: "[[A0]]\n[[B1]]",
+          },
+        ],
+        input_assets: [],
+        duration_ms: 26910,
+        usage: { cost: 0.08 },
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  };
+  const assetResult = await provider.generate({
+    projectId: "p",
+    userId: "u",
+    prompt: "Beat",
+    durationSec: 30,
+    kind: "full",
+  });
+  assert.equal(assetCalls, 2, "The hosted asset URL is downloaded exactly once");
+  assert.equal(assetResult.buffer.equals(assetAudio), true);
+  assert.equal(assetResult.extension, "mp3");
+  assert.equal(Math.round(assetResult.durationSec), 27, "Provider duration_ms is used");
+  assert.equal(assetResult.metadata?.lyria_text, "[[A0]]\n[[B1]]");
+
+  // Inline base64 assets must not trigger a download.
+  let inlineAssetCalls = 0;
+  globalThis.fetch = async (): Promise<Response> => {
+    inlineAssetCalls++;
+    return new Response(
+      JSON.stringify({
+        output_assets: [
+          { url: `data:audio/mpeg;base64,${audioBase64}`, media_type: "audio/mpeg", text: "[[A0]]" },
+        ],
+      }),
+      { status: 200 }
+    );
+  };
+  const inlineAsset = await provider.generate({ projectId: "p", userId: "u", prompt: "Beat" });
+  assert.equal(inlineAsset.buffer.equals(audio), true);
+  assert.equal(inlineAssetCalls, 1, "Inline assets must not be downloaded");
 
   globalThis.fetch = async (): Promise<Response> =>
     new Response(JSON.stringify({ error: { code: 402, message: "Insufficient credits" } }), {

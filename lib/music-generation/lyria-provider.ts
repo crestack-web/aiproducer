@@ -3,10 +3,18 @@
  *
  *   POST https://openrouter.ai/api/v1/chat/completions
  *   headers: Authorization: Bearer <key>, Content-Type: application/json
- *   body: { model, messages, stream: false }
+ *   body: { model, messages, audio: { voice, format }, stream: false }
  *
- * Lyria selects its audio output automatically. Do not send speech-only
- * modalities/audio/voice fields: OpenRouter rejects them for this model.
+ * OpenRouter only attaches the generated audio to the response when the
+ * gateway-level `audio` config is requested (it is not listed in the model's
+ * `supported_parameters`, but it is accepted independently — every official
+ * Lyria / GPT-Audio model example sends it). Do NOT send `modalities`; that
+ * speech-only field is the one this model rejects.
+ *
+ * Lyria's music response is not a standard chat completion: the audio often
+ * arrives in a top-level `output_assets: [{ url | data, media_type, text }]`
+ * array (plus `duration_ms` / `usage.cost`), so extraction must read that
+ * shape as well as `choices[].message.audio` / content blocks.
  *
  * Key: OPENROUTER_API_KEY (or lowercase openrouter_api_key as saved in Vercel).
  * Model: LYRIA_MODEL (default "google/lyria-3-pro-preview"). Never log the key.
@@ -172,7 +180,12 @@ function str(v: unknown): string | undefined {
 }
 
 type AudioValue = { data?: string; url?: string; mimeType?: string };
-type ExtractedAudio = AudioValue & { texts: string[]; finishReason?: string; blockReason?: string };
+type ExtractedAudio = AudioValue & {
+  texts: string[];
+  durationMs?: number;
+  finishReason?: string;
+  blockReason?: string;
+};
 
 function formatMime(format: string | undefined): string | undefined {
   if (!format) return undefined;
@@ -192,10 +205,63 @@ function audioUrlFromText(text: string): string | undefined {
   return trimmed.match(/https:\/\/[^\s)\]"']+\.(?:mp3|wav|ogg|flac|m4a)(?:\?[^\s)\]"']*)?/i)?.[0];
 }
 
-/** Chat Completions can return message.audio, content blocks, or Gemini-style inline data. */
+/**
+ * Lyria (and other OpenRouter audio models) can return generated audio in a
+ * top-level `output_assets` array: `{ url, media_type, size_bytes, text }`.
+ * These are usually hosted audio files, but inline base64 is accepted too.
+ */
 function extractFromChatCompletion(json: AnyObj): ExtractedAudio | null {
   let lastAudio: AudioValue | null = null;
+  let durationMs: number | undefined;
   const texts: string[] = [];
+
+  const noteDuration = (value: unknown) => {
+    const n = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
+    if (Number.isFinite(n) && n > 0 && durationMs === undefined) durationMs = n;
+  };
+
+  const visitAsset = (asset: unknown) => {
+    const o = asObj(asset);
+    if (!o) return;
+    const mimeType =
+      str(o.media_type) ??
+      str(o.mimeType) ??
+      str(o.mime_type) ??
+      formatMime(str(o.format));
+    const data = str(o.data) ?? str(o.base64) ?? str(o.audio);
+    const url =
+      str(o.url) ??
+      str(o.audio_url) ??
+      str(asObj(o.audio_url)?.url) ??
+      str(asObj(o.audioUrl)?.url);
+    const looksAudio =
+      Boolean(mimeType?.startsWith("audio/")) ||
+      /audio|music/i.test(str(o.type) ?? "") ||
+      // Untyped assets with audio bytes/URL are assumed to be the beat.
+      (!mimeType && Boolean(data || url));
+    if (!looksAudio) return;
+    if (url?.startsWith("data:audio/")) {
+      lastAudio = { data: url, ...(mimeType ? { mimeType } : {}) };
+    } else if (data || url) {
+      lastAudio = {
+        ...(data ? { data } : {}),
+        ...(url ? { url } : {}),
+        ...(mimeType ? { mimeType } : {}),
+      };
+    }
+    noteDuration(o.duration_ms ?? o.durationMs);
+    const text = str(o.text) ?? str(o.transcript);
+    if (text) {
+      const trimmed = text.trim();
+      if (trimmed.startsWith("data:audio/")) {
+        lastAudio = { data: trimmed };
+      } else {
+        const textUrl = audioUrlFromText(trimmed);
+        if (textUrl && !lastAudio) lastAudio = { url: textUrl };
+        else if (trimmed) texts.push(text);
+      }
+    }
+  };
 
   const visitBlock = (block: unknown) => {
     const o = asObj(block);
@@ -258,14 +324,44 @@ function extractFromChatCompletion(json: AnyObj): ExtractedAudio | null {
   const candidate = asObj(asArr(json.candidates)[0]);
   visitContent(asObj(candidate?.content)?.parts);
 
+  // Primary Lyria shape: generated audio/assets live at the top level.
+  for (const key of ["output_assets", "outputAssets"] as const) {
+    for (const asset of asArr(json[key])) visitAsset(asset);
+  }
+  for (const asset of asArr(message?.output_assets ?? message?.outputAssets)) visitAsset(asset);
+  if (json.audio) visitBlock({ type: "audio", audio: json.audio });
+  noteDuration(json.duration_ms ?? json.durationMs);
+
   if (!lastAudio) return null;
   const audio = lastAudio as AudioValue;
   return {
     ...audio,
     texts,
+    ...(durationMs !== undefined ? { durationMs } : {}),
     finishReason: str(choice?.finish_reason) ?? str(choice?.finishReason) ?? str(candidate?.finishReason),
     blockReason:
       str(asObj(json.promptFeedback)?.blockReason) ?? str(asObj(json.prompt_feedback)?.block_reason),
+  };
+}
+
+/** Redacted response shape for diagnosing "no audio" without leaking prompts or audio. */
+function responseShape(json: AnyObj): Record<string, unknown> {
+  const choice = asObj(asArr(json.choices)[0]);
+  const message = asObj(choice?.message);
+  const content = message?.content;
+  const audio = asObj(message?.audio);
+  return {
+    response_keys: Object.keys(json).slice(0, 25),
+    choice_keys: choice ? Object.keys(choice).slice(0, 25) : [],
+    message_keys: message ? Object.keys(message).slice(0, 25) : [],
+    audio_keys: audio ? Object.keys(audio).slice(0, 25) : undefined,
+    content_kind: Array.isArray(content) ? "array" : typeof content,
+    content_block_types: Array.isArray(content)
+      ? content.map((block) => str(asObj(block)?.type) ?? typeof block).slice(0, 12)
+      : undefined,
+    output_assets: Array.isArray(json.output_assets) ? json.output_assets.length : undefined,
+    finish_reason: str(choice?.finish_reason) ?? str(choice?.finishReason),
+    has_usage_cost: asObj(json.usage)?.cost !== undefined,
   };
 }
 
@@ -496,6 +592,10 @@ export class LyriaMusicProvider implements MusicGenerationProvider {
       {
         model,
         messages: [{ role: "user", content: prompt }],
+        // OpenRouter only includes generated audio when this gateway-level
+        // config is present. `modalities` is NOT sent: Lyria rejects that
+        // speech-specific field. Every official Lyria example sends `audio`.
+        audio: { voice: "alloy", format: "mp3" },
         stream: false,
       },
       deadline
@@ -523,12 +623,14 @@ export class LyriaMusicProvider implements MusicGenerationProvider {
     const extracted = extractFromChatCompletion(json);
     if (!extracted) {
       const safety = safetyHint(json, res.text);
+      const shape = responseShape(json);
+      log({ event: "no_audio", endpoint, model, reason: safety ? "safety_blocked" : "no_audio", ...shape });
       throw new MusicGenerationError(
         "PROVIDER_ERROR",
         safety
           ? `Lyria returned no audio (likely safety-blocked: ${safety})`
           : "Lyria returned no audio in the OpenRouter response",
-        { provider: "lyria", details: { endpoint, reason: safety ? "safety_blocked" : "no_audio" } }
+        { provider: "lyria", details: { endpoint, reason: safety ? "safety_blocked" : "no_audio", ...shape } }
       );
     }
 
@@ -553,7 +655,11 @@ export class LyriaMusicProvider implements MusicGenerationProvider {
 
     const returnedMimeType = decoded.mimeType ?? extracted.mimeType;
     const { contentType, extension } = outputDetails(buffer, returnedMimeType);
-    const actualSec = (extension === "wav" ? wavDurationSec(buffer) : null) ?? requestedSec;
+    const actualSec =
+      (extension === "wav" ? wavDurationSec(buffer) : null) ??
+      (extracted.durationMs ? extracted.durationMs / 1000 : null) ??
+      requestedSec;
+    const cost = asObj(json.usage)?.cost;
     const text = extracted.texts.join("\n").slice(0, 8000);
     let structure: unknown = undefined;
     if (text) {
@@ -574,6 +680,8 @@ export class LyriaMusicProvider implements MusicGenerationProvider {
       bytes: buffer.length,
       requested_duration_sec: requestedSec,
       duration_sec: Math.round(actualSec * 10) / 10,
+      provider_reported_duration_ms: extracted.durationMs ?? null,
+      cost_usd: typeof cost === "number" ? cost : null,
       elapsed_ms: Date.now() - started,
     });
 
