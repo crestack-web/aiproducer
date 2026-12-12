@@ -187,6 +187,40 @@ export function createMusicGenerationPlan(input: {
   };
 }
 
+const TERMINAL_JOB_STATUSES = ["FAILED", "CANCELLED"];
+
+/**
+ * Best-effort, idempotent refund of a beat credit debit. Returns false when the
+ * refund could not be recorded so callers can surface it for reconciliation.
+ */
+async function refundBeatCharge(opts: {
+  userId: string;
+  chargeKey: string;
+  amount: number;
+  reference?: string;
+  note: string;
+}): Promise<boolean> {
+  if (!opts.userId || opts.amount <= 0) return false;
+  try {
+    const refund = await grantCredits({
+      userId: opts.userId,
+      amount: Math.floor(opts.amount),
+      idempotencyKey: `beat-refund:${opts.chargeKey}`,
+      entryType: "refund",
+      reference: opts.reference,
+      note: opts.note,
+    });
+    if (!refund.ok) {
+      console.error("[music-gen] beat refund needs reconciliation", opts.chargeKey, refund.error);
+      return false;
+    }
+    return true;
+  } catch (refundError) {
+    console.error("[music-gen] beat refund needs reconciliation", opts.chargeKey, refundError);
+    return false;
+  }
+}
+
 export async function enqueueMusicGeneration(
   req: MusicGenerationRequest
 ): Promise<{ jobId: string; status: MusicJobStatus; deduped?: boolean }> {
@@ -195,14 +229,41 @@ export async function enqueueMusicGeneration(
   const idem =
     req.idempotencyKey ||
     `music:${req.userId}:${req.projectId}:${kind}:${(req.prompt || "").slice(0, 40)}`;
+  // Scope the credit debit to this enqueue attempt. A retry after a failed,
+  // refunded beat must be charged again, while duplicate submits of the same
+  // attempt still dedupe on the job idempotency key.
+  const attemptToken = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  const chargeKey = `beat-charge:${idem}:${attemptToken}`;
 
   const { data: existing } = await supabase
     .from("music_generation_jobs")
-    .select("id, status")
+    .select("id, status, user_id")
     .eq("idempotency_key", idem)
-    .in("status", ["CREATED", "SUBMITTING", "GENERATING", "DOWNLOADING", "PROCESSING", "COMPLETED"])
     .maybeSingle();
-  if (existing) return { jobId: existing.id, status: existing.status as MusicJobStatus, deduped: true };
+  if (existing) {
+    const terminal = TERMINAL_JOB_STATUSES.includes(existing.status);
+    if (!terminal && existing.user_id !== req.userId) {
+      // Never return (or hijack) another account's job for a client-supplied key.
+      throw new MusicGenerationError(
+        "LIMIT_EXCEEDED",
+        "That beat request is already in progress. Try again shortly.",
+        { details: { code: "BEAT_GEN_IN_FLIGHT", canBillable: false, canSubscribe: false } }
+      );
+    }
+    if (!terminal) {
+      return { jobId: existing.id, status: existing.status as MusicJobStatus, deduped: true };
+    }
+    // Failed attempts must not permanently occupy the key: retire it so the
+    // artist can retry the same beat as a fresh billable action.
+    try {
+      await supabase
+        .from("music_generation_jobs")
+        .update({ idempotency_key: `retired:${existing.id}` })
+        .eq("id", existing.id);
+    } catch {
+      /* the insert below will surface a real conflict */
+    }
+  }
 
   // New generation only — successful COMPLETED jobs consume quota; failures do not
   const requestedSec = Math.round(req.durationSec || DEFAULT_FULL_BEAT_SEC);
@@ -255,9 +316,14 @@ export async function enqueueMusicGeneration(
     .maybeSingle();
   if (!project) throw new MusicGenerationError("UNAUTHORIZED", "Project not found or not owned by user");
 
+  // Variant B shares the parent user action. It must never rewrite the
+  // project's billing metadata: A and B finish in arbitrary order and
+  // last-writer-wins would erase the credit-paid flag.
+  const isVariant = Number(req.variantIndex) > 0;
+
   // Stamp free-slot metadata immediately so sequential gate sees an open free project
   // even before the job reaches COMPLETED (prevents parallel free gens).
-  if (!quotaSnap.isPaid && !quotaSnap.billableGeneration) {
+  if (!isVariant && !quotaSnap.isPaid && !quotaSnap.billableGeneration) {
     try {
       const { data: projRow } = await supabase
         .from("projects")
@@ -276,6 +342,7 @@ export async function enqueueMusicGeneration(
             free_beat_generation: true,
             free_beat_slot: true,
             beat_generation_billable: false,
+            beat_paid_with_credits: false,
           },
         })
         .eq("id", req.projectId)
@@ -283,7 +350,7 @@ export async function enqueueMusicGeneration(
     } catch (e) {
       console.warn("[music-gen] free slot stamp failed", e);
     }
-  } else if (!quotaSnap.isPaid && quotaSnap.billableGeneration) {
+  } else if (!isVariant && !quotaSnap.isPaid && quotaSnap.billableGeneration) {
     try {
       const { data: projRow } = await supabase
         .from("projects")
@@ -302,6 +369,8 @@ export async function enqueueMusicGeneration(
             free_beat_generation: false,
             free_beat_slot: false,
             beat_generation_billable: true,
+            // Billable beats are paid in AP Credits at generation time.
+            beat_paid_with_credits: true,
           },
         })
         .eq("id", req.projectId)
@@ -313,12 +382,14 @@ export async function enqueueMusicGeneration(
 
   // Beats beyond the free allowance are paid with credits, charged once per generation.
   let beatCreditsCharged = false;
-  if (!quotaSnap.isPaid && quotaSnap.billableGeneration && !req.skipQuotaCheck) {
+  const billableByCredits =
+    !quotaSnap.isPaid && quotaSnap.billableGeneration && !req.skipQuotaCheck;
+  if (billableByCredits) {
     const beatCost = BEAT_CREDIT_COST;
     const spent = await spendCredits({
       userId: req.userId,
       amount: beatCost,
-      idempotencyKey: `beat-charge:${idem}`,
+      idempotencyKey: chargeKey,
       entryType: "beat",
       projectId: req.projectId,
       note: `Beat generation (${beatCost} credits)`,
@@ -382,8 +453,10 @@ export async function enqueueMusicGeneration(
         duration_sec: plan.durationSec ?? requestedSec,
         estimated_cost_usd: estimateBeatCostUsd(plan.durationSec ?? requestedSec),
         cost_rate_usd_per_sec: Number(process.env.ELEVENLABS_MUSIC_COST_PER_SEC_USD || 0.00583),
-        free_beat_generation: !quotaSnap.billableGeneration && !quotaSnap.isPaid,
-        billable_generation: Boolean(quotaSnap.billableGeneration),
+        free_beat_generation: !isVariant && !quotaSnap.billableGeneration && !quotaSnap.isPaid,
+        billable_generation: !isVariant && Boolean(quotaSnap.billableGeneration),
+        variant_index: Number(req.variantIndex) || 0,
+        charge_key: billableByCredits ? chargeKey : null,
         edit_section: req.editSection || null,
       },
     })
@@ -393,25 +466,27 @@ export async function enqueueMusicGeneration(
   if (error || !job) {
     const { data: again } = await supabase
       .from("music_generation_jobs")
-      .select("id, status")
+      .select("id, status, user_id")
       .eq("idempotency_key", idem)
       .maybeSingle();
-    if (again) return { jobId: again.id, status: again.status as MusicJobStatus, deduped: true };
-    // The debit succeeded but the job row did not: return the credits rather
-    // than charging for a generation that never started.
+    const againTerminal =
+      again != null && TERMINAL_JOB_STATUSES.includes(again.status);
+    // The debit succeeded but this row did not: return the credits rather than
+    // charging for a generation that never started (or was deduped away).
     if (beatCreditsCharged) {
-      try {
-        await grantCredits({
-          userId: req.userId,
-          amount: BEAT_CREDIT_COST,
-          idempotencyKey: `beat-refund:${idem}`,
-          entryType: "refund",
-          reference: idem,
-          note: "Refund: beat generation could not start",
-        });
-      } catch (refundError) {
-        console.error("[music-gen] enqueue refund failed", refundError);
-      }
+      await refundBeatCharge({
+        userId: req.userId,
+        chargeKey,
+        amount: BEAT_CREDIT_COST,
+        reference: idem,
+        note: againTerminal
+          ? "Refund: beat attempt ended before the job started"
+          : "Refund: duplicate beat enqueue",
+      });
+    }
+    if (again && again.user_id === req.userId && !againTerminal) {
+      // Another worker owns this exact action; reuse its job.
+      return { jobId: again.id, status: again.status as MusicJobStatus, deduped: true };
     }
     throw error || new Error("Could not create music generation job");
   }
@@ -844,37 +919,50 @@ export async function tickMusicGenerationJob(jobId: string) {
       .eq("id", jobId);
 
     {
-      const { data: projRow } = await supabase
-        .from("projects")
-        .select("metadata")
-        .eq("id", job.project_id)
-        .maybeSingle();
-      const prevMeta =
-        projRow?.metadata && typeof projRow.metadata === "object"
-          ? (projRow.metadata as Record<string, unknown>)
-          : {};
       const input =
         job.input_data && typeof job.input_data === "object"
           ? (job.input_data as Record<string, unknown>)
           : {};
-      const billable = input.billable_generation === true;
-      const freeSlot = input.free_beat_generation === true || (!billable && !input.billable_generation);
-      const costUsd =
-        typeof input.estimated_cost_usd === "number"
-          ? input.estimated_cost_usd
-          : estimateBeatCostUsd(Number(job.duration_sec) || result.durationSec || 60);
-      const nextMeta: Record<string, unknown> = {
-        ...prevMeta,
-        free_beat_generation: freeSlot && !billable,
-        free_beat_slot: freeSlot && !billable,
-        beat_generation_billable: billable,
-        beat_cost_usd: billable ? costUsd : prevMeta.beat_cost_usd ?? 0,
-        beat_duration_sec: result.durationSec || job.duration_sec,
-      };
-      await supabase
-        .from("projects")
-        .update({ status: "beat_ready", metadata: nextMeta })
-        .eq("id", job.project_id);
+      const isVariant = Number(input.variant_index) > 0;
+      if (isVariant) {
+        // Variant B of the same user action: publish the beat but leave the
+        // primary job's billing metadata untouched.
+        await supabase
+          .from("projects")
+          .update({ status: "beat_ready" })
+          .eq("id", job.project_id);
+      } else {
+        const { data: projRow } = await supabase
+          .from("projects")
+          .select("metadata")
+          .eq("id", job.project_id)
+          .maybeSingle();
+        const prevMeta =
+          projRow?.metadata && typeof projRow.metadata === "object"
+            ? (projRow.metadata as Record<string, unknown>)
+            : {};
+        const billable = input.billable_generation === true;
+        const freeSlot = input.free_beat_generation === true || (!billable && !input.billable_generation);
+        const costUsd =
+          typeof input.estimated_cost_usd === "number"
+            ? input.estimated_cost_usd
+            : estimateBeatCostUsd(Number(job.duration_sec) || result.durationSec || 60);
+        const nextMeta: Record<string, unknown> = {
+          ...prevMeta,
+          free_beat_generation: freeSlot && !billable,
+          free_beat_slot: freeSlot && !billable,
+          beat_generation_billable: billable,
+          // Billable beats are charged in AP Credits at generation time; the
+          // USD COGS estimate must not be added again at session checkout.
+          beat_paid_with_credits: billable,
+          beat_cost_usd: billable ? costUsd : prevMeta.beat_cost_usd ?? 0,
+          beat_duration_sec: result.durationSec || job.duration_sec,
+        };
+        await supabase
+          .from("projects")
+          .update({ status: "beat_ready", metadata: nextMeta })
+          .eq("id", job.project_id);
+      }
     }
 
     logJob({
@@ -906,29 +994,40 @@ export async function tickMusicGenerationJob(jobId: string) {
       })
       .eq("id", jobId);
     // Refund only a real debit for this exact action; provider charges are separate.
+    const jobInput =
+      job.input_data && typeof job.input_data === "object"
+        ? (job.input_data as Record<string, unknown>)
+        : {};
+    const jobIsVariant = Number(jobInput.variant_index) > 0;
     try {
+      const chargeKey =
+        typeof jobInput.charge_key === "string" && jobInput.charge_key
+          ? jobInput.charge_key
+          : `beat-charge:${job.idempotency_key}`;
       const { data: debit, error: debitError } = await supabase
         .from("credit_ledger")
         .select("amount")
         .eq("user_id", job.user_id)
-        .eq("idempotency_key", `beat-charge:${job.idempotency_key}`)
+        .eq("idempotency_key", chargeKey)
         .maybeSingle();
       if (debitError) throw debitError;
       if (debit && Number(debit.amount) < 0) {
-        const refund = await grantCredits({
+        await refundBeatCharge({
           userId: job.user_id,
+          chargeKey,
           amount: -Number(debit.amount),
-          idempotencyKey: `beat-refund:${job.idempotency_key}`,
-          entryType: "refund",
           reference: jobId,
           note: "Refund for failed beat generation",
         });
-        if (!refund.ok) throw new Error(refund.error);
       }
     } catch (refundError) {
       console.error("[music-gen] failed beat refund needs reconciliation", jobId, refundError);
     }
-    await supabase.from("projects").update({ status: "failed" }).eq("id", job.project_id);
+    // Variant B shares the parent action: its failure must not fail the project
+    // (the primary beat may already be ready or still generating).
+    if (!jobIsVariant) {
+      await supabase.from("projects").update({ status: "failed" }).eq("id", job.project_id);
+    }
     throw err;
   }
 }

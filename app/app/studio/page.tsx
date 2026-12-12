@@ -177,6 +177,8 @@ function StudioPageInner() {
     creditCost: number;
     balance: number | null;
     needsTopUp: boolean;
+    /** Project created by the rejected attempt — retried in place, not orphaned. */
+    projectId: string | null;
   } | null>(null);
   const [creditBalance, setCreditBalance] = useState<number | null>(null);
   const [beatCreditCost, setBeatCreditCost] = useState(DEFAULT_BEAT_CREDIT_COST);
@@ -620,7 +622,7 @@ function StudioPageInner() {
    * charge. Show a credit confirmation when the artist can afford it; when the
    * wallet is short, open the credit-pack modal instead.
    */
-  async function openBeatCreditGate(message: string, cost?: number) {
+  async function openBeatCreditGate(message: string, cost?: number, projectId?: string) {
     const wallet = await refreshWallet();
     const creditCost = Math.max(1, Math.floor(cost ?? wallet.cost));
     setLimitMessage(message);
@@ -635,24 +637,30 @@ function StudioPageInner() {
       creditCost,
       balance: wallet.balance,
       needsTopUp: false,
+      projectId: projectId ?? null,
     });
   }
 
-  async function createAndGenerate(opts?: { billable?: boolean }) {
+  async function createAndGenerate(opts?: { billable?: boolean; projectId?: string }) {
 
     if (creating) return; // one generation at a time (client)
     setCreating(true);
     setError(null);
     setLimitMessage(null);
-    let projectId: string | null = null;
+    // A project created by this call can be discarded on failure; a project
+    // passed in (credit retry of a rejected attempt) must be kept.
+    let createdProjectId: string | null = null;
+    let activeProjectId: string | null = opts?.projectId ?? null;
     try {
       if (beatMode === "upload" && !beatFile) throw new Error("Choose a beat file to upload");
 
-      // Vague prompt + AI mode → ask for specificity instead of wasting a credit
-      if (beatMode === "ai" && beatDurationSec > FREE_MAX_SEC && !opts?.billable) {
-        // Longer than free allowance → pay with AP Credits (or top up if short)
+      // Longer-than-free beats are paid with credits for free-tier artists
+      // only. Paid plans include long beats and are never charged here.
+      if (beatMode === "ai" && !isPaidPlan && beatDurationSec > FREE_MAX_SEC && !opts?.billable) {
         await openBeatCreditGate(
-          `Free beats are limited to ${FREE_MAX_SEC}s. Continue with a ${beatDurationSec}s beat for ${beatCreditCost} AP Credits, or choose ${FREE_MAX_SEC}s or shorter.`
+          `Free beats are limited to ${FREE_MAX_SEC}s. Continue with a ${beatDurationSec}s beat for ${beatCreditCost} AP Credits, or choose ${FREE_MAX_SEC}s or shorter.`,
+          undefined,
+          opts?.projectId
         );
         setCreating(false);
         return;
@@ -673,26 +681,33 @@ function StudioPageInner() {
         setClarifyOpen(true); // show advanced controls if not already
       }
 
-      const createRes = await fetch("/api/projects", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title:
-            beatMode === "upload" && beatFile
-              ? beatFile.name.replace(/\.[^.]+$/, "")
-              : `${mood} ${genre}`,
-          genre,
-          mood,
-          tempo,
-          prompt: prompt.trim() || undefined,
-        }),
-      });
-      if (!createRes.ok) {
-        const j = await createRes.json().catch(() => ({}));
-        throw new Error(typeof j.error === "string" ? j.error : "Could not start session");
+      let project: { id: string };
+      if (opts?.projectId) {
+        // Retry in place: the rejected attempt already created this project.
+        project = { id: opts.projectId };
+      } else {
+        const createRes = await fetch("/api/projects", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title:
+              beatMode === "upload" && beatFile
+                ? beatFile.name.replace(/\.[^.]+$/, "")
+                : `${mood} ${genre}`,
+            genre,
+            mood,
+            tempo,
+            prompt: prompt.trim() || undefined,
+          }),
+        });
+        if (!createRes.ok) {
+          const j = await createRes.json().catch(() => ({}));
+          throw new Error(typeof j.error === "string" ? j.error : "Could not start session");
+        }
+        ({ project } = (await createRes.json()) as { project: { id: string } });
+        createdProjectId = project.id;
+        activeProjectId = project.id;
       }
-      const { project } = await createRes.json();
-      projectId = project.id;
 
       if (beatMode === "upload") {
         await uploadCustomBeat(project.id, beatFile!);
@@ -768,7 +783,8 @@ function StudioPageInner() {
               // Pay with AP Credits; open the pack picker if the wallet is short.
               await openBeatCreditGate(
                 msg,
-                typeof details.cost === "number" ? details.cost : undefined
+                typeof details.cost === "number" ? details.cost : undefined,
+                project.id
               );
             } else {
               setError(msg);
@@ -823,7 +839,8 @@ function StudioPageInner() {
         genre,
         mood,
       });
-      projectId = null; // prevent discard on success path
+      createdProjectId = null; // prevent discard on success path
+      activeProjectId = null;
 
       // Refresh list so Your beats updates
       try {
@@ -840,19 +857,19 @@ function StudioPageInner() {
       void togglePlayBeat(project.id);
     } catch (e) {
       // Never delete a project that already has a beat (poll timeout / UI error after success)
-      if (projectId) {
+      if (activeProjectId) {
         // An AI request may already have generated/billed audio even if delivery
         // fails. Never cascade-delete its project on an uncertain response.
-        let keep = beatMode === "ai";
+        let keep = beatMode === "ai" || !createdProjectId;
         try {
           const res = await fetch("/api/projects");
           if (res.ok) {
             const json = await res.json();
-            const row = (json.projects || []).find((x: Project) => x.id === projectId);
+            const row = (json.projects || []).find((x: Project) => x.id === activeProjectId);
             if (row?.has_beat || (row?.status && row.status !== "draft" && row.status !== "failed")) {
               keep = true;
               setReadyBeat({
-                projectId,
+                projectId: activeProjectId,
                 title:
                   beatMode === "upload" && beatFile
                     ? beatFile.name.replace(/\.[^.]+$/, "")
@@ -864,8 +881,8 @@ function StudioPageInner() {
               setProjects((json.projects || []).filter((x: Project) => x.status !== "draft" && (x.status !== "failed" || x.has_beat)));
               if (row.has_beat) {
                 setError(null);
-                void loadBeatVersions(projectId);
-                void togglePlayBeat(projectId);
+                void loadBeatVersions(activeProjectId);
+                void togglePlayBeat(activeProjectId);
                 return;
               }
             }
@@ -873,7 +890,7 @@ function StudioPageInner() {
         } catch {
           /* ignore */
         }
-        if (!keep) await discardFailedProject(projectId);
+        if (!keep && createdProjectId) await discardFailedProject(createdProjectId);
       }
       setError(e instanceof Error ? e.message : "Something went wrong");
     } finally {
@@ -1357,7 +1374,12 @@ function StudioPageInner() {
                       style={{ width: "100%", accentColor: C.brass }}
                     />
                     <div style={{ marginTop: 8, fontSize: 11.5, color: C.textFaint, lineHeight: 1.4 }}>
-                      {beatDurationSec <= FREE_MAX_SEC ? (
+                      {isPaidPlan ? (
+                        <>
+                          <span style={{ color: C.brass }}>Included in your plan</span>
+                          {" · "}No AP Credits are charged for beats
+                        </>
+                      ) : beatDurationSec <= FREE_MAX_SEC ? (
                         <>
                           <span style={{ color: C.brass }}>Free allowance · up to {FREE_MAX_SEC}s</span>
                           {" · "}
@@ -1482,22 +1504,31 @@ function StudioPageInner() {
               }}
             >
               <div style={{ fontWeight: 700, color: C.brass, marginBottom: 4, fontSize: 11, letterSpacing: 0.04, textTransform: "uppercase" }}>
-                Beat credits
+                {isPaidPlan ? "Plan beats" : "Beat credits"}
               </div>
-              You get <strong style={{ color: C.text }}>{FREE_GEN_COUNT} free beat</strong> (up to{" "}
-              <strong style={{ color: C.text }}>90 seconds</strong>).
-              {" "}Listening in Studio is free. Additional beats cost{" "}
-              <strong style={{ color: C.text }}>{beatCreditCost} AP Credits</strong> each —{" "}
-              {CREDITS_PER_USD} credits = $1. Downloads require an unlocked session or song.
-              <div style={{ marginTop: 6, color: C.text }}>
-                Your balance:{" "}
-                <strong>
-                  {creditBalance != null ? `${creditBalance.toLocaleString()} credits` : "—"}
-                </strong>
-                {beatDurationSec <= FREE_MAX_SEC
-                  ? " — this beat is free if your one-time allowance is unused."
-                  : ` — this ${beatDurationSec}s beat uses ${beatCreditCost} credits.`}
-              </div>
+              {isPaidPlan ? (
+                <>
+                  AI beats are included in your plan — no AP Credits are charged.
+                  {" "}Listening in Studio is free. Downloads require an unlocked session or song.
+                </>
+              ) : (
+                <>
+                  You get <strong style={{ color: C.text }}>{FREE_GEN_COUNT} free beat</strong> (up to{" "}
+                  <strong style={{ color: C.text }}>90 seconds</strong>).
+                  {" "}Listening in Studio is free. Additional beats cost{" "}
+                  <strong style={{ color: C.text }}>{beatCreditCost} AP Credits</strong> each —{" "}
+                  {CREDITS_PER_USD} credits = $1. Downloads require an unlocked session or song.
+                  <div style={{ marginTop: 6, color: C.text }}>
+                    Your balance:{" "}
+                    <strong>
+                      {creditBalance != null ? `${creditBalance.toLocaleString()} credits` : "—"}
+                    </strong>
+                    {beatDurationSec <= FREE_MAX_SEC
+                      ? " — this beat is free if your one-time allowance is unused."
+                      : ` — this ${beatDurationSec}s beat uses ${beatCreditCost} credits.`}
+                  </div>
+                </>
+              )}
             </div>
           ) : beatMode === "upload" ? (
             <div
@@ -2320,7 +2351,10 @@ function StudioPageInner() {
                   onClick={() => {
                     setCreditGate(null);
                     setLimitMessage(null);
-                    void createAndGenerate({ billable: true });
+                    void createAndGenerate({
+                      billable: true,
+                      projectId: creditGate.projectId ?? undefined,
+                    });
                   }}
                   style={{
                     width: "100%",

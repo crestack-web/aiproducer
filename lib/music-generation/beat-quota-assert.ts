@@ -119,7 +119,7 @@ export async function assertBeatGenAllowed(
         billableGeneration: true,
         sequentialBlocked: false,
         message:
-          "This beat is billable — cost is added to your song download after you Produce.",
+          "This beat is billable — it is paid with AP Credits when it generates.",
       };
     }
     return snap;

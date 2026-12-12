@@ -20,6 +20,7 @@ const route = fs.readFileSync(
   "utf8"
 );
 const studio = fs.readFileSync(path.join(root, "app/app/studio/page.tsx"), "utf8");
+const sessionCharge = fs.readFileSync(path.join(root, "lib/session-charge.ts"), "utf8");
 
 function assert(cond, msg) {
   if (!cond) {
@@ -59,6 +60,43 @@ assert(studio.includes("FREE_LENGTH_PRESETS"), "studio free length presets");
 assert(studio.includes("Longer beats unlock when you subscribe or finish a song"), "locked length message");
 assert(studio.includes("PER_SONG_BEAT_GEN_LIMIT"), "studio handles per-song limit");
 assert(studio.includes('setBeatMode("upload")'), "per-song limit switches to upload");
+
+// Paid plans include long beats and must never be sent to the credit gate.
+assert(
+  /beatMode === "ai" && !isPaidPlan && beatDurationSec > FREE_MAX_SEC/.test(studio),
+  "credit gate skips paid plans"
+);
+assert(
+  studio.includes("AI beats are included in your plan"),
+  "paid-plan beat copy does not advertise credit costs"
+);
+
+// Credit-charged beats are the full beat price: no USD surcharge at checkout.
+assert(service.includes("beat_paid_with_credits"), "service stamps credit-paid beats");
+assert(sessionCharge.includes("meta.beat_paid_with_credits === true"), "session charge skips credit-paid beats");
+assert(sessionCharge.includes("!paidWithCredits"), "session charge guards the USD surcharge");
+
+// Each enqueue attempt is charged independently so a retry after a refunded
+// failure is billed again instead of reusing the old debit/refund pair.
+assert(service.includes("const chargeKey = `beat-charge:${idem}:${attemptToken}`"), "debit key is attempt-scoped");
+assert(service.includes("idempotencyKey: chargeKey"), "spendCredits uses the attempt key");
+assert(service.includes("idempotency_key: `retired:${existing.id}`"), "failed attempts release their idempotency key");
+assert(service.includes("existing.user_id !== req.userId"), "enqueue never returns another user's job");
+assert(service.includes("again.user_id === req.userId && !againTerminal"), "insert fallback dedupes only active same-user jobs");
+assert(service.includes("beat-refund:${opts.chargeKey}"), "refunds are idempotent per charge key");
+
+// Variant B must not clobber the primary job's billing metadata.
+assert(service.includes("const isVariant = Number(req.variantIndex) > 0"), "enqueue detects variant B");
+assert(service.includes("variant_index: Number(req.variantIndex) || 0"), "variant index is stored on the job");
+assert(service.includes("if (isVariant)") && service.includes("if (!jobIsVariant)"), "variants skip billing metadata/project failure");
+
+// Limit/credit rejections must not strand the project as failed.
+assert(route.includes("let jobStarted = false"), "route tracks whether a job started");
+assert(route.includes("if (jobStarted)"), "route marks the project failed only after enqueue");
+
+// Credit retry reuses the rejected project instead of orphaning a new draft.
+assert(studio.includes("projectId: creditGate.projectId ?? undefined"), "credit retry reuses the project");
+assert(studio.includes("if (opts?.projectId)"), "studio can generate into an existing project");
 
 // Pure function reimplementation of estimate for numeric checks
 function estimate(sec, rate = 0.15) {

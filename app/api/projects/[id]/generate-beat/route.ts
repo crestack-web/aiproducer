@@ -64,15 +64,9 @@ export async function POST(req: Request, ctx: Ctx) {
         : Number(process.env.MUSIC_PREVIEW_DURATION_SEC || 12);
 
   const service = createServiceClient();
+  let jobStarted = false;
 
   try {
-    // Mark project as generating so the UI can poll correctly
-    await service
-      .from("projects")
-      .update({ status: "generating_beat" })
-      .eq("id", projectId)
-      .eq("user_id", user.id);
-
     const enqueued = await enqueueMusicGeneration({
       projectId,
       userId: user.id,
@@ -94,6 +88,16 @@ export async function POST(req: Request, ctx: Ctx) {
           ? `beat-edit:${user.id}:${projectId}:${parsed.data.editSection}:${Date.now()}`
           : `beat:${user.id}:${projectId}:${kind}`),
     });
+
+    // Only mark the project as generating once a job actually exists. A limit
+    // or credit rejection must leave the project in its previous state instead
+    // of leaving a failed/orphaned draft behind.
+    jobStarted = true;
+    await service
+      .from("projects")
+      .update({ status: "generating_beat" })
+      .eq("id", projectId)
+      .eq("user_id", user.id);
 
     // Dual options: second arrangement (same user action, no extra quota hit)
     if (kind === "full" || kind === "preview") {
@@ -184,15 +188,18 @@ export async function POST(req: Request, ctx: Ctx) {
       music_job: job,
     });
   } catch (e) {
-    // Best-effort status update — do not fail the error response if this throws
-    try {
-      await service
-        .from("projects")
-        .update({ status: "failed" })
-        .eq("id", projectId)
-        .eq("user_id", user.id);
-    } catch {
-      /* ignore */
+    // Best-effort status update — do not fail the error response if this throws.
+    // Only a generation that actually started should be marked failed.
+    if (jobStarted) {
+      try {
+        await service
+          .from("projects")
+          .update({ status: "failed" })
+          .eq("id", projectId)
+          .eq("user_id", user.id);
+      } catch {
+        /* ignore */
+      }
     }
 
     if (e instanceof MusicGenerationError) {
