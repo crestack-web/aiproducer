@@ -2,6 +2,7 @@ import { createServiceClient } from "@/lib/supabase/server";
 import { MusicGenerationError } from "./types";
 import { hasInFlightBeatGeneration } from "./in-flight-beat";
 import {
+  BEAT_CREDIT_COST,
   DEFAULT_FULL_BEAT_SEC,
   FREE_DURATION_OPTIONS_SEC,
   FREE_MAX_DURATION_SEC,
@@ -84,6 +85,7 @@ export async function assertBeatGenAllowed(
             freeMaxDurationSec: snap.freeMaxDurationSec,
             requestedSec: want,
             estimatedCostUsd: estimateBeatCostUsd(want),
+            cost: BEAT_CREDIT_COST,
             canBillable: true,
             canSubscribe: true,
           },
@@ -103,6 +105,7 @@ export async function assertBeatGenAllowed(
             freeLimit: snap.freeLimit,
             finishedFreeProjects: snap.finishedFreeProjects,
             estimatedCostUsd: estimateBeatCostUsd(want),
+            cost: BEAT_CREDIT_COST,
             canBillable: true,
             canSubscribe: true,
           },

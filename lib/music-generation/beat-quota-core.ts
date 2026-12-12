@@ -1,7 +1,13 @@
 import { grantedPlanForEmail } from "@/lib/subscription-grants";
 import { createServiceClient } from "@/lib/supabase/server";
+import { DEFAULT_BEAT_CREDIT_COST } from "./beat-credit";
 
 export const FREE_BEAT_GEN_COUNT = Number(process.env.BEAT_GEN_FREE_COUNT || 1) || 1;
+/** Flat credits charged per beat beyond the free allowance (10 credits = $1). */
+export const BEAT_CREDIT_COST = Math.max(
+  1,
+  Math.floor(Number(process.env.BEAT_CREDIT_COST || DEFAULT_BEAT_CREDIT_COST))
+);
 export const FREE_MAX_DURATION_SEC = Number(process.env.BEAT_GEN_FREE_MAX_SEC || 90) || 90;
 export const FREE_DURATION_OPTIONS_SEC = [60, 90].filter((s) => s <= FREE_MAX_DURATION_SEC);
 export const MAX_BEAT_GENS_PER_SONG = Number(process.env.MAX_BEAT_GENS_PER_SONG || 3) || 3;

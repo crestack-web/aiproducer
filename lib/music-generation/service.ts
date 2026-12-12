@@ -20,7 +20,14 @@ import type {
   ProviderGenerateResult,
 } from "./types";
 import { MusicGenerationError, publicErrorMessage, sanitizeClientErrorMessage, publicBeatLimitMessage } from "./types";
-import { assertBeatGenAllowed, estimateBeatCostUsd, DEFAULT_FULL_BEAT_SEC, isPaidBeatSubscriber, FREE_BEAT_GEN_COUNT } from "./beat-quota";
+import {
+  assertBeatGenAllowed,
+  estimateBeatCostUsd,
+  DEFAULT_FULL_BEAT_SEC,
+  isPaidBeatSubscriber,
+  FREE_BEAT_GEN_COUNT,
+  BEAT_CREDIT_COST,
+} from "./beat-quota";
 
 export function getMusicGenerationMode(): "mock" | "provider" {
   const m = (process.env.MUSIC_GENERATION_MODE || "").toLowerCase();
@@ -220,6 +227,7 @@ export async function enqueueMusicGeneration(
       } as unknown as Awaited<ReturnType<typeof assertBeatGenAllowed>>)
     : await assertBeatGenAllowed(req.userId, requestedSec, {
         projectId: req.projectId,
+        forceBillable: req.forceBillable,
       });
   // Section / AI beat edits: Artist & Band only
   if (req.editSection && String(req.editSection).trim()) {
@@ -304,8 +312,9 @@ export async function enqueueMusicGeneration(
   }
 
   // Beats beyond the free allowance are paid with credits, charged once per generation.
+  let beatCreditsCharged = false;
   if (!quotaSnap.isPaid && quotaSnap.billableGeneration && !req.skipQuotaCheck) {
-    const beatCost = Math.max(1, Math.floor(Number(process.env.BEAT_CREDIT_COST || 10)));
+    const beatCost = BEAT_CREDIT_COST;
     const spent = await spendCredits({
       userId: req.userId,
       amount: beatCost,
@@ -320,9 +329,18 @@ export async function enqueueMusicGeneration(
         spent.error === "insufficient_credits"
           ? `Not enough credits for a new beat (${beatCost} needed, balance ${spent.balance ?? 0}).`
           : "Could not charge credits for this beat. Please try again.",
-        { details: { code: "BEAT_NEEDS_CREDITS", needsCredits: true, cost: beatCost, balance: spent.balance ?? 0 } }
+        {
+          details: {
+            code: "BEAT_NEEDS_CREDITS",
+            needsCredits: true,
+            cost: beatCost,
+            balance: spent.balance ?? 0,
+            estimatedCostUsd: estimateBeatCostUsd(requestedSec),
+          },
+        }
       );
     }
+    beatCreditsCharged = !spent.alreadyApplied;
   }
 
   const plan = createMusicGenerationPlan({
@@ -379,6 +397,22 @@ export async function enqueueMusicGeneration(
       .eq("idempotency_key", idem)
       .maybeSingle();
     if (again) return { jobId: again.id, status: again.status as MusicJobStatus, deduped: true };
+    // The debit succeeded but the job row did not: return the credits rather
+    // than charging for a generation that never started.
+    if (beatCreditsCharged) {
+      try {
+        await grantCredits({
+          userId: req.userId,
+          amount: BEAT_CREDIT_COST,
+          idempotencyKey: `beat-refund:${idem}`,
+          entryType: "refund",
+          reference: idem,
+          note: "Refund: beat generation could not start",
+        });
+      } catch (refundError) {
+        console.error("[music-gen] enqueue refund failed", refundError);
+      }
+    }
     throw error || new Error("Could not create music generation job");
   }
 

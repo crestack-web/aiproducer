@@ -189,25 +189,41 @@ export function publicErrorMessage(errorType: MusicErrorType): string {
 /** User-facing copy for beat quota limit codes (no vendor names). */
 export function publicBeatLimitMessage(
   code: string | undefined,
-  opts?: { freeMaxSec?: number; estimatedCostUsd?: number }
+  opts?: {
+    freeMaxSec?: number;
+    estimatedCostUsd?: number;
+    /** Flat AP Credits charged for a beat beyond the free allowance */
+    creditCost?: number;
+    /** Current wallet balance when known (only used for insufficient-credit copy) */
+    balance?: number;
+  }
 ): string {
   const maxSec = opts?.freeMaxSec ?? 90;
   const cost =
-    typeof opts?.estimatedCostUsd === "number"
-      ? `≈ $${opts.estimatedCostUsd.toFixed(2)}`
-      : null;
+    typeof opts?.creditCost === "number"
+      ? `${opts.creditCost} AP Credits`
+      : typeof opts?.estimatedCostUsd === "number"
+        ? `≈ $${opts.estimatedCostUsd.toFixed(2)}`
+        : null;
   switch (code) {
     case "FREE_DURATION_EXCEEDED":
       return (
-        `Free beats are limited to ${maxSec}s. Choose ${maxSec}s or shorter, or continue with a paid beat` +
+        `Free beats are limited to ${maxSec}s. Choose ${maxSec}s or shorter, or continue with credits` +
         (cost ? ` (${cost}).` : ".")
       );
     case "FREE_COUNT_EXCEEDED":
     case "SEQUENTIAL_FREE_BLOCKED":
       return (
-        "You've used your free beat. Finish the song and pay to download, subscribe, or continue with a paid beat" +
+        "You've used your free beat. Finish the song and pay to download, subscribe, or continue with credits" +
         (cost ? ` (${cost}).` : ".")
       );
+    case "BEAT_NEEDS_CREDITS": {
+      const need = typeof opts?.creditCost === "number" ? opts.creditCost : null;
+      const bal = typeof opts?.balance === "number" ? opts.balance : null;
+      return need != null
+        ? `Not enough credits for a new beat (${need} needed${bal != null ? `, balance ${bal}` : ""}). Top up to continue.`
+        : "Not enough credits for a new beat. Top up to continue.";
+    }
     case "BEAT_GEN_IN_FLIGHT":
       return "A beat is already generating. Wait for it to finish, then try again.";
     case "PER_SONG_BEAT_GEN_LIMIT":

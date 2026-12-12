@@ -20,6 +20,7 @@ import { grantedPlanForEmail, planDisplayName, resolveSubscriptionPlan } from "@
 import { ApPaywall } from "@/components/ap-paywall";
 import { ApLoader } from "@/components/loading-states";
 import { CREDITS_PER_USD } from "@/lib/credits/catalog";
+import { DEFAULT_BEAT_CREDIT_COST } from "@/lib/music-generation/beat-credit";
 
 const GENRES = [
   "R&B",
@@ -106,13 +107,6 @@ const STYLE_PRESETS = [
 /** Beat length presets (seconds). Free tier: 60s and 90s only. */
 const LENGTH_PRESETS = [60, 90, 120, 180, 240] as const;
 const FREE_LENGTH_PRESETS = [60, 90] as const;
-/** Estimated USD/sec — override via env on server; client mirror for preview. */
-/** $1.00 per 2 minutes (120s) — scales with selected length */
-const COST_PER_SEC_USD = 1 / 120;
-function estimateStudioBeatCostUsd(sec: number): number {
-  const s = Math.max(5, Math.min(240, Math.round(sec || 60)));
-  return Math.max(0.25, Math.round(s * COST_PER_SEC_USD * 100) / 100);
-}
 const FREE_MAX_SEC = 90;
 const FREE_GEN_COUNT = 1;
 type Project = {
@@ -178,10 +172,15 @@ function StudioPageInner() {
   const [referenceStyle, setReferenceStyle] = useState("");
   const [clarifyOpen, setClarifyOpen] = useState(false);
   const [limitMessage, setLimitMessage] = useState<string | null>(null);
-  const [upgradeModal, setUpgradeModal] = useState<{
+  const [creditGate, setCreditGate] = useState<{
     message: string;
-    estimatedCostUsd?: number;
+    creditCost: number;
+    balance: number | null;
+    needsTopUp: boolean;
   } | null>(null);
+  const [creditBalance, setCreditBalance] = useState<number | null>(null);
+  const [beatCreditCost, setBeatCreditCost] = useState(DEFAULT_BEAT_CREDIT_COST);
+  const [paywallForCredits, setPaywallForCredits] = useState(false);
   const [tweakSection, setTweakSection] = useState("chorus");
   const [tweakPrompt, setTweakPrompt] = useState("");
   const [tweaking, setTweaking] = useState(false);
@@ -298,6 +297,18 @@ function StudioPageInner() {
         if (!cancelled) {
           setProjects((json.projects || []).filter((p: Project) => p.status !== "draft" && (p.status !== "failed" || p.has_beat)));
           setError(null);
+        }
+        try {
+          const wr = await fetch("/api/credits/wallet", { cache: "no-store" });
+          if (wr.ok && !cancelled) {
+            const wj = await wr.json();
+            if (typeof wj?.wallet?.balance === "number") setCreditBalance(wj.wallet.balance);
+            if (typeof wj?.catalog?.beatCreditCost === "number" && wj.catalog.beatCreditCost > 0) {
+              setBeatCreditCost(wj.catalog.beatCreditCost);
+            }
+          }
+        } catch {
+          /* wallet is advisory — the server still enforces the balance */
         }
       } catch (e) {
         // Keep the last real list visible during a temporary network failure.
@@ -576,6 +587,57 @@ function StudioPageInner() {
     }
   }
 
+  async function refreshWallet(): Promise<{ balance: number | null; cost: number }> {
+    try {
+      const res = await fetch("/api/credits/wallet", { cache: "no-store" });
+      if (res.ok) {
+        const j = await res.json();
+        const balance = typeof j?.wallet?.balance === "number" ? j.wallet.balance : creditBalance;
+        const cost =
+          typeof j?.catalog?.beatCreditCost === "number" && j.catalog.beatCreditCost > 0
+            ? j.catalog.beatCreditCost
+            : beatCreditCost;
+        if (typeof j?.wallet?.balance === "number") setCreditBalance(j.wallet.balance);
+        if (typeof j?.catalog?.beatCreditCost === "number" && j.catalog.beatCreditCost > 0) {
+          setBeatCreditCost(j.catalog.beatCreditCost);
+        }
+        return { balance, cost };
+      }
+    } catch {
+      /* wallet is advisory — the server still enforces the balance */
+    }
+    return { balance: creditBalance, cost: beatCreditCost };
+  }
+
+  function openCreditsPaywall() {
+    setPaywallForCredits(true);
+    setSubscribePaywallProjectId(null);
+    setSubscribePaywallOpen(true);
+  }
+
+  /**
+   * Long/free-exhausted beats are paid with AP Credits, not a separate dollar
+   * charge. Show a credit confirmation when the artist can afford it; when the
+   * wallet is short, open the credit-pack modal instead.
+   */
+  async function openBeatCreditGate(message: string, cost?: number) {
+    const wallet = await refreshWallet();
+    const creditCost = Math.max(1, Math.floor(cost ?? wallet.cost));
+    setLimitMessage(message);
+    setError(null);
+    if (wallet.balance != null && wallet.balance < creditCost) {
+      setCreditGate(null);
+      openCreditsPaywall();
+      return;
+    }
+    setCreditGate({
+      message,
+      creditCost,
+      balance: wallet.balance,
+      needsTopUp: false,
+    });
+  }
+
   async function createAndGenerate(opts?: { billable?: boolean }) {
 
     if (creating) return; // one generation at a time (client)
@@ -588,13 +650,10 @@ function StudioPageInner() {
 
       // Vague prompt + AI mode → ask for specificity instead of wasting a credit
       if (beatMode === "ai" && beatDurationSec > FREE_MAX_SEC && !opts?.billable) {
-        // Longer than free allowance → open paid-beat purchase modal (not a dead-end error)
-        const cost = estimateStudioBeatCostUsd(beatDurationSec);
-        const msg =
-          `Free beats are limited to ${FREE_MAX_SEC}s. Choose ${FREE_MAX_SEC}s or shorter, or continue with a paid beat (≈ $${cost.toFixed(2)}).`;
-        setLimitMessage(msg);
-        setUpgradeModal({ message: msg, estimatedCostUsd: cost });
-        setError(null);
+        // Longer than free allowance → pay with AP Credits (or top up if short)
+        await openBeatCreditGate(
+          `Free beats are limited to ${FREE_MAX_SEC}s. Continue with a ${beatDurationSec}s beat for ${beatCreditCost} AP Credits, or choose ${FREE_MAX_SEC}s or shorter.`
+        );
         setCreating(false);
         return;
       }
@@ -653,6 +712,12 @@ function StudioPageInner() {
             kind: "full",
             billable: Boolean(opts?.billable),
             forceBillable: Boolean(opts?.billable),
+            // Each user action is its own chargeable attempt. Without this the
+            // server reuses the project-wide default key, so a retry after a
+            // failed/refunded billable beat would not be charged again.
+            idempotencyKey: `studio:${project.id}:${Date.now().toString(36)}:${Math.random()
+              .toString(36)
+              .slice(2, 10)}`,
           }),
         });
         const beatJson = await beatRes.json().catch(() => ({}));
@@ -672,6 +737,9 @@ function StudioPageInner() {
               canSubscribe?: boolean;
               upgradePath?: string;
               freeMaxDurationSec?: number;
+              needsCredits?: boolean;
+              cost?: number;
+              balance?: number;
             };
             const limitCode =
               (typeof details.code === "string" && details.code) ||
@@ -679,28 +747,29 @@ function StudioPageInner() {
             const msg =
               typeof j.error === "string"
                 ? j.error
-                : "Free beat limit — finish your current free beat, subscribe, or continue with a paid beat.";
+                : "Free beat limit — finish your current free beat, subscribe, or continue with credits.";
             setLimitMessage(msg);
             if (limitCode === "PER_SONG_BEAT_GEN_LIMIT" || details.upgradePath === "upload_beat") {
               setBeatMode("upload");
               setError(msg);
             } else if (limitCode === "BEAT_GEN_IN_FLIGHT") {
               setError(null);
+            } else if (limitCode === "BEAT_NEEDS_CREDITS" || details.needsCredits) {
+              // Wallet is short — take the artist straight to credit packs.
+              setCreditGate(null);
+              setError(null);
+              openCreditsPaywall();
             } else if (
               limitCode === "FREE_DURATION_EXCEEDED" ||
               limitCode === "SEQUENTIAL_FREE_BLOCKED" ||
               limitCode === "FREE_COUNT_EXCEEDED" ||
               details.canBillable
             ) {
-              const cost =
-                typeof details.estimatedCostUsd === "number"
-                  ? details.estimatedCostUsd
-                  : estimateStudioBeatCostUsd(beatDurationSec);
-              setError(null);
-              setUpgradeModal({
-                message: msg,
-                estimatedCostUsd: cost,
-              });
+              // Pay with AP Credits; open the pack picker if the wallet is short.
+              await openBeatCreditGate(
+                msg,
+                typeof details.cost === "number" ? details.cost : undefined
+              );
             } else {
               setError(msg);
             }
@@ -808,6 +877,9 @@ function StudioPageInner() {
       }
       setError(e instanceof Error ? e.message : "Something went wrong");
     } finally {
+      // A billable attempt debits (and may refund) credits — keep the shown
+      // balance in sync whether it succeeded or failed.
+      if (opts?.billable) void refreshWallet();
       setCreating(false);
     }
   }
@@ -1289,13 +1361,13 @@ function StudioPageInner() {
                         <>
                           <span style={{ color: C.brass }}>Free allowance · up to {FREE_MAX_SEC}s</span>
                           {" · "}
-                          Est. ~{Number((estimateStudioBeatCostUsd(beatDurationSec) * CREDITS_PER_USD).toFixed(2))} AP Credits
+                          Then {beatCreditCost} AP Credits per beat
                           {" · "}AP covers {FREE_GEN_COUNT} free generation
                         </>
                       ) : (
                         <>
-                          Above free {FREE_MAX_SEC}s — shorten or upgrade · Est. ~
-                          {Number((estimateStudioBeatCostUsd(beatDurationSec) * CREDITS_PER_USD).toFixed(2))} AP Credits
+                          Above free {FREE_MAX_SEC}s — shorten or pay with credits ·{" "}
+                          {beatCreditCost} AP Credits
                         </>
                       )}
                     </div>
@@ -1376,21 +1448,16 @@ function StudioPageInner() {
               <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                 <button
                   type="button"
-                  onClick={() =>
-                    setUpgradeModal({
-                      message: limitMessage,
-                      estimatedCostUsd: estimateStudioBeatCostUsd(beatDurationSec),
-                    })
-                  }
+                  onClick={() => void openBeatCreditGate(limitMessage)}
                   style={{ ...chip(false), borderColor: C.brass, color: C.brass, fontWeight: 650 }}
                 >
-                  Options
+                  Pay with credits
                 </button>
                 <button type="button" onClick={() => router.push("/app?tab=library")} style={{ ...chip(false), fontWeight: 650 }}>
                   Finish current song
                 </button>
-                <button type="button" onClick={() => router.push("/app?tab=profile")} style={{ ...chip(true), fontWeight: 650 }}>
-                  Plans
+                <button type="button" onClick={openCreditsPaywall} style={{ ...chip(true), fontWeight: 650 }}>
+                  Buy credits
                 </button>
               </div>
             </div>
@@ -1419,16 +1486,17 @@ function StudioPageInner() {
               </div>
               You get <strong style={{ color: C.text }}>{FREE_GEN_COUNT} free beat</strong> (up to{" "}
               <strong style={{ color: C.text }}>90 seconds</strong>).
-              {" "}Listening in Studio is free. Additional beats are priced in{" "}
-              <strong style={{ color: C.text }}>AP Credits</strong> based on length —{" "}
+              {" "}Listening in Studio is free. Additional beats cost{" "}
+              <strong style={{ color: C.text }}>{beatCreditCost} AP Credits</strong> each —{" "}
               {CREDITS_PER_USD} credits = $1. Downloads require an unlocked session or song.
               <div style={{ marginTop: 6, color: C.text }}>
-                Estimated beat cost ({beatDurationSec}s):{" "}
-                <strong>~{Number((estimateStudioBeatCostUsd(beatDurationSec) * CREDITS_PER_USD).toFixed(2))} AP Credits</strong>
+                Your balance:{" "}
+                <strong>
+                  {creditBalance != null ? `${creditBalance.toLocaleString()} credits` : "—"}
+                </strong>
                 {beatDurationSec <= FREE_MAX_SEC
-                  ? " — free if your one-time allowance is unused"
-                  : " — above free length; upgrade or shorten"}
-                .
+                  ? " — this beat is free if your one-time allowance is unused."
+                  : ` — this ${beatDurationSec}s beat uses ${beatCreditCost} credits.`}
               </div>
             </div>
           ) : beatMode === "upload" ? (
@@ -1759,6 +1827,7 @@ function StudioPageInner() {
                   if (!isPaidPlan) {
                     // Open subscription paywall (not a dead-end profile redirect only)
                     if (readyBeat?.projectId) {
+                      setPaywallForCredits(false);
                       setSubscribePaywallProjectId(readyBeat.projectId);
                       setSubscribePaywallOpen(true);
                     } else {
@@ -1966,6 +2035,7 @@ function StudioPageInner() {
               onClick={() => {
                 setEditGateModal(false);
                 if (readyBeat?.projectId) {
+                  setPaywallForCredits(false);
                   setSubscribePaywallProjectId(readyBeat.projectId);
                   setSubscribePaywallOpen(true);
                 } else {
@@ -2039,12 +2109,16 @@ function StudioPageInner() {
           onClose={() => {
             setSubscribePaywallOpen(false);
             setSubscribePaywallProjectId(null);
+            setPaywallForCredits(false);
           }}
+          showSessionUnlock={!paywallForCredits}
+          creditBalance={creditBalance}
           projectId={subscribePaywallProjectId}
           songTitle={readyBeat?.title || "Your song"}
           onUnlocked={() => {
             setSubscribePaywallOpen(false);
             setSubscribePaywallProjectId(null);
+            setPaywallForCredits(false);
             // Refresh plan flags after checkout return
             try {
               window.location.reload();
@@ -2157,7 +2231,7 @@ function StudioPageInner() {
         </div>
       )}
 
-      {upgradeModal && (
+      {creditGate && (
         <div
           role="dialog"
           aria-modal="true"
@@ -2170,7 +2244,7 @@ function StudioPageInner() {
             alignItems: "flex-end",
             justifyContent: "center",
           }}
-          onClick={() => setUpgradeModal(null)}
+          onClick={() => setCreditGate(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -2184,9 +2258,9 @@ function StudioPageInner() {
               color: C.text,
             }}
           >
-            <div style={{ fontWeight: 800, fontSize: 16, marginBottom: 8 }}>Unlock a longer beat</div>
+            <div style={{ fontWeight: 800, fontSize: 16, marginBottom: 8 }}>Beat credits</div>
             <p style={{ margin: "0 0 12px", fontSize: 13, lineHeight: 1.5, color: C.textMuted }}>
-              {upgradeModal.message}
+              {creditGate.message}
             </p>
             <div
               style={{
@@ -2198,70 +2272,100 @@ function StudioPageInner() {
               }}
             >
               <div style={{ fontSize: 12, fontWeight: 700, color: C.brass, marginBottom: 4 }}>
-                Paid beat price
+                Beat cost
               </div>
               <div style={{ fontSize: 22, fontWeight: 800, color: C.text }}>
-                $
-                {(upgradeModal.estimatedCostUsd ?? estimateStudioBeatCostUsd(beatDurationSec)).toFixed(2)}
+                {creditGate.creditCost} AP Credits
               </div>
               <div style={{ fontSize: 12, color: C.textMuted, marginTop: 4, lineHeight: 1.4 }}>
-                Based on your selected length ({beatDurationSec}s). Pricing:{" "}
-                <strong style={{ color: C.text }}>$1.00 for 2 minutes</strong>
-                {" "}(30s ≈ $0.25 · 1 min ≈ $0.50 · 3 min ≈ $1.50).
-                Charged when you download the produced song.
+                Your balance:{" "}
+                <strong style={{ color: C.text }}>
+                  {creditGate.balance != null
+                    ? `${creditGate.balance.toLocaleString()} credits`
+                    : "—"}
+                </strong>
+                {" · "}
+                {CREDITS_PER_USD} credits = $1. Charged now, refunded automatically if
+                generation fails.
               </div>
             </div>
+            {creditGate.needsTopUp ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setCreditGate(null);
+                  openCreditsPaywall();
+                }}
+                style={{
+                  width: "100%",
+                  padding: "12px 14px",
+                  borderRadius: 12,
+                  border: "none",
+                  background: `linear-gradient(180deg, #FFB089, ${C.brass})`,
+                  color: "#1A1208",
+                  fontWeight: 700,
+                  fontSize: 14,
+                  cursor: "pointer",
+                  fontFamily: "inherit",
+                  marginBottom: 8,
+                }}
+              >
+                Buy credits
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={creating}
+                  onClick={() => {
+                    setCreditGate(null);
+                    setLimitMessage(null);
+                    void createAndGenerate({ billable: true });
+                  }}
+                  style={{
+                    width: "100%",
+                    padding: "12px 14px",
+                    borderRadius: 12,
+                    border: "none",
+                    background: `linear-gradient(180deg, #FFB089, ${C.brass})`,
+                    color: "#1A1208",
+                    fontWeight: 700,
+                    fontSize: 14,
+                    cursor: creating ? "wait" : "pointer",
+                    fontFamily: "inherit",
+                    marginBottom: 8,
+                    opacity: creating ? 0.7 : 1,
+                  }}
+                >
+                  {`Generate beat · ${creditGate.creditCost} credits`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreditGate(null);
+                    openCreditsPaywall();
+                  }}
+                  style={{
+                    width: "100%",
+                    padding: "12px 14px",
+                    borderRadius: 12,
+                    border: `1px solid ${C.brass}`,
+                    background: "transparent",
+                    color: C.brass,
+                    fontWeight: 700,
+                    fontSize: 14,
+                    cursor: "pointer",
+                    fontFamily: "inherit",
+                    marginBottom: 8,
+                  }}
+                >
+                  Buy more credits
+                </button>
+              </>
+            )}
             <button
               type="button"
-              disabled={creating}
-              onClick={() => {
-                setUpgradeModal(null);
-                setLimitMessage(null);
-                void createAndGenerate({ billable: true });
-              }}
-              style={{
-                width: "100%",
-                padding: "12px 14px",
-                borderRadius: 12,
-                border: "none",
-                background: `linear-gradient(180deg, #FFB089, ${C.brass})`,
-                color: "#1A1208",
-                fontWeight: 700,
-                fontSize: 14,
-                cursor: "pointer",
-                fontFamily: "inherit",
-                marginBottom: 8,
-              }}
-            >
-              {`Generate paid beat · $${(upgradeModal.estimatedCostUsd ?? estimateStudioBeatCostUsd(beatDurationSec)).toFixed(2)}`}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setUpgradeModal(null);
-                const projectId = projects[0]?.id ?? null;
-                setSubscribePaywallProjectId(projectId);
-                setSubscribePaywallOpen(true);
-              }}
-              style={{
-                width: "100%",
-                padding: "12px 14px",
-                borderRadius: 12,
-                border: `1px solid ${C.brass}`,
-                background: "transparent",
-                color: C.brass,
-                fontWeight: 700,
-                fontSize: 14,
-                cursor: "pointer",
-                fontFamily: "inherit",
-                marginBottom: 8,
-              }}
-            >
-              See credit packs
-            </button>
-            <button
-              type="button"
-              onClick={() => setUpgradeModal(null)}
+              onClick={() => setCreditGate(null)}
               style={{
                 width: "100%",
                 padding: "12px 14px",

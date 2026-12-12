@@ -7,6 +7,7 @@ import {
   SESSION_DOWNLOAD_CREDITS,
   SESSION_DOWNLOAD_USD,
 } from "@/lib/credits/catalog";
+import { BEAT_CREDIT_COST } from "@/lib/music-generation/beat-quota-core";
 
 /** GET /api/credits/wallet — balance + recent ledger + catalog */
 export async function GET() {
@@ -23,6 +24,7 @@ export async function GET() {
       songPathCredits: SONG_PATH_CREDITS,
       sessionDownloadCredits: SESSION_DOWNLOAD_CREDITS,
       sessionDownloadUsd: SESSION_DOWNLOAD_USD,
+      beatCreditCost: BEAT_CREDIT_COST,
       packages: CREDIT_PACKAGES,
     },
   });

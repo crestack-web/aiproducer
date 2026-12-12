@@ -222,6 +222,13 @@ export async function POST(req: Request, ctx: Ctx) {
                 typeof details.upgradePath === "string"
                   ? details.upgradePath
                   : undefined,
+              needsCredits: details.needsCredits === true,
+              cost:
+                typeof details.cost === "number" ? details.cost : undefined,
+              balance:
+                typeof details.balance === "number"
+                  ? details.balance
+                  : undefined,
             }
           : undefined;
       const errorText =
@@ -234,6 +241,12 @@ export async function POST(req: Request, ctx: Ctx) {
               estimatedCostUsd:
                 typeof details.estimatedCostUsd === "number"
                   ? details.estimatedCostUsd
+                  : undefined,
+              creditCost:
+                typeof details.cost === "number" ? details.cost : undefined,
+              balance:
+                typeof details.balance === "number"
+                  ? details.balance
                   : undefined,
             })
           : publicErrorMessage(e.errorType);
