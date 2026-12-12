@@ -143,6 +143,23 @@ try {
     assert.equal(calls, 1, "Inline audio must not be downloaded as an HTTPS URL");
   }
 
+  // Generated audio can be returned inside output_audio or a text data URI.
+  for (const content of [
+    [{ type: "output_audio", output_audio: { data: audioBase64, format: "mp3" } }],
+    [{ type: "text", text: `data:audio/mpeg;base64,${audioBase64}` }],
+    [{ type: "audio", audio: { data: audioBase64, format: "mp3" } },
+     { type: "audio", audio: { transcript: "Finished" } }],
+  ]) {
+    let calls = 0;
+    globalThis.fetch = async () => {
+      calls++;
+      return new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 });
+    };
+    const generated = await provider.generate({ projectId: "p", userId: "u", prompt: "Beat" });
+    assert.equal(generated.buffer.equals(audio), true, "Keep all generated audio bytes");
+    assert.equal(calls, 1, "Handling a generated beat must not generate or bill again");
+  }
+
   globalThis.fetch = async (): Promise<Response> =>
     new Response(JSON.stringify({ error: { code: 402, message: "Insufficient credits" } }), {
       status: 402,

@@ -201,7 +201,7 @@ function extractFromChatCompletion(json: AnyObj): ExtractedAudio | null {
     const o = asObj(block);
     if (!o) return;
     const type = str(o.type) ?? "";
-    const nested = asObj(o.audio) ?? asObj(o.inlineData) ?? asObj(o.inline_data);
+    const nested = asObj(o.audio) ?? asObj(o.output_audio) ?? asObj(o.input_audio) ?? asObj(o.inlineData) ?? asObj(o.inline_data);
     const mimeType =
       str(o.mime_type) ??
       str(o.mimeType) ??
@@ -222,13 +222,22 @@ function extractFromChatCompletion(json: AnyObj): ExtractedAudio | null {
     if (url?.startsWith("data:audio/")) { lastAudio = { data: url, ...(mimeType ? { mimeType } : {}) }; }
     else if (data || url) lastAudio = { ...(data ? { data } : {}), ...(url ? { url } : {}), ...(mimeType ? { mimeType } : {}) };
     const text = str(o.text) ?? str(asObj(o.audio)?.transcript);
-    if (text) texts.push(text);
+    if (text) {
+      const trimmed = text.trim();
+      if (trimmed.startsWith("data:audio/")) {
+        lastAudio = { data: trimmed };
+      } else {
+        const textUrl = audioUrlFromText(trimmed);
+        if (textUrl) lastAudio = { url: textUrl };
+        else texts.push(text);
+      }
+    }
   };
 
   const visitContent = (content: unknown) => {
     if (typeof content === "string") {
-      if (content.startsWith("data:audio/")) {
-        lastAudio = { data: content, mimeType: content.slice(5, content.indexOf(";")) };
+      if (content.trim().startsWith("data:audio/")) {
+        lastAudio = { data: content.trim() };
       } else {
         const url = audioUrlFromText(content);
         if (url) lastAudio = { url };

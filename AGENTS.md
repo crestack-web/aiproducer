@@ -10,3 +10,5 @@
 - Pass Console page chrome through ProducerView's optional appBar slot and give its portaled menus an explicit overlay layer; the full-screen timeline otherwise covers navigation and body portals.
 
 - Keep music jobs alive with Next after(), atomically claim CREATED jobs before provider submission, and refund failed action debits with an idempotent ledger key; serverless responses and concurrent polls must not lose or duplicate paid work.
+
+- Accept nested audio output and audio data URIs in provider responses, and preserve AI projects after uncertain delivery failures; generated audio must not be discarded or billed again because response handling failed.

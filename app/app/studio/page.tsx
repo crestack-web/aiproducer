@@ -772,7 +772,9 @@ function StudioPageInner() {
     } catch (e) {
       // Never delete a project that already has a beat (poll timeout / UI error after success)
       if (projectId) {
-        let keep = false;
+        // An AI request may already have generated/billed audio even if delivery
+        // fails. Never cascade-delete its project on an uncertain response.
+        let keep = beatMode === "ai";
         try {
           const res = await fetch("/api/projects");
           if (res.ok) {
@@ -791,6 +793,12 @@ function StudioPageInner() {
                 mood,
               });
               setProjects((json.projects || []).filter((x: Project) => x.status !== "draft" && (x.status !== "failed" || x.has_beat)));
+              if (row.has_beat) {
+                setError(null);
+                void loadBeatVersions(projectId);
+                void togglePlayBeat(projectId);
+                return;
+              }
             }
           }
         } catch {
