@@ -3,7 +3,10 @@
  *
  *   POST https://openrouter.ai/api/v1/chat/completions
  *   headers: Authorization: Bearer <key>, Content-Type: application/json
- *   body: { model, messages, modalities: ["text", "audio"], audio, stream: false }
+ *   body: { model, messages, stream: false }
+ *
+ * Lyria selects its audio output automatically. Do not send speech-only
+ * modalities/audio/voice fields: OpenRouter rejects them for this model.
  *
  * Key: OPENROUTER_API_KEY (or lowercase openrouter_api_key as saved in Vercel).
  * Model: LYRIA_MODEL (default "google/lyria-3-pro-preview"). Never log the key.
@@ -23,7 +26,8 @@ import { MusicGenerationError } from "./types";
 
 export const LYRIA_DEFAULT_MODEL = "google/lyria-3-pro-preview";
 const LYRIA_MAX_DURATION_SEC = 240;
-const INSTRUMENTAL_SUFFIX = "Instrumental only, no vocals, no singing, no lyrics.";
+const INSTRUMENTAL_SUFFIX =
+  "NO VOCALS OR HUMAN VOICE: instruments only. No singing, rapping, spoken word, choir, humming, lyrics, or vocal samples.";
 
 function apiBase(): string {
   return (
@@ -472,7 +476,6 @@ export class LyriaMusicProvider implements MusicGenerationProvider {
     const started = Date.now();
     const deadline = started + timeoutMs();
     const endpoint = "openrouter_chat_completions";
-    const requestedFormat = "mp3";
 
     const res = await postJson(
       `${apiBase()}/chat/completions`,
@@ -480,8 +483,6 @@ export class LyriaMusicProvider implements MusicGenerationProvider {
       {
         model,
         messages: [{ role: "user", content: prompt }],
-        modalities: ["text", "audio"],
-        audio: { voice: "alloy", format: requestedFormat },
         stream: false,
       },
       deadline
@@ -554,7 +555,7 @@ export class LyriaMusicProvider implements MusicGenerationProvider {
       event: "generated",
       model,
       endpoint,
-      requested_format: requestedFormat,
+      requested_format: "provider_default",
       output_format: extension,
       returned_mime_type: returnedMimeType || null,
       bytes: buffer.length,
