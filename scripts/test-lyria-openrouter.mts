@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {
   LYRIA_DEFAULT_MODEL,
   LyriaMusicProvider,
+  buildLyriaPrompt,
   hasOpenRouterKey,
   openRouterApiKey,
 } from "../lib/music-generation/lyria-provider";
@@ -69,22 +70,35 @@ try {
   const body = JSON.parse(String(requestInit?.body)) as {
     model: string;
     stream: boolean;
-    modalities: string[];
-    audio: { format: string };
     messages: Array<{ role: string; content: string }>;
   };
   assert.equal(body.model, "google/lyria-3-pro-preview");
   assert.equal(body.stream, false);
-  assert.deepEqual(body.modalities, ["text", "audio"]);
-  assert.equal(body.audio.format, "mp3");
+  assert.equal("modalities" in body, false, "Lyria does not support the speech modalities parameter");
+  assert.equal("audio" in body, false, "Lyria does not support speech voice/audio settings");
   assert.equal(body.messages[0]?.role, "user");
-  assert.match(body.messages[0]?.content ?? "", /Instrumental only, no vocals, no singing, no lyrics\./);
+  assert.match(body.messages[0]?.content ?? "", /NO VOCALS OR HUMAN VOICE: instruments only\. No singing, rapping, spoken word, choir, humming, lyrics, or vocal samples\./);
   assert.equal(result.buffer.equals(audio), true);
   assert.equal(result.contentType, "audio/mpeg");
   assert.equal(result.extension, "mp3");
   assert.equal(result.providerPredictionId, "gen-test-lyria");
   assert.equal(result.model, "lyria/google/lyria-3-pro-preview");
   assert.equal(result.metadata?.gateway, "openrouter");
+
+  const vocalRequestPrompt = buildLyriaPrompt(
+    {
+      projectId: "project-test",
+      userId: "user-test",
+      prompt: "Add a singer and choir",
+      instrumentalOnly: true,
+    },
+    30
+  );
+  assert.match(
+    vocalRequestPrompt,
+    /NO VOCALS OR HUMAN VOICE: instruments only\. No singing, rapping, spoken word, choir, humming, lyrics, or vocal samples\.$/,
+    "The final instruction must override vocal requests"
+  );
 
   // Also accept an inline content block, used by multimodal chat responses.
   globalThis.fetch = async (): Promise<Response> =>
