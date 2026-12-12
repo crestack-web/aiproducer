@@ -8,7 +8,7 @@ import { ReplicateMusicProvider } from "./replicate-provider";
 import { ElevenLabsMusicProvider } from "./elevenlabs-provider";
 import { MurekaMusicProvider } from "./mureka-provider";
 import { DaydreamMusicProvider, hasDaydreamKey } from "./daydream-provider";
-import { LyriaMusicProvider, hasGeminiKey, lyriaModel } from "./lyria-provider";
+import { LyriaMusicProvider, hasOpenRouterKey, lyriaModel } from "./lyria-provider";
 import type {
   GeneratedMusicAsset,
   GenerationKind,
@@ -27,7 +27,7 @@ export function getMusicGenerationMode(): "mock" | "provider" {
   if (m === "provider") return "provider";
   // Prefer real providers when keys exist
   if (
-    hasGeminiKey() ||
+    hasOpenRouterKey() ||
     process.env.DAYDREAM_API?.trim() ||
     process.env.DAYDREAM_API_KEY?.trim() ||
     process.env.DAYDREAM_KEY?.trim() ||
@@ -56,9 +56,9 @@ export function getMusicProvider(): MusicGenerationProvider {
   if (name === "replicate") return new ReplicateMusicProvider();
   if (name === "elevenlabs" || name === "eleven") return new ElevenLabsMusicProvider();
   if (name === "lyria" || name === "gemini") return new LyriaMusicProvider();
-  // Auto: Google Lyria 3.5 first when the Gemini key is present (falls back to ElevenLabs in
-  // tickMusicGenerationJob), then Daydream, ElevenLabs, Mureka, Replicate.
-  if (hasGeminiKey()) {
+  // Auto: Lyria 3 Pro through OpenRouter first when its key is present (falls back to
+  // ElevenLabs in tickMusicGenerationJob), then Daydream, ElevenLabs, Mureka, Replicate.
+  if (hasOpenRouterKey()) {
     return new LyriaMusicProvider();
   }
   // Daydream first when key present (ElevenLabs Music alternative), then ElevenLabs, Mureka, Replicate
