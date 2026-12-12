@@ -214,10 +214,13 @@ function extractFromChatCompletion(json: AnyObj): ExtractedAudio | null {
       (/audio/i.test(type) || mimeType?.startsWith("audio/") ? str(o.data) : undefined);
     const url =
       str(asObj(o.audio_url)?.url) ??
+      str(o.audio_url) ??
+      str(asObj(o.image_url)?.url) ??
       str(asObj(o.audioUrl)?.url) ??
       str(nested?.url) ??
       (/audio/i.test(type) ? str(o.url) : undefined);
-    if (data || url) lastAudio = { ...(data ? { data } : {}), ...(url ? { url } : {}), ...(mimeType ? { mimeType } : {}) };
+    if (url?.startsWith("data:audio/")) { lastAudio = { data: url, ...(mimeType ? { mimeType } : {}) }; }
+    else if (data || url) lastAudio = { ...(data ? { data } : {}), ...(url ? { url } : {}), ...(mimeType ? { mimeType } : {}) };
     const text = str(o.text) ?? str(asObj(o.audio)?.transcript);
     if (text) texts.push(text);
   };
@@ -240,6 +243,7 @@ function extractFromChatCompletion(json: AnyObj): ExtractedAudio | null {
   const message = asObj(choice?.message);
   visitContent(message?.content);
   if (message?.audio) visitBlock({ type: "audio", audio: message.audio });
+  for (const block of asArr(message?.images)) visitBlock(block);
 
   // Be tolerant of an upstream Gemini-shaped response passed through a gateway.
   const candidate = asObj(asArr(json.candidates)[0]);
@@ -562,7 +566,6 @@ export class LyriaMusicProvider implements MusicGenerationProvider {
       requested_duration_sec: requestedSec,
       duration_sec: Math.round(actualSec * 10) / 10,
       elapsed_ms: Date.now() - started,
-      keyLen: key.length,
     });
 
     return {

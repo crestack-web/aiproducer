@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { createServiceClient } from "@/lib/supabase/server";
@@ -98,7 +98,8 @@ export async function POST(req: Request, ctx: Ctx) {
     // Dual options: second arrangement (same user action, no extra quota hit)
     if (kind === "full" || kind === "preview") {
       const basePrompt = parsed.data.prompt || "";
-      void enqueueMusicGeneration({
+      after(async () => {
+      await enqueueMusicGeneration({
         projectId,
         userId: user.id,
         genre: parsed.data.genre,
@@ -112,7 +113,7 @@ export async function POST(req: Request, ctx: Ctx) {
         durationSec,
         skipQuotaCheck: true,
         variantIndex: 1,
-        idempotencyKey: `beat-b:${user.id}:${projectId}:${kind}:${Date.now()}`,
+        idempotencyKey: `beat-b:${enqueued.jobId}`,
       })
         .then(async (b) => {
           try {
@@ -122,6 +123,7 @@ export async function POST(req: Request, ctx: Ctx) {
           }
         })
         .catch((e) => console.warn("[generate-beat] variant B failed to enqueue", e));
+      });
     }
 
     // Drive the job to completion (or failure) within this request.

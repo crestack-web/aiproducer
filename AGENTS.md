@@ -8,3 +8,5 @@
 - Keep single-vocal choir presets in unison until chord-aware harmony is available, and keep each DSP singer mono with pan as mixer metadata; this avoids dissonant fixed intervals and mono phase cancellation.
 
 - Pass Console page chrome through ProducerView's optional appBar slot and give its portaled menus an explicit overlay layer; the full-screen timeline otherwise covers navigation and body portals.
+
+- Keep music jobs alive with Next after(), atomically claim CREATED jobs before provider submission, and refund failed action debits with an idempotent ledger key; serverless responses and concurrent polls must not lose or duplicate paid work.

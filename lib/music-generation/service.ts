@@ -1,5 +1,6 @@
 import { createServiceClient } from "@/lib/supabase/server";
-import { spendCredits } from "@/lib/credits/wallet";
+import { after } from "next/server";
+import { spendCredits, grantCredits } from "@/lib/credits/wallet";
 import { beatPath, uploadBuffer } from "@/lib/storage";
 import { buildInstrumentalPrompt } from "./provider";
 import type { MusicGenerationProvider } from "./provider";
@@ -382,8 +383,12 @@ export async function enqueueMusicGeneration(
   }
 
   logJob({ event: "enqueued", generationJobId: job.id, songId: req.projectId, provider: provider.name, mode, kind });
-  void tickMusicGenerationJob(job.id).catch((e) => {
-    console.error("[music-gen] tick failed", job.id, e instanceof Error ? e.message : e);
+  after(async () => {
+    try {
+      await tickMusicGenerationJob(job.id);
+    } catch (e) {
+      console.error("[music-gen] tick failed", job.id, e instanceof Error ? e.message : e);
+    }
   });
   return { jobId: job.id, status: "CREATED" };
 }
@@ -394,11 +399,21 @@ export async function tickMusicGenerationJob(jobId: string) {
   if (!job) throw new MusicGenerationError("NOT_FOUND", "Job not found");
   if (["COMPLETED", "FAILED", "CANCELLED"].includes(job.status)) return job;
 
+  // Only one worker/poll may submit a billable provider request for this job.
+  const { data: claimed, error: claimError } = await supabase
+    .from("music_generation_jobs")
+    .update({ status: "SUBMITTING", progress: 10, stage: "submit" })
+    .eq("id", jobId)
+    .eq("status", "CREATED")
+    .select("id")
+    .maybeSingle();
+  if (claimError) throw claimError;
+  if (!claimed) return job;
+
   const provider = getMusicProvider();
   const started = Date.now();
 
   try {
-    await supabase.from("music_generation_jobs").update({ status: "SUBMITTING", progress: 10, stage: "submit" }).eq("id", jobId);
 
     if (provider.checkAvailability && getMusicGenerationMode() === "provider") {
       try {
@@ -856,6 +871,29 @@ export async function tickMusicGenerationJob(jobId: string) {
         completed_at: new Date().toISOString(),
       })
       .eq("id", jobId);
+    // Refund only a real debit for this exact action; provider charges are separate.
+    try {
+      const { data: debit, error: debitError } = await supabase
+        .from("credit_ledger")
+        .select("amount")
+        .eq("user_id", job.user_id)
+        .eq("idempotency_key", `beat-charge:${job.idempotency_key}`)
+        .maybeSingle();
+      if (debitError) throw debitError;
+      if (debit && Number(debit.amount) < 0) {
+        const refund = await grantCredits({
+          userId: job.user_id,
+          amount: -Number(debit.amount),
+          idempotencyKey: `beat-refund:${job.idempotency_key}`,
+          entryType: "refund",
+          reference: jobId,
+          note: "Refund for failed beat generation",
+        });
+        if (!refund.ok) throw new Error(refund.error);
+      }
+    } catch (refundError) {
+      console.error("[music-gen] failed beat refund needs reconciliation", jobId, refundError);
+    }
     await supabase.from("projects").update({ status: "failed" }).eq("id", job.project_id);
     throw err;
   }

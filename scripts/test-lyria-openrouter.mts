@@ -128,6 +128,21 @@ try {
   assert.equal(inlineResult.buffer.equals(audio), true);
   assert.equal(inlineResult.metadata?.returned_mime_type, "audio/mpeg");
 
+  // Multimodal output can wrap an audio data URI as a URL (not a remote download).
+  for (const output of [
+    { content: [{ type: "audio_url", audio_url: { url: `data:audio/mpeg;base64,${audioBase64}` } }] },
+    { content: null, images: [{ type: "image_url", image_url: { url: `data:audio/mpeg;base64,${audioBase64}` } }] },
+  ]) {
+    let calls = 0;
+    globalThis.fetch = async () => {
+      calls++;
+      return new Response(JSON.stringify({ choices: [{ message: output }] }), { status: 200 });
+    };
+    const wrapped = await provider.generate({ projectId: "p", userId: "u", prompt: "Beat" });
+    assert.equal(wrapped.buffer.equals(audio), true);
+    assert.equal(calls, 1, "Inline audio must not be downloaded as an HTTPS URL");
+  }
+
   globalThis.fetch = async (): Promise<Response> =>
     new Response(JSON.stringify({ error: { code: 402, message: "Insufficient credits" } }), {
       status: 402,
