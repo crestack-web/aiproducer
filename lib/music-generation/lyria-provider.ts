@@ -1,15 +1,12 @@
 /**
- * Google Lyria 3.5 (Gemini API) — instrumental beat generation.
+ * Google Lyria 3 Pro Preview through OpenRouter — instrumental beat generation.
  *
- * Primary path: Interactions API
- *   POST https://generativelanguage.googleapis.com/v1beta/interactions
- *   headers: x-goog-api-key, Content-Type: application/json
- *   body: { model, input, response_format? }
- * Legacy fallback (when Interactions returns 404/405):
- *   POST https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent
+ *   POST https://openrouter.ai/api/v1/chat/completions
+ *   headers: Authorization: Bearer <key>, Content-Type: application/json
+ *   body: { model, messages, modalities: ["text", "audio"], audio, stream: false }
  *
- * Key: GEMINI_API_KEY (or lowercase gemini_api_key as saved in Vercel). Never logged in full.
- * Model: LYRIA_MODEL (default "lyria-3.5").
+ * Key: OPENROUTER_API_KEY (or lowercase openrouter_api_key as saved in Vercel).
+ * Model: LYRIA_MODEL (default "google/lyria-3-pro-preview"). Never log the key.
  *
  * Lyria makes full songs WITH vocals by default — every prompt gets an explicit
  * instrumental-only instruction. Safety-blocked / no-audio responses throw a
@@ -24,14 +21,14 @@ import type {
 } from "./types";
 import { MusicGenerationError } from "./types";
 
-export const LYRIA_DEFAULT_MODEL = "lyria-3.5";
+export const LYRIA_DEFAULT_MODEL = "google/lyria-3-pro-preview";
 const LYRIA_MAX_DURATION_SEC = 240;
 const INSTRUMENTAL_SUFFIX = "Instrumental only, no vocals, no singing, no lyrics.";
 
 function apiBase(): string {
   return (
     (process.env.LYRIA_API_BASE || "").trim().replace(/\/$/, "") ||
-    "https://generativelanguage.googleapis.com/v1beta"
+    "https://openrouter.ai/api/v1"
   );
 }
 
@@ -51,13 +48,13 @@ function cleanKey(raw: string | undefined | null): string {
   return k.replace(/^Bearer\s+/i, "").replace(/\s+/g, "");
 }
 
-/** Reads GEMINI_API_KEY, then the lowercase gemini_api_key the owner saved in Vercel. */
-export function geminiApiKey(): string {
-  return cleanKey(process.env.GEMINI_API_KEY ?? process.env.gemini_api_key);
+/** Reads OPENROUTER_API_KEY, then the lowercase openrouter_api_key saved in Vercel. */
+export function openRouterApiKey(): string {
+  return cleanKey(process.env.OPENROUTER_API_KEY) || cleanKey(process.env.openrouter_api_key);
 }
 
-export function hasGeminiKey(): boolean {
-  return geminiApiKey().length > 0;
+export function hasOpenRouterKey(): boolean {
+  return openRouterApiKey().length > 0;
 }
 
 export function lyriaModel(): string {
@@ -70,11 +67,13 @@ function timeoutMs(): number {
 }
 
 function requireKey(): string {
-  const k = geminiApiKey();
+  const k = openRouterApiKey();
   if (!k) {
-    throw new MusicGenerationError("NOT_CONFIGURED", "GEMINI_API_KEY is not configured on this deployment", {
-      provider: "lyria",
-    });
+    throw new MusicGenerationError(
+      "NOT_CONFIGURED",
+      "OPENROUTER_API_KEY or openrouter_api_key is not configured on this deployment",
+      { provider: "lyria" }
+    );
   }
   return k;
 }
@@ -168,77 +167,107 @@ function str(v: unknown): string | undefined {
   return typeof v === "string" && v ? v : undefined;
 }
 
-type ExtractedAudio = { data: string; mimeType?: string; texts: string[]; finishReason?: string; blockReason?: string };
+type AudioValue = { data?: string; url?: string; mimeType?: string };
+type ExtractedAudio = AudioValue & { texts: string[]; finishReason?: string; blockReason?: string };
 
-/** Interactions API: steps[] -> model_output -> content[] -> audio {data, mime_type}. Takes the LAST audio block. */
-function extractFromInteraction(json: AnyObj): ExtractedAudio | null {
-  let lastAudio: { data: string; mimeType?: string } | null = null;
-  const texts: string[] = [];
-  const visitContent = (blocks: unknown[]) => {
-    for (const b of blocks) {
-      const o = asObj(b);
-      if (!o) continue;
-      const type = str(o.type);
-      if (type === "audio" || str(o.data) && /audio/.test(String(o.mime_type ?? o.mimeType ?? ""))) {
-        const data = str(o.data) ?? str(asObj(o.audio)?.data);
-        if (data) lastAudio = { data, mimeType: str(o.mime_type) ?? str(o.mimeType) };
-      } else if (type === "text") {
-        const t = str(o.text);
-        if (t) texts.push(t);
-      }
-    }
-  };
-  const steps = asArr(json.steps);
-  for (const s of steps) {
-    const so = asObj(s);
-    if (!so) continue;
-    const type = str(so.type);
-    if (type && type !== "model_output") continue;
-    visitContent(asArr(so.content));
-  }
-  // Some responses may put outputs at the top level.
-  visitContent(asArr(json.outputs));
-  visitContent(asArr(json.content));
-  const audio = lastAudio as { data: string; mimeType?: string } | null;
-  if (!audio) return null;
-  return { data: audio.data, mimeType: audio.mimeType, texts };
+function formatMime(format: string | undefined): string | undefined {
+  if (!format) return undefined;
+  const f = format.toLowerCase();
+  if (f === "mp3" || f === "mpeg") return "audio/mpeg";
+  if (f === "wav" || f === "wave") return "audio/wav";
+  if (f === "flac") return "audio/flac";
+  if (f === "ogg" || f === "opus") return "audio/ogg";
+  return undefined;
 }
 
-/** Legacy generateContent: candidates[0].content.parts[].inlineData {mimeType, data}. */
-function extractFromGenerateContent(json: AnyObj): ExtractedAudio | null {
-  const cands = asArr(json.candidates);
-  const c0 = asObj(cands[0]);
-  const texts: string[] = [];
-  let audio: { data: string; mimeType?: string } | null = null;
-  for (const p of asArr(asObj(c0?.content)?.parts)) {
-    const po = asObj(p);
-    if (!po) continue;
-    const inline = asObj(po.inlineData) ?? asObj(po.inline_data);
-    const data = str(inline?.data);
-    if (data) audio = { data, mimeType: str(inline?.mimeType) ?? str(inline?.mime_type) };
-    const t = str(po.text);
-    if (t) texts.push(t);
+function audioUrlFromText(text: string): string | undefined {
+  const trimmed = text.trim();
+  if (/^https:\/\/\S+$/i.test(trimmed) && /\.(mp3|wav|ogg|flac|m4a)(?:\?|$)/i.test(trimmed)) {
+    return trimmed;
   }
-  const finishReason = str(c0?.finishReason) ?? str(c0?.finish_reason);
-  const blockReason =
-    str(asObj(json.promptFeedback)?.blockReason) ?? str(asObj(json.prompt_feedback)?.block_reason);
-  if (!audio) return null;
-  return { data: audio.data, mimeType: audio.mimeType, texts, finishReason, blockReason };
+  return trimmed.match(/https:\/\/[^\s)\]"']+\.(?:mp3|wav|ogg|flac|m4a)(?:\?[^\s)\]"']*)?/i)?.[0];
+}
+
+/** Chat Completions can return message.audio, content blocks, or Gemini-style inline data. */
+function extractFromChatCompletion(json: AnyObj): ExtractedAudio | null {
+  let lastAudio: AudioValue | null = null;
+  const texts: string[] = [];
+
+  const visitBlock = (block: unknown) => {
+    const o = asObj(block);
+    if (!o) return;
+    const type = str(o.type) ?? "";
+    const nested = asObj(o.audio) ?? asObj(o.inlineData) ?? asObj(o.inline_data);
+    const mimeType =
+      str(o.mime_type) ??
+      str(o.mimeType) ??
+      str(nested?.mime_type) ??
+      str(nested?.mimeType) ??
+      formatMime(str(nested?.format) ?? str(o.format));
+    const data =
+      str(nested?.data) ??
+      str(o.audio) ??
+      (/audio/i.test(type) || mimeType?.startsWith("audio/") ? str(o.data) : undefined);
+    const url =
+      str(asObj(o.audio_url)?.url) ??
+      str(asObj(o.audioUrl)?.url) ??
+      str(nested?.url) ??
+      (/audio/i.test(type) ? str(o.url) : undefined);
+    if (data || url) lastAudio = { ...(data ? { data } : {}), ...(url ? { url } : {}), ...(mimeType ? { mimeType } : {}) };
+    const text = str(o.text) ?? str(asObj(o.audio)?.transcript);
+    if (text) texts.push(text);
+  };
+
+  const visitContent = (content: unknown) => {
+    if (typeof content === "string") {
+      if (content.startsWith("data:audio/")) {
+        lastAudio = { data: content, mimeType: content.slice(5, content.indexOf(";")) };
+      } else {
+        const url = audioUrlFromText(content);
+        if (url) lastAudio = { url };
+        else if (content.trim()) texts.push(content);
+      }
+      return;
+    }
+    for (const block of asArr(content)) visitBlock(block);
+  };
+
+  const choice = asObj(asArr(json.choices)[0]);
+  const message = asObj(choice?.message);
+  visitContent(message?.content);
+  if (message?.audio) visitBlock({ type: "audio", audio: message.audio });
+
+  // Be tolerant of an upstream Gemini-shaped response passed through a gateway.
+  const candidate = asObj(asArr(json.candidates)[0]);
+  visitContent(asObj(candidate?.content)?.parts);
+
+  if (!lastAudio) return null;
+  const audio = lastAudio as AudioValue;
+  return {
+    ...audio,
+    texts,
+    finishReason: str(choice?.finish_reason) ?? str(choice?.finishReason) ?? str(candidate?.finishReason),
+    blockReason:
+      str(asObj(json.promptFeedback)?.blockReason) ?? str(asObj(json.prompt_feedback)?.block_reason),
+  };
 }
 
 function safetyHint(json: AnyObj | null, rawText: string): string | null {
   const lower = rawText.toLowerCase();
+  const choice = asObj(asArr(json?.choices)[0]);
   const block =
     str(asObj(json?.promptFeedback)?.blockReason) ??
     str(asObj(json?.prompt_feedback)?.block_reason) ??
-    str(asObj(asArr(json?.candidates)[0])?.finishReason);
-  if (block && /safety|block|prohibit|recitation|other/i.test(block)) return block;
+    str(choice?.finishReason) ??
+    str(choice?.finish_reason) ??
+    str(asObj(choice?.message)?.refusal);
+  if (block && /safety|block|prohibit|recitation|refus|other/i.test(block)) return block;
   if (/safety|blocked|block_reason|prohibited|policy/.test(lower)) return "safety";
   return null;
 }
 
-function classifyHttpError(status: number, body: string, endpoint: string): MusicGenerationError {
-  const details = { httpStatus: status, body: body.slice(0, 400), endpoint };
+function classifyHttpError(status: number, body: string): MusicGenerationError {
+  const details = { httpStatus: status, body: body.slice(0, 400), endpoint: "openrouter_chat_completions" };
   const lower = body.toLowerCase();
   if (/safety|blocked|prohibited/.test(lower)) {
     return new MusicGenerationError("PROVIDER_ERROR", `Lyria blocked the prompt for safety (HTTP ${status})`, {
@@ -247,28 +276,34 @@ function classifyHttpError(status: number, body: string, endpoint: string): Musi
       details: { ...details, reason: "safety_blocked" },
     });
   }
+  if (status === 402 || /insufficient\s+credits|payment\s+required|billing/.test(lower)) {
+    return new MusicGenerationError("BILLING_REQUIRED", `OpenRouter credits are required (HTTP ${status})`, {
+      provider: "lyria",
+      details,
+    });
+  }
   if (status === 401 || status === 403) {
-    return new MusicGenerationError("AUTHENTICATION_ERROR", `Gemini API rejected the key (HTTP ${status})`, {
+    return new MusicGenerationError("AUTHENTICATION_ERROR", `OpenRouter rejected the key (HTTP ${status})`, {
       provider: "lyria",
       details,
     });
   }
   if (status === 429 || /resource_exhausted|quota/.test(lower)) {
-    return new MusicGenerationError("RATE_LIMITED", "Lyria rate limit / quota reached", {
+    return new MusicGenerationError("RATE_LIMITED", "OpenRouter rate limit / quota reached", {
       provider: "lyria",
       retryable: true,
       details,
     });
   }
   if (status === 404) {
-    return new MusicGenerationError("MODEL_UNAVAILABLE", `Lyria model/endpoint not found (HTTP 404)`, {
+    return new MusicGenerationError("MODEL_UNAVAILABLE", "Lyria 3 Pro is unavailable through OpenRouter (HTTP 404)", {
       provider: "lyria",
       details,
     });
   }
   return new MusicGenerationError(
     "PROVIDER_ERROR",
-    `Lyria request failed (HTTP ${status}): ${body.slice(0, 200)}`,
+    `OpenRouter Lyria request failed (HTTP ${status}): ${body.slice(0, 200)}`,
     { provider: "lyria", retryable: status >= 500, details }
   );
 }
@@ -288,7 +323,7 @@ async function postJson(
   try {
     const res = await fetch(url, {
       method: "POST",
-      headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
       signal: ctrl.signal,
     });
@@ -303,7 +338,7 @@ async function postJson(
     }
     throw new MusicGenerationError(
       "PROVIDER_ERROR",
-      `Network error reaching Gemini API: ${e instanceof Error ? e.message : String(e)}`,
+      `Network error reaching OpenRouter: ${e instanceof Error ? e.message : String(e)}`,
       { provider: "lyria", retryable: true }
     );
   } finally {
@@ -317,6 +352,77 @@ function parseJson(text: string): AnyObj | null {
   } catch {
     return null;
   }
+}
+
+function decodeAudioData(data: string): { buffer: Buffer; mimeType?: string } {
+  if (data.startsWith("data:")) {
+    const comma = data.indexOf(",");
+    const header = comma > 0 ? data.slice(0, comma) : "";
+    if (comma < 0 || !/;base64$/i.test(header)) {
+      throw new MusicGenerationError("PROVIDER_ERROR", "OpenRouter returned an invalid audio data URI", {
+        provider: "lyria",
+      });
+    }
+    return {
+      buffer: Buffer.from(data.slice(comma + 1), "base64"),
+      mimeType: header.slice(5).split(";")[0] || undefined,
+    };
+  }
+  return { buffer: Buffer.from(data, "base64") };
+}
+
+async function downloadAudio(url: string, deadline: number): Promise<{ buffer: Buffer; mimeType?: string }> {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new MusicGenerationError("PROVIDER_ERROR", "OpenRouter returned an invalid audio URL", { provider: "lyria" });
+  }
+  if (parsed.protocol !== "https:") {
+    throw new MusicGenerationError("PROVIDER_ERROR", "OpenRouter returned a non-HTTPS audio URL", { provider: "lyria" });
+  }
+  const remaining = deadline - Date.now();
+  if (remaining <= 1000) {
+    throw new MusicGenerationError("TIMEOUT", "Lyria audio download timed out", { provider: "lyria", retryable: true });
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), remaining);
+  try {
+    const res = await fetch(parsed, { redirect: "follow", signal: ctrl.signal });
+    if (!res.ok) {
+      throw new MusicGenerationError("PROVIDER_ERROR", `Generated audio download failed (HTTP ${res.status})`, {
+        provider: "lyria",
+        retryable: res.status >= 500,
+      });
+    }
+    return {
+      buffer: Buffer.from(await res.arrayBuffer()),
+      mimeType: (res.headers.get("content-type") || "").split(";")[0] || undefined,
+    };
+  } catch (e) {
+    if (e instanceof MusicGenerationError) throw e;
+    if (e instanceof Error && e.name === "AbortError") {
+      throw new MusicGenerationError("TIMEOUT", "Lyria audio download timed out", { provider: "lyria", retryable: true });
+    }
+    throw new MusicGenerationError(
+      "PROVIDER_ERROR",
+      `Generated audio download failed: ${e instanceof Error ? e.message : String(e)}`,
+      { provider: "lyria", retryable: true }
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function outputDetails(buffer: Buffer, mimeType: string | undefined): { contentType: string; extension: string } {
+  if (isRiffWav(buffer) || mimeType?.includes("wav")) return { contentType: "audio/wav", extension: "wav" };
+  if (buffer.toString("ascii", 0, 4) === "fLaC" || mimeType?.includes("flac")) {
+    return { contentType: "audio/flac", extension: "flac" };
+  }
+  if (buffer.toString("ascii", 0, 4) === "OggS" || mimeType?.includes("ogg")) {
+    return { contentType: "audio/ogg", extension: "ogg" };
+  }
+  return { contentType: "audio/mpeg", extension: "mp3" };
 }
 
 function log(fields: Record<string, unknown>) {
@@ -337,7 +443,11 @@ export class LyriaMusicProvider implements MusicGenerationProvider {
 
   async submitPrediction(req: MusicGenerationRequest & { prompt: string }): Promise<ProviderSubmitResult> {
     const result = await this.generate(req);
-    return { providerPredictionId: result.providerPredictionId, status: "succeeded", raw: { mode: "sync", model: result.model } };
+    return {
+      providerPredictionId: result.providerPredictionId,
+      status: "succeeded",
+      raw: { mode: "sync", model: result.model },
+    };
   }
 
   async pollPrediction(providerPredictionId: string): Promise<ProviderPollResult> {
@@ -345,7 +455,7 @@ export class LyriaMusicProvider implements MusicGenerationProvider {
   }
 
   async downloadOutput(_outputUrl: string): Promise<{ buffer: Buffer; contentType: string; extension: string }> {
-    throw new MusicGenerationError("PROVIDER_ERROR", "Lyria returns audio inline; downloadOutput is not used", {
+    throw new MusicGenerationError("PROVIDER_ERROR", "Lyria audio is retrieved during generation; downloadOutput is not used", {
       provider: "lyria",
     });
   }
@@ -361,94 +471,75 @@ export class LyriaMusicProvider implements MusicGenerationProvider {
     const prompt = buildLyriaPrompt(req, requestedSec);
     const started = Date.now();
     const deadline = started + timeoutMs();
-    const base = apiBase();
+    const endpoint = "openrouter_chat_completions";
+    const requestedFormat = "mp3";
 
-    let extracted: ExtractedAudio | null = null;
-    let endpoint = "interactions";
-    let requestedFormat = "audio/wav";
-    let interactionId: string | undefined;
+    const res = await postJson(
+      `${apiBase()}/chat/completions`,
+      key,
+      {
+        model,
+        messages: [{ role: "user", content: prompt }],
+        modalities: ["text", "audio"],
+        audio: { voice: "alloy", format: requestedFormat },
+        stream: false,
+      },
+      deadline
+    );
 
-    // 1) Interactions API, WAV first; on 400 retry without response_format (default MP3).
-    const interactionsUrl = `${base}/interactions`;
-    const attempts: Array<{ format: string; body: AnyObj }> = [
-      { format: "audio/wav", body: { model, input: prompt, response_format: { type: "audio", mime_type: "audio/wav" } } },
-      { format: "default", body: { model, input: prompt } },
-    ];
-    let legacy = false;
-    let lastErr: MusicGenerationError | null = null;
-    for (const att of attempts) {
-      const res = await postJson(interactionsUrl, key, att.body, deadline);
-      if (res.ok) {
-        const json = parseJson(res.text);
-        if (!json) {
-          lastErr = new MusicGenerationError("PROVIDER_ERROR", "Lyria returned a non-JSON response", {
-            provider: "lyria",
-            details: { endpoint: "interactions", body: res.text.slice(0, 200) },
-          });
-          break;
-        }
-        interactionId = str(json.id) ?? str(json.name);
-        extracted = extractFromInteraction(json);
-        requestedFormat = att.format;
-        if (!extracted) {
-          const safety = safetyHint(json, res.text);
-          lastErr = new MusicGenerationError(
-            "PROVIDER_ERROR",
-            safety
-              ? `Lyria returned no audio (likely safety-blocked: ${safety})`
-              : "Lyria returned no audio in the interaction response",
-            { provider: "lyria", details: { endpoint: "interactions", reason: safety ? "safety_blocked" : "no_audio" } }
-          );
-        }
-        break;
-      }
-      log({ event: "http_error", endpoint: "interactions", status: res.status, model, output_format: att.format, body: res.text.slice(0, 300) });
-      if (res.status === 404 || res.status === 405) {
-        legacy = true;
-        break;
-      }
-      lastErr = classifyHttpError(res.status, res.text, "interactions");
-      if (res.status === 400 && att.format === "audio/wav" && !/safety|blocked/i.test(res.text)) continue;
-      break;
+    if (!res.ok) {
+      log({ event: "http_error", endpoint, status: res.status, model, body: res.text.slice(0, 300) });
+      throw classifyHttpError(res.status, res.text);
     }
 
-    // 2) Legacy generateContent when Interactions isn't available.
-    if (legacy) {
-      endpoint = "generateContent";
-      requestedFormat = "default";
-      const url = `${base}/models/${encodeURIComponent(model)}:generateContent`;
-      const res = await postJson(url, key, { contents: [{ parts: [{ text: prompt }] }] }, deadline);
-      if (!res.ok) {
-        log({ event: "http_error", endpoint, status: res.status, model, body: res.text.slice(0, 300) });
-        throw classifyHttpError(res.status, res.text, endpoint);
-      }
-      const json = parseJson(res.text);
-      extracted = json ? extractFromGenerateContent(json) : null;
-      if (!extracted) {
-        const safety = safetyHint(json, res.text);
-        throw new MusicGenerationError(
-          "PROVIDER_ERROR",
-          safety ? `Lyria returned no audio (likely safety-blocked: ${safety})` : "Lyria returned no audio",
-          { provider: "lyria", details: { endpoint, reason: safety ? "safety_blocked" : "no_audio" } }
-        );
-      }
+    const json = parseJson(res.text);
+    if (!json) {
+      throw new MusicGenerationError("PROVIDER_ERROR", "OpenRouter returned a non-JSON response", {
+        provider: "lyria",
+        details: { endpoint, body: res.text.slice(0, 200) },
+      });
+    }
+    if (json.error) {
+      throw new MusicGenerationError("PROVIDER_ERROR", `OpenRouter Lyria generation failed: ${res.text.slice(0, 200)}`, {
+        provider: "lyria",
+        details: { endpoint, reason: "provider_error" },
+      });
     }
 
+    const extracted = extractFromChatCompletion(json);
     if (!extracted) {
-      throw lastErr || new MusicGenerationError("PROVIDER_ERROR", "Lyria generation failed", { provider: "lyria" });
+      const safety = safetyHint(json, res.text);
+      throw new MusicGenerationError(
+        "PROVIDER_ERROR",
+        safety
+          ? `Lyria returned no audio (likely safety-blocked: ${safety})`
+          : "Lyria returned no audio in the OpenRouter response",
+        { provider: "lyria", details: { endpoint, reason: safety ? "safety_blocked" : "no_audio" } }
+      );
     }
 
-    const buffer = Buffer.from(extracted.data, "base64");
+    const decoded = extracted.data
+      ? decodeAudioData(extracted.data)
+      : extracted.url
+        ? await downloadAudio(extracted.url, deadline)
+        : null;
+    if (!decoded) {
+      throw new MusicGenerationError("PROVIDER_ERROR", "OpenRouter returned no readable audio", {
+        provider: "lyria",
+        details: { endpoint, reason: "no_audio" },
+      });
+    }
+    const buffer = decoded.buffer;
     if (buffer.length < 500) {
       throw new MusicGenerationError("PROVIDER_ERROR", "Lyria returned empty or tiny audio", {
         provider: "lyria",
         details: { bytes: buffer.length, endpoint },
       });
     }
-    const isWav = isRiffWav(buffer);
-    const outputFormat = isWav ? "wav" : "mp3";
-    const contentType = isWav ? "audio/wav" : "audio/mpeg";
-    const actualSec = (isWav ? wavDurationSec(buffer) : null) ?? requestedSec;
+
+    const returnedMimeType = decoded.mimeType ?? extracted.mimeType;
+    const { contentType, extension } = outputDetails(buffer, returnedMimeType);
+    const actualSec = (extension === "wav" ? wavDurationSec(buffer) : null) ?? requestedSec;
     const text = extracted.texts.join("\n").slice(0, 8000);
     let structure: unknown = undefined;
     if (text) {
@@ -464,8 +555,8 @@ export class LyriaMusicProvider implements MusicGenerationProvider {
       model,
       endpoint,
       requested_format: requestedFormat,
-      output_format: outputFormat,
-      returned_mime_type: extracted.mimeType || null,
+      output_format: extension,
+      returned_mime_type: returnedMimeType || null,
       bytes: buffer.length,
       requested_duration_sec: requestedSec,
       duration_sec: Math.round(actualSec * 10) / 10,
@@ -473,20 +564,20 @@ export class LyriaMusicProvider implements MusicGenerationProvider {
       keyLen: key.length,
     });
 
-    const id = interactionId || `lyria-${Date.now()}`;
     return {
       buffer,
       contentType,
-      extension: outputFormat,
+      extension,
       durationSec: actualSec,
-      providerPredictionId: id,
+      providerPredictionId: str(json.id) || `lyria-${Date.now()}`,
       model: `lyria/${model}`,
       metadata: {
         provider: "lyria",
+        gateway: "openrouter",
         model,
         endpoint,
-        output_format: outputFormat,
-        returned_mime_type: extracted.mimeType || null,
+        output_format: extension,
+        returned_mime_type: returnedMimeType || null,
         requested_duration_sec: requestedSec,
         ...(text ? { lyria_text: text } : {}),
         ...(structure !== undefined ? { lyria_structure: structure } : {}),
