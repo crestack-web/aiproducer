@@ -1,0 +1,142 @@
+import assert from "node:assert/strict";
+import {
+  LYRIA_DEFAULT_MODEL,
+  LyriaMusicProvider,
+  hasOpenRouterKey,
+  openRouterApiKey,
+} from "../lib/music-generation/lyria-provider";
+import { MusicGenerationError } from "../lib/music-generation/types";
+
+const originalFetch = globalThis.fetch;
+const originalUpperKey = process.env.OPENROUTER_API_KEY;
+const originalLowerKey = process.env.openrouter_api_key;
+const originalModel = process.env.LYRIA_MODEL;
+const originalBase = process.env.LYRIA_API_BASE;
+
+const audio = Buffer.alloc(1024, 7);
+audio.write("ID3", 0, "ascii");
+const audioBase64 = audio.toString("base64");
+
+try {
+  delete process.env.OPENROUTER_API_KEY;
+  process.env.openrouter_api_key = "  test-openrouter-key  ";
+  delete process.env.LYRIA_MODEL;
+  delete process.env.LYRIA_API_BASE;
+
+  assert.equal(openRouterApiKey(), "test-openrouter-key");
+  assert.equal(hasOpenRouterKey(), true);
+  assert.equal(LYRIA_DEFAULT_MODEL, "google/lyria-3-pro-preview");
+
+  let requestUrl = "";
+  let requestInit: RequestInit | undefined;
+  globalThis.fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    requestUrl = String(input);
+    requestInit = init;
+    return new Response(
+      JSON.stringify({
+        id: "gen-test-lyria",
+        choices: [
+          {
+            finish_reason: "stop",
+            message: {
+              role: "assistant",
+              content: "[[A0]] [[B1]]",
+              audio: { data: audioBase64, format: "mp3", transcript: "[[A0]] [[B1]]" },
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  };
+
+  const provider = new LyriaMusicProvider();
+  const result = await provider.generate({
+    projectId: "project-test",
+    userId: "user-test",
+    prompt: "Warm Rhodes and dusty drums",
+    genre: "R&B",
+    bpm: 85,
+    durationSec: 90,
+    kind: "full",
+    instrumentalOnly: true,
+  });
+
+  assert.equal(requestUrl, "https://openrouter.ai/api/v1/chat/completions");
+  assert.equal(requestInit?.method, "POST");
+  const headers = requestInit?.headers as Record<string, string>;
+  assert.equal(headers.Authorization, "Bearer test-openrouter-key");
+  const body = JSON.parse(String(requestInit?.body)) as {
+    model: string;
+    stream: boolean;
+    modalities: string[];
+    audio: { format: string };
+    messages: Array<{ role: string; content: string }>;
+  };
+  assert.equal(body.model, "google/lyria-3-pro-preview");
+  assert.equal(body.stream, false);
+  assert.deepEqual(body.modalities, ["text", "audio"]);
+  assert.equal(body.audio.format, "mp3");
+  assert.equal(body.messages[0]?.role, "user");
+  assert.match(body.messages[0]?.content ?? "", /Instrumental only, no vocals, no singing, no lyrics\./);
+  assert.equal(result.buffer.equals(audio), true);
+  assert.equal(result.contentType, "audio/mpeg");
+  assert.equal(result.extension, "mp3");
+  assert.equal(result.providerPredictionId, "gen-test-lyria");
+  assert.equal(result.model, "lyria/google/lyria-3-pro-preview");
+  assert.equal(result.metadata?.gateway, "openrouter");
+
+  // Also accept an inline content block, used by multimodal chat responses.
+  globalThis.fetch = async (): Promise<Response> =>
+    new Response(
+      JSON.stringify({
+        id: "gen-test-inline",
+        choices: [
+          {
+            message: {
+              content: [
+                { type: "text", text: "[[A0]]" },
+                { type: "audio", data: `data:audio/mpeg;base64,${audioBase64}`, mime_type: "audio/mpeg" },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  const inlineResult = await provider.generate({
+    projectId: "project-test",
+    userId: "user-test",
+    prompt: "Inline audio response",
+    durationSec: 30,
+    kind: "preview",
+  });
+  assert.equal(inlineResult.buffer.equals(audio), true);
+  assert.equal(inlineResult.metadata?.returned_mime_type, "audio/mpeg");
+
+  globalThis.fetch = async (): Promise<Response> =>
+    new Response(JSON.stringify({ error: { code: 402, message: "Insufficient credits" } }), {
+      status: 402,
+      headers: { "Content-Type": "application/json" },
+    });
+  await assert.rejects(
+    provider.generate({ projectId: "project-test", userId: "user-test", prompt: "Billing test" }),
+    (error: unknown) => {
+      assert.ok(error instanceof MusicGenerationError);
+      assert.equal(error.errorType, "BILLING_REQUIRED");
+      return true;
+    }
+  );
+
+  console.log("Lyria OpenRouter tests passed");
+} finally {
+  globalThis.fetch = originalFetch;
+  if (originalUpperKey === undefined) delete process.env.OPENROUTER_API_KEY;
+  else process.env.OPENROUTER_API_KEY = originalUpperKey;
+  if (originalLowerKey === undefined) delete process.env.openrouter_api_key;
+  else process.env.openrouter_api_key = originalLowerKey;
+  if (originalModel === undefined) delete process.env.LYRIA_MODEL;
+  else process.env.LYRIA_MODEL = originalModel;
+  if (originalBase === undefined) delete process.env.LYRIA_API_BASE;
+  else process.env.LYRIA_API_BASE = originalBase;
+}
