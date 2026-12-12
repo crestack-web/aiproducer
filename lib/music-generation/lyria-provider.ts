@@ -436,7 +436,7 @@ async function postJson(
   try {
     const res = await fetch(url, {
       method: "POST",
-      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+      headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", Accept: "text/event-stream" },
       body: JSON.stringify(body),
       signal: ctrl.signal,
     });
@@ -459,7 +459,62 @@ async function postJson(
   }
 }
 
+/**
+ * OpenRouter only delivers generated audio over a streamed (SSE) response; a
+ * non-streamed call is billed but carries no audio. Fold the SSE chunks back
+ * into one chat-completion-shaped object for extraction.
+ */
+function foldSse(text: string): AnyObj | null {
+  if (!/^\s*(data:|:)/.test(text)) return null;
+  let audioData = "";
+  let audioFormat: string | undefined;
+  let content = "";
+  let id: string | undefined;
+  let finish: string | undefined;
+  let usage: unknown;
+  let error: unknown;
+  const assets: unknown[] = [];
+  let durationMs: unknown;
+  for (const line of text.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t.startsWith("data:")) continue;
+    const payload = t.slice(5).trim();
+    if (!payload || payload === "[DONE]") continue;
+    const chunk = parseJsonRaw(payload);
+    if (!chunk) continue;
+    id = id ?? str(chunk.id);
+    if (chunk.error) error = chunk.error;
+    if (chunk.usage) usage = chunk.usage;
+    if (chunk.duration_ms !== undefined) durationMs = chunk.duration_ms;
+    for (const a of asArr(chunk.output_assets)) assets.push(a);
+    const choice = asObj(asArr(chunk.choices)[0]);
+    const delta = asObj(choice?.delta) ?? asObj(choice?.message);
+    finish = str(choice?.finish_reason) ?? finish;
+    if (typeof delta?.content === "string") content += delta.content;
+    const audio = asObj(delta?.audio);
+    if (audio) {
+      if (typeof audio.data === "string") audioData += audio.data;
+      audioFormat = str(audio.format) ?? audioFormat;
+    }
+    for (const a of asArr(delta?.output_assets)) assets.push(a);
+  }
+  const message: AnyObj = { content };
+  if (audioData) message.audio = { data: audioData, format: audioFormat ?? "mp3" };
+  return {
+    ...(id ? { id } : {}),
+    ...(error ? { error } : {}),
+    ...(usage ? { usage } : {}),
+    ...(durationMs !== undefined ? { duration_ms: durationMs } : {}),
+    ...(assets.length ? { output_assets: assets } : {}),
+    choices: [{ message, finish_reason: finish }],
+  };
+}
+
 function parseJson(text: string): AnyObj | null {
+  return foldSse(text) ?? parseJsonRaw(text);
+}
+
+function parseJsonRaw(text: string): AnyObj | null {
   try {
     return asObj(JSON.parse(text));
   } catch {
@@ -596,7 +651,8 @@ export class LyriaMusicProvider implements MusicGenerationProvider {
         // config is present. `modalities` is NOT sent: Lyria rejects that
         // speech-specific field. Every official Lyria example sends `audio`.
         audio: { voice: "alloy", format: "mp3" },
-        stream: false,
+        // Audio is only returned on streamed responses; stream:false is billed with no audio.
+        stream: true,
       },
       deadline
     );
@@ -614,7 +670,7 @@ export class LyriaMusicProvider implements MusicGenerationProvider {
       });
     }
     if (json.error) {
-      throw new MusicGenerationError("PROVIDER_ERROR", `OpenRouter Lyria generation failed: ${res.text.slice(0, 200)}`, {
+      throw new MusicGenerationError("PROVIDER_ERROR", `OpenRouter Lyria generation failed: ${JSON.stringify(json.error).slice(0, 200)}`, {
         provider: "lyria",
         details: { endpoint, reason: "provider_error" },
       });
