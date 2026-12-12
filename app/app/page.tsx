@@ -23,6 +23,7 @@ import { createClient } from "@/lib/supabase/client";
 import { AppShell } from "@/components/app-shell";
 import { EmptyState } from "@/components/empty-state";
 import { useTheme } from "@/lib/theme";
+import { IconBell, NotificationsPanel, type NotifItem } from "@/components/invite-notifications";
 import { grantedPlanForEmail, planDisplayName, resolveSubscriptionPlan } from "@/lib/subscription-grants";
 import { CoverArt } from "@/components/studio-player";
 import { forceDownloadFromApi } from "@/lib/download-audio";
@@ -975,6 +976,44 @@ function AppInner() {
 
 
   /** Home dashboard: stage label + progress for a project. */
+  const [homeNotifOpen, setHomeNotifOpen] = useState(false);
+  const [notifSeenAt, setNotifSeenAt] = useState(0);
+  useEffect(() => {
+    try { setNotifSeenAt(Number(window.localStorage.getItem("ap_notif_seen_at") || 0)); } catch {}
+  }, []);
+  function relTime(iso: string) {
+    const m = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+    if (m < 1) return "now";
+    if (m < 60) return `${m}m`;
+    const h = Math.round(m / 60);
+    if (h < 24) return `${h}h`;
+    return `${Math.round(h / 24)}d`;
+  }
+  const homeNotifs: NotifItem[] = (() => {
+    const list: NotifItem[] = [];
+    if (creditBalance != null && creditBalance < SONG_PATH_CREDITS) {
+      list.push({ id: "low-credits", title: "Running low on credits", body: `You have ${creditBalance} left — top up to unlock your next song.`, time: "", unread: true, accent: "#FF7A2F", onClick: () => setSubscribeOpen(true) });
+    }
+    [...projects]
+      .filter((p) => p.updated_at)
+      .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime())
+      .slice(0, 8)
+      .forEach((p) => {
+        const st = homeStage(p);
+        const title = p.title || "Untitled song";
+        const body = st.label === "Mastered" ? "Your master is ready to play and release." : st.label === "Recording" ? "Vocals in progress — jump back into the booth." : st.label === "Beat ready" ? "Your beat is ready. Time to record." : "Song started. Pick a beat to get going.";
+        list.push({ id: `p-${p.id}`, title: `${title} · ${st.label}`, body, time: relTime(p.updated_at), unread: new Date(p.updated_at).getTime() > notifSeenAt, onClick: () => router.push(`/app/studio/${p.id}`) });
+      });
+    return list;
+  })();
+  const homeUnread = homeNotifs.filter((n) => n.unread).length;
+  function openHomeNotifs() {
+    setHomeNotifOpen(true);
+    const now = Date.now();
+    try { window.localStorage.setItem("ap_notif_seen_at", String(now)); } catch {}
+    setTimeout(() => setNotifSeenAt(now), 400);
+  }
+
   function homeStage(p: Project): { label: string; progress: number } {
     if (isFinishedSong(p)) return { label: "Mastered", progress: 100 };
     const s = (p.status || "").toLowerCase();
@@ -1214,6 +1253,7 @@ function AppInner() {
                   </span>
                 </span>
               </button>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
               {creditBalance != null && (
                 <button type="button" onClick={() => setSubscribeOpen(true)} aria-label={`Buy credits; ${creditBalance.toLocaleString()} available`} style={{ flexShrink: 0, display: "inline-flex", alignItems: "center", gap: 7, padding: "8px 12px 8px 14px", borderRadius: 999, border: "1px solid var(--hl-line)", background: "rgba(255,255,255,0.02)", color: "inherit", fontFamily: "inherit", fontSize: 13, fontWeight: 550, cursor: "pointer" }}>
                   <span aria-hidden style={{ width: 9, height: 9, borderRadius: 99, background: "var(--hl-lime)", boxShadow: "0 0 8px rgba(193,122,18,0.6)" }} />
@@ -1221,6 +1261,14 @@ function AppInner() {
                   <span aria-hidden style={{ marginLeft: 2, width: 18, height: 18, borderRadius: 99, background: "rgba(255,255,255,0.1)", display: "grid", placeItems: "center", fontSize: 14, lineHeight: 1 }}>+</span>
                 </button>
               )}
+              <button type="button" onClick={openHomeNotifs} aria-label={homeUnread ? `Notifications, ${homeUnread} new` : "Notifications"} style={{ position: "relative", width: 38, height: 38, borderRadius: 999, border: "1px solid var(--hl-line)", background: "rgba(255,255,255,0.02)", display: "grid", placeItems: "center", cursor: "pointer", color: "inherit" }}>
+                <IconBell size={17} color={C.text} />
+                {homeUnread > 0 && (
+                  <span aria-hidden style={{ position: "absolute", top: -3, right: -3, minWidth: 17, height: 17, padding: "0 4px", borderRadius: 99, background: "var(--hl-lime)", color: "#0B0B0F", fontSize: 10, fontWeight: 800, display: "grid", placeItems: "center", boxShadow: "0 0 0 2px #0B0B0F" }}>{homeUnread > 9 ? "9+" : homeUnread}</span>
+                )}
+              </button>
+              </div>
+              <NotificationsPanel open={homeNotifOpen} onClose={() => setHomeNotifOpen(false)} onInvite={() => selectTab("profile")} colors={C} items={homeNotifs} />
             </div>
 
             {/* Continue latest */}
