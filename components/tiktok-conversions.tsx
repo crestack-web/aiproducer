@@ -1,11 +1,13 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, type ReactNode } from "react";
+import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import {
   identifyTikTokUser,
   newTikTokEventId,
+  trackTikTokEvent,
   trackTikTokOnce,
 } from "@/components/tiktok-pixel";
 
@@ -59,6 +61,72 @@ export function TikTokIdentify() {
   }, [pathname]);
 
   return null;
+}
+
+type ViewProductProps = {
+  contentId: string;
+  contentName: string;
+  value?: number;
+  currency?: string;
+};
+
+/** Public product / pricing view (TikTok required funnel event). */
+export function TikTokViewProduct({
+  contentId,
+  contentName,
+  value,
+  currency = "USD",
+}: ViewProductProps) {
+  useEffect(() => {
+    trackTikTokEvent("ViewContent", {
+      contents: [
+        { content_id: contentId, content_type: "product", content_name: contentName },
+      ],
+      ...(typeof value === "number" ? { value } : {}),
+      currency,
+    });
+  }, [contentId, contentName, value, currency]);
+
+  return null;
+}
+
+type ProductLinkProps = {
+  href: string;
+  className?: string;
+  children: ReactNode;
+  contentId: string;
+  contentName: string;
+  value: number;
+  currency?: string;
+};
+
+/** Plan / pack CTA that reports an AddToCart before navigating to signup. */
+export function TikTokProductLink({
+  href,
+  className,
+  children,
+  contentId,
+  contentName,
+  value,
+  currency = "USD",
+}: ProductLinkProps) {
+  return (
+    <Link
+      href={href}
+      className={className}
+      onClick={() => {
+        trackTikTokEvent("AddToCart", {
+          contents: [
+            { content_id: contentId, content_type: "product", content_name: contentName },
+          ],
+          value,
+          currency,
+        });
+      }}
+    >
+      {children}
+    </Link>
+  );
 }
 
 /**

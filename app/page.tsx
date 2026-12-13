@@ -5,6 +5,7 @@ import { WelcomeMusicRail } from "@/components/welcome-music-rail";
 import { WelcomeProductDemo } from "@/components/welcome-product-demo";
 import { WelcomeMotionSections } from "@/components/welcome-motion-sections";
 import { WelcomeAnalytics } from "@/components/product-analytics";
+import { TikTokProductLink, TikTokViewProduct } from "@/components/tiktok-conversions";
 
 const START_HREF = "/auth?mode=signup&next=/onboarding";
 
@@ -12,6 +13,7 @@ export default function WelcomePage() {
   return (
     <>
       <WelcomeAnalytics />
+      <TikTokViewProduct contentId="ap_studio" contentName="AP Studio" />
       <style>{css}</style>
       <div className="ambient" aria-hidden />
       <div className="top-chrome">
@@ -367,7 +369,15 @@ export default function WelcomePage() {
                 <li>Beat + plan + guided record</li>
                 <li>Mix, master &amp; export</li>
               </ul>
-              <Link href={START_HREF} className="secondary block">Buy session</Link>
+              <TikTokProductLink
+                href={START_HREF}
+                className="secondary block"
+                contentId="session"
+                contentName="Session — 1 song"
+                value={4.99}
+              >
+                Buy session
+              </TikTokProductLink>
             </div>
             <div className="price-card featured">
               <div className="price-badge">Most popular</div>
@@ -379,7 +389,15 @@ export default function WelcomePage() {
                 <li>Everything in Session</li>
                 <li>Commercial license</li>
               </ul>
-              <Link href={START_HREF} className="primary block">Start Artist</Link>
+              <TikTokProductLink
+                href={START_HREF}
+                className="primary block"
+                contentId="creator"
+                contentName="Artist credit pack"
+                value={25}
+              >
+                Start Artist
+              </TikTokProductLink>
             </div>
             <div className="price-card">
               <div className="price-name">Band</div>
@@ -390,7 +408,15 @@ export default function WelcomePage() {
                 <li>Priority mastering</li>
                 <li>Stem export</li>
               </ul>
-              <Link href={START_HREF} className="secondary block">Start Band</Link>
+              <TikTokProductLink
+                href={START_HREF}
+                className="secondary block"
+                contentId="band"
+                contentName="Band credit pack"
+                value={59}
+              >
+                Start Band
+              </TikTokProductLink>
             </div>
             <div className="price-card">
               <div className="price-name">Label</div>
@@ -401,7 +427,15 @@ export default function WelcomePage() {
                 <li>Everything in Band</li>
                 <li>Multi-artist workflow</li>
               </ul>
-              <Link href={START_HREF} className="secondary block">Start Label</Link>
+              <TikTokProductLink
+                href={START_HREF}
+                className="secondary block"
+                contentId="pro"
+                contentName="Record Label credit pack"
+                value={129}
+              >
+                Start Label
+              </TikTokProductLink>
             </div>
           </div>
           <p className="price-note">

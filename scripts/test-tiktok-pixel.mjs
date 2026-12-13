@@ -16,6 +16,7 @@ const conversions = read("components/tiktok-conversions.tsx");
 const layout = read("app/layout.tsx");
 const auth = read("app/auth/page.tsx");
 const paywall = read("components/ap-paywall.tsx");
+const welcome = read("app/page.tsx");
 const appHome = read("app/app/page.tsx");
 const studio = read("app/app/studio/page.tsx");
 const whop = read("lib/whop.ts");
@@ -54,8 +55,14 @@ assert(conversions.includes("identifyTikTokUser({ email: user.email, externalId:
 
 // Funnel events
 assert(paywall.includes('"ViewContent"'), "paywall view tracked");
+assert(paywall.includes('"AddToCart"'), "paywall plan selection tracked");
 assert(paywall.includes('"InitiateCheckout"'), "paywall checkout start tracked");
 assert(paywall.includes('"AddPaymentInfo"'), "paywall payment handoff tracked");
+assert(conversions.includes('"AddToCart"'), "AddToCart helper exported");
+assert(welcome.includes("TikTokViewProduct"), "welcome page fires ViewContent");
+assert(welcome.includes("TikTokProductLink"), "pricing plan CTAs fire AddToCart");
+assert(welcome.includes('contentId="creator"'), "Artist pack is tracked as a product");
+assert(welcome.includes('contentId="session"'), "Session is tracked as a product");
 assert(appHome.includes('"InitiateCheckout"'), "beat checkout start tracked on home");
 assert(studio.includes('"InitiateCheckout"'), "beat checkout start tracked in Studio");
 assert(appHome.includes('"AddPaymentInfo"') && studio.includes('"AddPaymentInfo"'), "beat payment handoff tracked");

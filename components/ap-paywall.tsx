@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { trackProductEvent } from "@/components/product-analytics";
-import { trackTikTokEvent } from "@/components/tiktok-pixel";
+import { trackTikTokEvent, trackTikTokOnce } from "@/components/tiktok-pixel";
 import { createPortal } from "react-dom";
 import {
   PLANS,
@@ -413,13 +413,38 @@ export function ApPaywall({
             const price = priceFor(plan);
             const active = selected === plan.id;
             const highlights = plan.features.slice(0, 3);
+            const cartName =
+              plan.id === "session" ? "AP Studio song unlock" : `${plan.name} credit pack`;
+            const cartValue =
+              plan.id === "session"
+                ? sessionQuote?.totalUsd ?? plan.priceUsd
+                : interval === "year" && plan.priceUsdYear
+                  ? plan.priceUsdYear
+                  : plan.priceUsd;
             return (
               <button
                 key={plan.id}
                 type="button"
                 className="ap-pw-plan"
                 aria-pressed={active}
-                onClick={() => setSelected(plan.id)}
+                onClick={() => {
+                  setSelected(plan.id);
+                  trackTikTokOnce(
+                    `add_to_cart:${projectIdProp || "none"}:${plan.id}:${interval}`,
+                    "AddToCart",
+                    {
+                      contents: [
+                        {
+                          content_id: plan.id,
+                          content_type: "product",
+                          content_name: cartName,
+                        },
+                      ],
+                      value: cartValue,
+                      currency: "USD",
+                    }
+                  );
+                }}
                 style={{
                   textAlign: "left",
                   borderRadius: 16,
