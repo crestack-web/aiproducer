@@ -12,6 +12,7 @@
 import type { PcmStereo } from "../types";
 import { applyGainStereo, cloneStereo, dbToGain } from "../dsp";
 import { measureIntegratedLufs, truePeakLinear } from "./lufs";
+import { apEnvFlagEnabled } from "./env";
 
 export const MASTER_CEILING_DBTP = -1.0;
 export const DEFAULT_MASTER_TARGET_LUFS = -9.5;
@@ -32,7 +33,7 @@ export const LOUD_MASTER_TARGET_LUFS = -8.0;
  * mix-bus limiter and the duplicate post-agent true-peak passes in fast-produce.
  */
 export function loudnessV2Enabled(): boolean {
-  return process.env.AP_LOUDNESS_V2 !== "0";
+  return apEnvFlagEnabled("AP_LOUDNESS_V2");
 }
 
 /** Soft clipper only runs when the loudness stage needs more than this much gain. */

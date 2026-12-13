@@ -72,7 +72,8 @@ import {
   type AutomationPoint,
 } from "@/lib/ap-engine/fx-automation";
 import { forceDownloadFromApi } from "@/lib/download-audio";
-import { bounceSessionToWavDetailed, downloadBlob } from "@/lib/client/session-bounce";
+import { bounceSessionToWavDetailed, downloadBlob, encodeWavStereo } from "@/lib/client/session-bounce";
+import { masterSessionPcm } from "@/lib/client/session-master";
 import { processPreviewBuffer } from "@/lib/audio/preview-clean";
 import { ensureTunedBuffer, getTunedBuffer } from "@/lib/audio/live-autotune";
 import { isAutoTuneOn } from "@/lib/ap-engine/pitch/autotune-params";
@@ -7815,6 +7816,13 @@ export function ProducerView({
   /** Artist finish: bounce timeline + FX + automation to WAV (does not run Produce). */
   async function exportSessionBounce() {
     if (exportBusy) return;
+    // Same unlock flow as the Produce/download path: the Console mix export is
+    // gated behind the $4.99 song unlock (paywall / ?paywall=1 / ?unlocked=1).
+    if (projectId && !songUnlocked) {
+      setPaywallOpen(true);
+      setEditMsg("Unlock this song ($4.99) to export the mix.");
+      return;
+    }
     setExportBusy(true);
     setEditMsg("Exporting your mix…");
     try {
@@ -7937,12 +7945,28 @@ export function ProducerView({
           if (p < 1) setEditMsg(`Exporting your mix… ${Math.round(p * 100)}%`);
         },
       });
+      // Master the bounced Console mix with the AP mastering agent
+      // (same chain as the Produce master stage) before downloading.
+      let exportBlob = result.blob;
+      let mastered = false;
+      if (result.pcm) {
+        setEditMsg("Mastering your mix…");
+        // Let the "Mastering…" message paint before the synchronous DSP pass.
+        await new Promise((r) => setTimeout(r, 30));
+        const master = masterSessionPcm(result.pcm, { bpm: tempoBpm ?? null });
+        exportBlob = encodeWavStereo(
+          master.pcm.left,
+          master.pcm.right,
+          master.pcm.sampleRate || result.pcm.sampleRate
+        );
+        mastered = true;
+      }
       const name = `${(titleDraft || projectTitle || "session").replace(/[^\w\-]+/g, "_")}-export.wav`;
-      downloadBlob(result.blob, name);
+      downloadBlob(exportBlob, name);
       const note =
         result.notes.length > 0 ? ` (${result.notes[0]})` : "";
       setEditMsg(
-        `Mix exported — ${result.included.length} track(s) rendered.${note}`
+        `Mix exported — ${result.included.length} track(s) rendered.${mastered ? " (mastered)" : ""}${note}`
       );
     } catch (e) {
       setEditMsg(e instanceof Error ? e.message : "Export failed");

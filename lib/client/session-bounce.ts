@@ -60,9 +60,18 @@ export type BounceResult = {
   notes: string[];
   durationMs: number;
   sampleRate: number;
+  /**
+   * Mix PCM (left/right) at sampleRate, so callers can master the exact
+   * bounced Console mix without re-decoding the WAV blob.
+   */
+  pcm?: {
+    left: Float32Array;
+    right: Float32Array;
+    sampleRate: number;
+  };
 };
 
-function encodeWavStereo(left: Float32Array, right: Float32Array, sampleRate: number): Blob {
+export function encodeWavStereo(left: Float32Array, right: Float32Array, sampleRate: number): Blob {
   const n = Math.min(left.length, right.length);
   const dataSize = n * 4;
   const buffer = new ArrayBuffer(44 + dataSize);
@@ -424,6 +433,7 @@ export async function bounceSessionToWavDetailed(opts: {
     notes,
     durationMs,
     sampleRate: sr,
+    pcm: { left: outL, right: outR, sampleRate: sr },
   };
 }
 
