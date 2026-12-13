@@ -21,6 +21,7 @@ import { ApPaywall } from "@/components/ap-paywall";
 import { ApLoader } from "@/components/loading-states";
 import { CREDITS_PER_USD } from "@/lib/credits/catalog";
 import { DEFAULT_BEAT_CREDIT_COST } from "@/lib/music-generation/beat-credit";
+import { trackTikTokEvent } from "@/components/tiktok-pixel";
 
 const GENRES = [
   "R&B",
@@ -969,6 +970,20 @@ function StudioPageInner() {
   async function startBeatCheckout() {
     if (!beatPay) return;
     setBeatPayBusy(true);
+    const tiktokCheckout = {
+      contents: [
+        {
+          content_id: "beat_license",
+          content_type: "product",
+          content_name: beatPay.title
+            ? `Beat license — ${beatPay.title}`.slice(0, 120)
+            : "Beat license",
+        },
+      ],
+      value: beatPay.amountUsd,
+      currency: "USD",
+    };
+    trackTikTokEvent("InitiateCheckout", tiktokCheckout);
     try {
       const res = await fetch(`/api/projects/${beatPay.projectId}/beat/checkout`, {
         method: "POST",
@@ -986,6 +1001,7 @@ function StudioPageInner() {
         return;
       }
       if (typeof j.checkoutUrl === "string" && j.checkoutUrl) {
+        trackTikTokEvent("AddPaymentInfo", tiktokCheckout);
         window.location.href = j.checkoutUrl;
         return;
       }

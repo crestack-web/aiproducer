@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { trackProductEvent } from "@/components/product-analytics";
+import { trackTikTokEvent } from "@/components/tiktok-pixel";
 import { createPortal } from "react-dom";
 import {
   PLANS,
@@ -95,6 +96,21 @@ export function ApPaywall({
     if (open) trackProductEvent("paywall_open", { projectId: projectIdProp || null, returnPath: returnPath || null });
   }, [open, projectIdProp, returnPath]);
 
+  // TikTok funnel: viewing the credit packs / song unlock offer.
+  useEffect(() => {
+    if (!open) return;
+    trackTikTokEvent("ViewContent", {
+      contents: [
+        {
+          content_id: showSessionUnlock ? "song_unlock" : "credits",
+          content_type: "product",
+          content_name: showSessionUnlock ? "AP Studio song unlock" : "AP Studio credits",
+        },
+      ],
+      currency: "USD",
+    });
+  }, [open, showSessionUnlock]);
+
   if (!open) return null;
 
   const plans = showSessionUnlock ? PLANS : PLANS.filter((plan) => plan.id !== "session");
@@ -146,6 +162,17 @@ export function ApPaywall({
 
   async function continuePurchase() {
     trackProductEvent("checkout_start", { plan: selected, projectId: projectIdProp || null });
+    const planDef = PLANS.find((p) => p.id === selected);
+    const contentName =
+      selected === "session" ? "AP Studio song unlock" : `${planDef?.name || selected} credit pack`;
+    const checkoutValue =
+      selected === "session" && sessionQuote ? sessionQuote.totalUsd : planDef?.priceUsd;
+    const tiktokCheckout = {
+      contents: [{ content_id: selected, content_type: "product", content_name: contentName }],
+      ...(typeof checkoutValue === "number" ? { value: checkoutValue } : {}),
+      currency: "USD",
+    };
+    trackTikTokEvent("InitiateCheckout", tiktokCheckout);
     setBusy(true);
     setError(null);
     try {
@@ -164,6 +191,7 @@ export function ApPaywall({
       if (!res.ok) throw new Error(j.error || "Checkout failed");
 
       if (j.checkoutUrl) {
+        trackTikTokEvent("AddPaymentInfo", tiktokCheckout);
         window.location.href = j.checkoutUrl as string;
         return;
       }

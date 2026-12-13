@@ -30,6 +30,7 @@ import { ApPaywall } from "@/components/ap-paywall";
 import { ArtistAvatar, IconSettingsCog, stableAvatarSeed } from "@/components/artist-avatar";
 import { FeatureBanner } from "@/components/feature-banner";
 import { SONG_PATH_CREDITS } from "@/lib/credits/catalog";
+import { trackTikTokEvent } from "@/components/tiktok-pixel";
 
 type MasterVersion = {
   job_id: string;
@@ -512,6 +513,20 @@ function AppInner() {
   async function startBeatCheckout() {
     if (!beatPay) return;
     setBeatPayBusy(true);
+    const tiktokCheckout = {
+      contents: [
+        {
+          content_id: "beat_license",
+          content_type: "product",
+          content_name: beatPay.title
+            ? `Beat license — ${beatPay.title}`.slice(0, 120)
+            : "Beat license",
+        },
+      ],
+      value: beatPay.amountUsd,
+      currency: "USD",
+    };
+    trackTikTokEvent("InitiateCheckout", tiktokCheckout);
     try {
       const res = await fetch(`/api/projects/${beatPay.projectId}/beat/checkout`, {
         method: "POST",
@@ -528,6 +543,7 @@ function AppInner() {
         return;
       }
       if (typeof j.checkoutUrl === "string" && j.checkoutUrl) {
+        trackTikTokEvent("AddPaymentInfo", tiktokCheckout);
         window.location.href = j.checkoutUrl;
         return;
       }

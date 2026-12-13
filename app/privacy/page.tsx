@@ -7,7 +7,7 @@ export const metadata: Metadata = {
   description: `How ${STUDIO_NAME} collects, uses, and protects your information.`,
 };
 
-const UPDATED = "September 19, 2026";
+const UPDATED = "December 13, 2026";
 
 export default function PrivacyPage() {
   return (
@@ -53,6 +53,12 @@ export default function PrivacyPage() {
             approximate location derived from IP, and timestamps. We use cookies or similar storage
             for authentication, theme preferences, and session continuity.
           </p>
+          <p>
+            We use advertising measurement tools (such as the TikTok Pixel) to understand signups
+            and purchases. Those tools may receive page and purchase events plus hashed identifiers
+            (for example a SHA-256 hash of your email or account ID). The hashing happens in your
+            browser before the values are sent.
+          </p>
           <h3>Payments</h3>
           <p>
             Payments are processed by third-party providers (for example Whop). We receive
@@ -80,6 +86,10 @@ export default function PrivacyPage() {
             <li>
               <strong>Service providers</strong> that help us host infrastructure, store files,
               process payments, send email, or run AI audio features under contractual obligations
+            </li>
+            <li>
+              <strong>Advertising measurement partners</strong> (for example TikTok) that receive
+              event data and hashed identifiers to measure ad performance
             </li>
             <li>
               <strong>Legal authorities</strong> when required by law or to protect rights, safety,

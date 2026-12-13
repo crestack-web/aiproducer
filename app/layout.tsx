@@ -3,6 +3,8 @@ import { STUDIO_LOGO_URL } from "@/lib/brand";
 import { getSupabaseUrl, getSupabaseAnonKey } from "@/lib/supabase/env";
 import { ThemeProvider } from "@/lib/theme";
 import { PwaRegister } from "@/components/pwa-install";
+import { TikTokPixel } from "@/components/tiktok-pixel";
+import { TikTokIdentify, TikTokPurchaseReturn } from "@/components/tiktok-conversions";
 
 export const metadata: Metadata = {
   title: "AP Studio",
@@ -61,6 +63,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
 
         <ThemeProvider>
           <PwaRegister />
+          <TikTokPixel />
+          <TikTokIdentify />
+          <TikTokPurchaseReturn />
           {children}
         </ThemeProvider>
       </body>

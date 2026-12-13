@@ -115,7 +115,16 @@ export async function whopFindPaidPayment(variantId: string): Promise<WhopPaymen
 export async function fulfillWhopPayment(
   payment: WhopPayment,
   hint: { projectId?: string | null } = {}
-): Promise<{ ok: boolean; projectId?: string; beat?: boolean; reason?: string }> {
+): Promise<{
+  ok: boolean;
+  projectId?: string;
+  beat?: boolean;
+  /** Purchased plan id, e.g. session / creator / band / pro / beat. */
+  plan?: string;
+  /** Amount actually paid, in USD major units. */
+  amountUsd?: number;
+  reason?: string;
+}> {
   const metaIn = (payment.metadata || {}) as Record<string, unknown>;
   const projectId = String(metaIn.project_id || hint.projectId || "");
   if (!projectId) return { ok: false, reason: "no_project" };
@@ -145,12 +154,18 @@ export async function fulfillWhopPayment(
   if (Number.isFinite(expected) && expected > 0 && Number.isFinite(paidTotal) && paidTotal + 0.001 < expected) {
     return { ok: false, projectId, reason: "underpaid" };
   }
+  const amountUsd = Number.isFinite(paidTotal)
+    ? paidTotal
+    : Number.isFinite(expected) && expected > 0
+      ? expected
+      : undefined;
 
   const plan = String(metaIn.plan || pending.plan || "session");
   const interval = String(metaIn.interval || pending.interval || "month");
   const beat = plan === "beat" || metaIn.beat_only === true || metaIn.beat_only === "true";
 
-  if (meta.whop_payment_id === payment.id) return { ok: true, projectId, beat };
+  if (meta.whop_payment_id === payment.id)
+    return { ok: true, projectId, beat, plan, amountUsd };
 
   meta.whop_payment_id = payment.id;
   meta.payment_reference = payment.id;
@@ -163,7 +178,7 @@ export async function fulfillWhopPayment(
     meta.beat_download_plan = "beat";
     delete meta.whop_pending;
     await service.from("projects").update({ metadata: meta }).eq("id", projectId);
-    return { ok: true, projectId, beat: true };
+    return { ok: true, projectId, beat: true, plan, amountUsd };
   }
 
   const isPack = plan === "creator" || plan === "band" || plan === "pro";
@@ -218,5 +233,5 @@ export async function fulfillWhopPayment(
   }
   delete meta.whop_pending;
   await service.from("projects").update({ metadata: meta }).eq("id", projectId);
-  return { ok: true, projectId, beat: false };
+  return { ok: true, projectId, beat: false, plan, amountUsd };
 }

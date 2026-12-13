@@ -5,6 +5,11 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { STUDIO_LOGO_URL } from "@/lib/brand";
+import {
+  identifyTikTokUser,
+  newTikTokEventId,
+  trackTikTokEvent,
+} from "@/components/tiktok-pixel";
 
 type Mode = "login" | "signup" | "forgot" | "update-password";
 
@@ -257,7 +262,7 @@ export default function AuthPage() {
       }
 
       if (mode === "login") {
-        const { error: err } = await supabase.auth.signInWithPassword({
+        const { data: authData, error: err } = await supabase.auth.signInWithPassword({
           email: email.trim(),
           password,
         });
@@ -280,6 +285,10 @@ export default function AuthPage() {
             setError(msg);
           }
           return;
+        }
+        const signedIn = authData?.user;
+        if (signedIn) {
+          void identifyTikTokUser({ email: signedIn.email, externalId: signedIn.id });
         }
         router.replace(next);
         router.refresh();
@@ -304,6 +313,29 @@ export default function AuthPage() {
         }
         return;
       }
+      // Signup conversion: identify (hashed) then CompleteRegistration for TikTok ads.
+      const newUserId = typeof data.userId === "string" ? data.userId : null;
+      void (async () => {
+        await identifyTikTokUser({ email: email.trim(), externalId: newUserId });
+        const eventId = await newTikTokEventId(
+          "signup",
+          newUserId || email.trim().toLowerCase()
+        );
+        trackTikTokEvent(
+          "CompleteRegistration",
+          {
+            contents: [
+              {
+                content_id: "signup",
+                content_type: "product",
+                content_name: "AP Studio account",
+              },
+            ],
+            currency: "USD",
+          },
+          { event_id: eventId }
+        );
+      })();
       setInfo(
         typeof data.message === "string"
           ? data.message

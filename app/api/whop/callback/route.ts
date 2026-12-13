@@ -34,9 +34,15 @@ export async function GET(req: Request) {
 
   const r = await fulfillWhopPayment(payment, { projectId });
   if (!r.ok || !r.projectId) return NextResponse.redirect(failDest);
-  return NextResponse.redirect(
-    r.beat
-      ? `${origin}/app/studio/${r.projectId}?beat_unlocked=1&pay=success`
-      : `${origin}${back || `/app/studio/${r.projectId}`}?unlocked=1&pay=success`
-  );
+
+  const dest = r.beat ? `/app/studio/${r.projectId}` : back || `/app/studio/${r.projectId}`;
+  // Extra params let the browser pixel attribute the conversion (kind / value / event id).
+  const params = new URLSearchParams({ pay: "success" });
+  if (r.beat) params.set("beat_unlocked", "1");
+  else params.set("unlocked", "1");
+  if (r.plan) params.set("kind", r.plan);
+  if (Number.isFinite(r.amountUsd)) params.set("paid", String(r.amountUsd));
+  params.set("ref", payment.id);
+  const sep = dest.includes("?") ? "&" : "?";
+  return NextResponse.redirect(`${origin}${dest}${sep}${params.toString()}`);
 }
