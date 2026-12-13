@@ -5,7 +5,7 @@ import { useEffect, useRef } from "react";
 import { usePathname } from "next/navigation";
 
 /** TikTok Pixel ID (safe to expose — it is a public browser identifier). */
-export const TIKTOK_PIXEL_ID = "DCF94QRC77U3TBBAEV5G";
+export const TIKTOK_PIXEL_ID = "DCF9O4BC77U4IHGH8HL0";
 
 type TikTokTrackOptions = { event_id?: string };
 

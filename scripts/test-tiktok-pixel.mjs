@@ -32,7 +32,7 @@ function assert(cond, msg) {
 }
 
 // Base pixel
-assert(pixel.includes('"DCF94QRC77U3TBBAEV5G"'), "pixel id is installed");
+assert(pixel.includes('"DCF9O4BC77U4IHGH8HL0"'), "pixel id is installed");
 assert(pixel.includes("ttq.load('${TIKTOK_PIXEL_ID}')"), "base snippet loads the pixel");
 assert(pixel.includes("ttq.page()"), "base snippet sends the first page view");
 assert(pixel.includes("afterInteractive"), "pixel loads after hydration");
