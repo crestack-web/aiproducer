@@ -2,7 +2,7 @@ import { grantedPlanForEmail } from "@/lib/subscription-grants";
 import { createServiceClient } from "@/lib/supabase/server";
 import { DEFAULT_BEAT_CREDIT_COST } from "./beat-credit";
 
-export const FREE_BEAT_GEN_COUNT = Number(process.env.BEAT_GEN_FREE_COUNT || 1) || 1;
+export const FREE_BEAT_GEN_COUNT = Number(process.env.BEAT_GEN_FREE_COUNT || 3) || 3;
 /** Flat credits charged per beat beyond the free allowance (10 credits = $1). */
 export const BEAT_CREDIT_COST = Math.max(
   1,

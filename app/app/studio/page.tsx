@@ -109,7 +109,7 @@ const STYLE_PRESETS = [
 const LENGTH_PRESETS = [60, 90, 120, 180, 240] as const;
 const FREE_LENGTH_PRESETS = [60, 90] as const;
 const FREE_MAX_SEC = 90;
-const FREE_GEN_COUNT = 1;
+const FREE_GEN_COUNT = 3;
 type Project = {
   id: string;
   title: string;
