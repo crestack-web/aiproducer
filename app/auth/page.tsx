@@ -474,6 +474,9 @@ export default function AuthPage() {
                         className="auth-input"
                         placeholder="e.g. MAJNUN"
                       />
+                      <span style={{ fontSize: 12, color: "var(--auth-muted, #9B96A3)", marginTop: 4, display: "block" }}>
+                        Have a code? Enter it to unlock extra free beats.
+                      </span>
                     </label>
                   )}
 
