@@ -59,6 +59,33 @@ assert.ok(
   exportFnSrc.includes("result.pcm"),
   "mastering must run on the bounced mix PCM"
 );
+assert.ok(
+  exportFnSrc.includes("ensureSongUnlocked"),
+  "locked export must try the credits unlock before the paywall"
+);
+assert.ok(
+  /if \(!unlocked\)/.test(exportFnSrc),
+  "exportSessionBounce must open the paywall only when no unlock path works"
+);
+
+// --- credits fallback: ensureSongUnlocked must exist and be used by downloadMaster ---
+assert.ok(
+  viewSrc.includes("async function ensureSongUnlocked"),
+  "ensureSongUnlocked helper must exist in producer-view"
+);
+assert.ok(
+  viewSrc.includes("/unlock-with-credits"),
+  "credits unlock must call /api/projects/:id/unlock-with-credits"
+);
+assert.ok(
+  viewSrc.includes("Unlocked with") && viewSrc.includes("AP credits"),
+  "credits unlock must notify the user"
+);
+const dlStart = viewSrc.indexOf("async function downloadMaster");
+assert.ok(
+  dlStart >= 0 && viewSrc.slice(dlStart, dlStart + 700).includes("ensureSongUnlocked"),
+  "downloadMaster must attempt the credits unlock before downloading"
+);
 
 // --- mastering chain must be browser-safe (process may be undefined in the browser) ---
 // The pure chain lives in agent-core.ts (the client import path); agent.ts keeps

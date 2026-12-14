@@ -1924,6 +1924,46 @@ export function ProducerView({
       cancelled = true;
     };
   }, [projectId, songUnlocked, paywallOpen]);
+
+  /**
+   * Ensure this project's song is unlocked. Checks the server first; if the
+   * project is still locked but the user has enough AP credits, unlock via
+   * /unlock-with-credits (charges credits) and notify.
+   * Returns true when the song is (now) unlocked.
+   */
+  async function ensureSongUnlocked(): Promise<boolean> {
+    if (songUnlocked) return true;
+    if (!projectId) return true;
+    try {
+      const res = await fetch(`/api/projects/${projectId}/checkout`);
+      if (!res.ok) return false;
+      const j = (await res.json().catch(() => null)) as
+        | { unlocked?: boolean; credits?: { balance?: number | null; songPathCredits?: number } }
+        | null;
+      if (!j) return false;
+      if (j.unlocked === true) {
+        setSongUnlocked(true);
+        return true;
+      }
+      const balance = j.credits?.balance ?? null;
+      const cost = j.credits?.songPathCredits ?? null;
+      if (balance != null && cost != null && balance >= cost) {
+        const r = await fetch(`/api/projects/${projectId}/unlock-with-credits`, {
+          method: "POST",
+          credentials: "same-origin",
+        });
+        if (r.ok) {
+          setSongUnlocked(true);
+          setPayNotice(`Unlocked with ${cost} AP credits for this song.`);
+          return true;
+        }
+      }
+    } catch {
+      /* ignore — fall back to the paywall */
+    }
+    return false;
+  }
+
   /** Most recent PRODUCE_SONG job seen on load (reused by the Produce button). */
   const latestProduceJobRef = useRef<LatestProduceJob | null>(null);
   // On Console load: read the latest produce job and, if the unlock modal was open for that
@@ -7817,11 +7857,15 @@ export function ProducerView({
   async function exportSessionBounce() {
     if (exportBusy) return;
     // Same unlock flow as the Produce/download path: the Console mix export is
-    // gated behind the $4.99 song unlock (paywall / ?paywall=1 / ?unlocked=1).
+    // gated behind the song unlock (paywall / ?paywall=1 / ?unlocked=1).
+    // Users with enough AP credits unlock via credits instead of the paywall.
     if (projectId && !songUnlocked) {
-      setPaywallOpen(true);
-      setEditMsg("Unlock this song ($4.99) to export the mix.");
-      return;
+      const unlocked = await ensureSongUnlocked();
+      if (!unlocked) {
+        setPaywallOpen(true);
+        setEditMsg("Unlock this song ($4.99) to export the mix.");
+        return;
+      }
     }
     setExportBusy(true);
     setEditMsg("Exporting your mix…");
@@ -7994,6 +8038,11 @@ export function ProducerView({
 
   async function downloadMaster(format: "wav" | "mp3" = "wav") {
     if (!projectId) return;
+    // If the song is not unlocked yet, try the credits unlock (charges credits)
+    // before falling back to the paywall.
+    if (!songUnlocked) {
+      await ensureSongUnlocked();
+    }
     setDownloadBusy(true);
     setProduceError(null);
     let result: Awaited<ReturnType<typeof forceDownloadFromApi>>;
