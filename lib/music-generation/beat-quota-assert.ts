@@ -4,7 +4,6 @@ import { hasInFlightBeatGeneration } from "./in-flight-beat";
 import {
   BEAT_CREDIT_COST,
   DEFAULT_FULL_BEAT_SEC,
-  FREE_BEAT_GEN_COUNT,
   FREE_DURATION_OPTIONS_SEC,
   FREE_MAX_DURATION_SEC,
   MAX_BEAT_GENS_PER_SONG,
@@ -97,7 +96,7 @@ export async function assertBeatGenAllowed(
       throw new MusicGenerationError(
         "LIMIT_EXCEEDED",
         snap.message ||
-          `Free beat limit reached (${FREE_BEAT_GEN_COUNT} free ${FREE_BEAT_GEN_COUNT === 1 ? "generation" : "generations"}). Finish your song and pay to download, subscribe, or continue with a paid beat.`,
+          `Free beat limit reached (${snap.freeLimit} free ${snap.freeLimit === 1 ? "generation" : "generations"}). Finish your song and pay to download, subscribe, or continue with a paid beat.`,
         {
           details: {
             code: "FREE_COUNT_EXCEEDED",

@@ -186,6 +186,7 @@ export default function AuthPage() {
   const [mode, setMode] = useState<Mode>(initialMode);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [coupon, setCoupon] = useState("");
   const [confirm, setConfirm] = useState("");
   const [showPw, setShowPw] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -299,7 +300,7 @@ export default function AuthPage() {
       const res = await fetch("/api/auth/signup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: email.trim(), password }),
+        body: JSON.stringify({ email: email.trim(), password, coupon: coupon.trim() || undefined }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -459,6 +460,19 @@ export default function AuthPage() {
                         onChange={(e) => setEmail(e.target.value)}
                         className="auth-input"
                         placeholder="you@email.com"
+                      />
+                    </label>
+                  )}
+
+                  {mode === "signup" && (
+                    <label className="auth-label">
+                      Coupon code (optional)
+                      <input
+                        type="text"
+                        value={coupon}
+                        onChange={(e) => setCoupon(e.target.value)}
+                        className="auth-input"
+                        placeholder="e.g. MAJNUN"
                       />
                     </label>
                   )}
