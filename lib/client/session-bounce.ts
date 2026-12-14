@@ -35,6 +35,9 @@ export type BounceLayer = {
   id: string;
   kind: "beat" | "vocal";
   startMs: number;
+  /** Visible region end and non-destructive source crop, as in Console playback. */
+  endMs?: number;
+  offsetMs?: number;
   audioUrl: string;
   /** Human-readable name for error messages */
   label?: string;
@@ -343,7 +346,13 @@ export async function bounceSessionToWavDetailed(opts: {
     const baseFx = { ...(layer.fx || {}) };
     const startMs = Math.max(0, layer.startMs || 0);
     const startSec = startMs / 1000;
-    const layerEndMs = startMs + buffer.duration * 1000;
+    const offsetSec = Math.max(0, layer.offsetMs || 0) / 1000;
+    const availableSec = Math.max(0, buffer.duration - offsetSec);
+    const regionSec = layer.endMs != null
+      ? Math.max(0, layer.endMs - startMs) / 1000
+      : availableSec;
+    const playSec = Math.min(availableSec, regionSec);
+    const layerEndMs = startMs + playSec * 1000;
     const endMs = Math.min(durationMs, layerEndMs + tailPadMs(baseFx));
 
     const autoTrackId = layer.automationTrackId || layer.id;
@@ -360,12 +369,13 @@ export async function bounceSessionToWavDetailed(opts: {
       graph.apply(params, true, tMs / 1000);
     }
 
-    // Schedule buffer at timeline position; allow full buffer + graph tails
+    // Render only the current visible region; the FX graph still rings out.
     try {
       if (startSec >= durationMs / 1000) {
         throw new Error("Clip starts after export end");
       }
-      src.start(startSec);
+      if (playSec <= 0) throw new Error("Clip has no audio within its visible region");
+      src.start(startSec, offsetSec, playSec);
     } catch (e) {
       throw new Error(
         `Could not place track "${layer.label || layer.id}" on the timeline: ${

@@ -7870,12 +7870,17 @@ export function ProducerView({
     setExportBusy(true);
     setEditMsg("Exporting your mix…");
     try {
+      // Snapshot the current arrangement, not Booth takes or stale task selections.
+      const exportLayers = layersRef.current;
+      const exportFx = fxByIdRef.current;
       const mutes = mutedRef.current;
       const solo = soloIdRef.current;
       const bounceLayers: {
         id: string;
         kind: "beat" | "vocal";
         startMs: number;
+        endMs?: number;
+        offsetMs?: number;
         audioUrl: string;
         label?: string;
         fallbackUrl?: string | null;
@@ -7889,7 +7894,7 @@ export function ProducerView({
       if (beatUrl) {
         const beatMuted =
           !!mutes["beat"] || (!!solo && solo !== "beat");
-        const fx = fxById["beat"] || DEFAULT_TRACK_FX;
+        const fx = exportFx["beat"] || DEFAULT_TRACK_FX;
         bounceLayers.push({
           id: "beat",
           kind: "beat",
@@ -7907,55 +7912,30 @@ export function ProducerView({
       }
 
       // Vocals — expand multi-clip tracks so splits are not dropped
-      for (const l of layers) {
-        const fx = fxById[l.id] || DEFAULT_TRACK_FX;
+      for (const l of exportLayers) {
+        const fx = exportFx[l.id] || DEFAULT_TRACK_FX;
         const trackMuted =
           !!mutes[l.id] || (!!solo && solo !== l.id);
-        const taskProxy = `/api/recording-tasks/${l.id}/audio`;
-        const clips =
-          l.clips && l.clips.length > 0
-            ? l.clips
-            : [
-                {
-                  id: l.id,
-                  startMs: l.startMs || 0,
-                  endMs: l.endMs,
-                  audioUrl: l.audioUrl,
-                  recordingId: l.recordingId,
-                },
-              ];
+        // Same regions as playback: empty/deleted lanes have no clips.
+        const clips = clipsForLayer(l);
         for (const c of clips) {
           const recProxy =
             c.recordingId != null
               ? `/api/recordings/${c.recordingId}/audio`
               : null;
-          const primary =
-            c.audioUrl || recProxy || l.audioUrl || taskProxy || "";
-          if (!primary && !recProxy && !taskProxy) {
-            // Surface missing audio rather than silent omit
-            bounceLayers.push({
-              id: `${l.id}::${c.id}`,
-              kind: "vocal",
-              startMs: c.startMs || 0,
-              audioUrl: "",
-              label: `${l.label || l.id}${clips.length > 1 ? ` (${c.id.slice(0, 6)})` : ""}`,
-              automationTrackId: l.id,
-              fallbackUrl: null,
-              fx: { ...(fx as unknown as Record<string, number>) },
-              muted: trackMuted,
-              phraseCleanup: fx.phraseCleanup || 0,
-            });
-            continue;
-          }
+          // Never ask a task for its selected/latest Booth take: only this region's audio.
+          const primary = recProxy || c.audioUrl || "";
           bounceLayers.push({
             id: clips.length > 1 ? `${l.id}::${c.id}` : l.id,
             kind: "vocal",
             startMs: c.startMs || 0,
+            endMs: c.endMs,
+            offsetMs: c.offsetMs || 0,
             audioUrl: primary,
             label: `${l.label || l.id}${clips.length > 1 ? ` clip` : ""}`,
             // Parent task id so split clips still receive track automation / FX rides
             automationTrackId: l.id,
-            fallbackUrl: recProxy || taskProxy,
+            fallbackUrl: c.audioUrl && c.audioUrl !== primary ? c.audioUrl : null,
             fx: { ...(fx as unknown as Record<string, number>) },
             muted: trackMuted,
             phraseCleanup: fx.phraseCleanup || 0,
@@ -7971,7 +7951,7 @@ export function ProducerView({
 
       // Content length: farthest clip end (not just totalMs scroll width)
       let contentEnd = Math.max(totalMs || 0, durationMs || 0, 5000);
-      for (const l of layers) {
+      for (const l of exportLayers) {
         contentEnd = Math.max(contentEnd, Number(l.endMs) || 0);
         if (l.clips) {
           for (const c of l.clips) {

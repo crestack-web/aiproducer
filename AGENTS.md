@@ -12,3 +12,5 @@
 - Keep music jobs alive with Next after(), atomically claim CREATED jobs before provider submission, and refund failed action debits with an idempotent ledger key; serverless responses and concurrent polls must not lose or duplicate paid work.
 
 - Accept nested audio output and audio data URIs in provider responses, and preserve AI projects after uncertain delivery failures; generated audio must not be discarded or billed again because response handling failed.
+
+- Console exports must use the current playback regions and their recording-specific audio, offsets, and visible lengths; empty lanes must never fetch a task's historical Booth take.

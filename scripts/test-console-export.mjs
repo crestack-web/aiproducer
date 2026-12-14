@@ -99,3 +99,6 @@ const envSrc = src("../lib/ap-engine/master/env.ts");
 assert.ok(envSrc.includes("typeof process === \"undefined\""));
 
 console.log("test-console-export: ok");
+
+// Functional current-region selection and trim regression checks.
+await import('./test-console-export-selection.mjs');
