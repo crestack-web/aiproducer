@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { STUDIO_LOGO_URL } from "@/lib/brand";
 import { ApLoader } from "@/components/loading-states";
+import { SignupBeatGift } from "@/components/signup-beat-gift";
 
 const ROLES = [
   { value: "singer", label: "Singer / songwriter", desc: "Melodies, hooks, full vocal performances" },
@@ -71,6 +72,7 @@ export default function OnboardingPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(true);
+  const [giftCredits, setGiftCredits] = useState<number | null>(null);
 
   // Already finished onboarding → never show this flow again
   useEffect(() => {
@@ -133,6 +135,23 @@ export default function OnboardingPage() {
     if (/duplicate key|profiles_pkey|23505/i.test(upErr.message || "")) return;
   }
 
+  async function claimWelcomeGift(): Promise<number | null> {
+    try {
+      const res = await fetch("/api/credits/welcome-gift", { method: "POST" });
+      if (!res.ok) return null;
+      const data = await res.json();
+      return typeof data.amount === "number" && data.amount > 0 ? data.amount : null;
+    } catch {
+      // Onboarding still completes if the gift service is temporarily unavailable.
+      return null;
+    }
+  }
+
+  function enterStudio() {
+    router.push("/app");
+    router.refresh();
+  }
+
   async function finish() {
     setLoading(true);
     setError(null);
@@ -152,8 +171,12 @@ export default function OnboardingPage() {
         experience_level: level,
         onboarding_completed_at: new Date().toISOString(),
       });
-      router.push("/app");
-      router.refresh();
+      const gift = await claimWelcomeGift();
+      if (gift) {
+        setGiftCredits(gift);
+      } else {
+        enterStudio();
+      }
     } catch (e) {
       setError(errMsg(e));
     } finally {
@@ -174,7 +197,12 @@ export default function OnboardingPage() {
           onboarding_completed_at: new Date().toISOString(),
         });
       }
-      router.push("/app");
+      const gift = user ? await claimWelcomeGift() : null;
+      if (gift) {
+        setGiftCredits(gift);
+      } else {
+        enterStudio();
+      }
     } catch (e) {
       setError(errMsg(e));
     } finally {
@@ -183,6 +211,10 @@ export default function OnboardingPage() {
   }
 
   const meta = STEP_META[step];
+
+  if (giftCredits !== null) {
+    return <SignupBeatGift amount={giftCredits} onContinue={enterStudio} />;
+  }
 
   if (checking) {
     return (
