@@ -17,6 +17,7 @@ type Props = {
   projectId: string;
   open: boolean;
   onClose: () => void;
+  onOpen: () => void;
   transportPlaying?: boolean;
   transportPositionMs?: number;
   onFollowTransport?: (state: {
@@ -62,6 +63,7 @@ export default function ApSessionsPanel({
   projectId,
   open,
   onClose,
+  onOpen,
 }: Props) {
   const [session, setSession] = useState<ApSession | null>(null);
   const [members, setMembers] = useState<
@@ -278,7 +280,7 @@ export default function ApSessionsPanel({
   }, [open]);
 
   useEffect(() => {
-    if (!open || !session || session.status !== "active" || voiceOptOutRef.current) return;
+    if (!session || session.status !== "active" || voiceOptOutRef.current) return;
     void joinVoice(session.id);
     return () => {
       voiceJoinIdRef.current += 1;
@@ -286,7 +288,8 @@ export default function ApSessionsPanel({
       voiceRoomRef.current = null;
       if (room) void room.leave();
     };
-  }, [open, session?.id, session?.status, joinVoice]);
+    // Closing the modal must not tear down the active voice room.
+  }, [session?.id, session?.status, joinVoice]);
 
   useEffect(() => {
     if (!open) return;
@@ -309,7 +312,53 @@ export default function ApSessionsPanel({
     // soft auto-create after first load found none
   }, [open, busy, session]);
 
-  if (!open) return null;
+  const live = Boolean(session && session.status === "active");
+
+  if (!open) {
+    if (!live) return null;
+    const voiceConnected = voiceState.phase === "connected";
+    return (
+      <div
+        aria-live="polite"
+        style={{
+          position: "fixed",
+          right: 14,
+          bottom: "calc(82px + env(safe-area-inset-bottom))",
+          zIndex: 70,
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          maxWidth: "calc(100vw - 28px)",
+          padding: "7px 8px 7px 12px",
+          borderRadius: 999,
+          border: `1px solid ${voiceConnected ? "rgba(52,211,153,0.3)" : border}`,
+          background: surface,
+          boxShadow: "0 12px 36px rgba(0,0,0,0.42)",
+          color: text,
+          fontFamily: "inherit",
+        }}
+      >
+        <span style={{ width: 8, height: 8, borderRadius: 99, flexShrink: 0, background: voiceConnected ? "#34D399" : brass }} />
+        <button
+          type="button"
+          onClick={onOpen}
+          aria-label="Open live session chat"
+          style={{ border: 0, background: "transparent", color: text, padding: "5px 2px", font: "inherit", fontSize: 12.5, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" }}
+        >
+          Session live · {voiceConnected ? (voiceState.muted ? "Muted" : "Voice on") : "Voice off"}
+        </button>
+        {voiceConnected && (
+          <button
+            type="button"
+            onClick={() => voiceRoomRef.current?.setMuted(!voiceState.muted)}
+            style={{ ...ghostBtn, width: "auto", margin: 0, padding: "7px 11px", borderRadius: 999, fontSize: 11.5, color: voiceState.muted ? "#F87171" : text }}
+          >
+            {voiceState.muted ? "Unmute" : "Mute"}
+          </button>
+        )}
+      </div>
+    );
+  }
 
   const ROLE_OPTIONS = [
     {
@@ -370,7 +419,6 @@ export default function ApSessionsPanel({
       {right}
     </div>
   );
-  const live = Boolean(session && session.status === "active");
   const shown = members.slice(0, 4);
 
   return (

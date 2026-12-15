@@ -13968,6 +13968,7 @@ placeholder="Ask AP anything…"
           projectId={projectId}
           open={sessionsOpen}
           onClose={() => setSessionsOpen(false)}
+          onOpen={() => setSessionsOpen(true)}
           transportPlaying={playing}
           transportPositionMs={playheadMs}
         />
