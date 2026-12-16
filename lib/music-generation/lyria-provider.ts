@@ -3,13 +3,12 @@
  *
  *   POST https://openrouter.ai/api/v1/chat/completions
  *   headers: Authorization: Bearer <key>, Content-Type: application/json
- *   body: { model, messages, audio: { voice, format }, stream: false }
+ *   body: { model, messages, modalities: ["text", "audio"], audio: { voice, format }, stream: true }
  *
- * OpenRouter only attaches the generated audio to the response when the
- * gateway-level `audio` config is requested (it is not listed in the model's
- * `supported_parameters`, but it is accepted independently — every official
- * Lyria / GPT-Audio model example sends it). Do NOT send `modalities`; that
- * speech-only field is the one this model rejects.
+ * OpenRouter requires `modalities: ["text", "audio"]` together with the
+ * gateway-level `audio` config to attach generated audio. Audio output is
+ * streamed as base64 fragments in `choices[].delta.audio.data`; requesting
+ * only text can still succeed and incur the model's per-song charge.
  *
  * Lyria's music response is not a standard chat completion: the audio often
  * arrives in a top-level `output_assets: [{ url | data, media_type, text }]`
@@ -647,11 +646,11 @@ export class LyriaMusicProvider implements MusicGenerationProvider {
       {
         model,
         messages: [{ role: "user", content: prompt }],
-        // OpenRouter only includes generated audio when this gateway-level
-        // config is present. `modalities` is NOT sent: Lyria rejects that
-        // speech-specific field. Every official Lyria example sends `audio`.
+        // Both fields are required: without the audio modality OpenRouter can
+        // return a successful, billed text-only completion with no beat.
+        modalities: ["text", "audio"],
         audio: { voice: "alloy", format: "mp3" },
-        // Audio is only returned on streamed responses; stream:false is billed with no audio.
+        // Audio arrives as base64 fragments in streamed delta.audio chunks.
         stream: true,
       },
       deadline
