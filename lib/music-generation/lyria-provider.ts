@@ -465,10 +465,13 @@ async function postJson(
  * into one chat-completion-shaped object for extraction.
  */
 function foldSse(text: string): AnyObj | null {
-  if (!/^\s*(data:|:)/.test(text)) return null;
+  if (!/^\s*(?:data:|event:|id:|retry:|:)/.test(text)) return null;
   const audioChunks: Buffer[] = [];
   let audioFormat: string | undefined;
   let content = "";
+  const contentBlocks: unknown[] = [];
+  const images: unknown[] = [];
+  let audioReference: AnyObj | undefined;
   let id: string | undefined;
   let finish: string | undefined;
   let usage: unknown;
@@ -486,21 +489,28 @@ function foldSse(text: string): AnyObj | null {
     if (chunk.error) error = chunk.error;
     if (chunk.usage) usage = chunk.usage;
     if (chunk.duration_ms !== undefined) durationMs = chunk.duration_ms;
-    for (const a of asArr(chunk.output_assets)) assets.push(a);
+    for (const a of asArr(chunk.output_assets ?? chunk.outputAssets)) assets.push(a);
     const choice = asObj(asArr(chunk.choices)[0]);
     const delta = asObj(choice?.delta) ?? asObj(choice?.message);
     finish = str(choice?.finish_reason) ?? finish;
     if (finish === "error" && !error) error = { message: "provider returned finish_reason=error" };
     if (typeof delta?.content === "string") content += delta.content;
+    else contentBlocks.push(...asArr(delta?.content));
+    images.push(...asArr(delta?.images));
     const audio = asObj(delta?.audio);
     if (audio) {
       // Decode every fragment on its own: each one carries its own padding.
       if (typeof audio.data === "string" && audio.data) audioChunks.push(Buffer.from(audio.data, "base64"));
       audioFormat = str(audio.format) ?? audioFormat;
+      if (str(audio.url)) audioReference = audio;
     }
-    for (const a of asArr(delta?.output_assets)) assets.push(a);
+    for (const a of asArr(delta?.output_assets ?? delta?.outputAssets)) assets.push(a);
   }
-  const message: AnyObj = { content };
+  const message: AnyObj = {
+    content: contentBlocks.length ? [...(content ? [{ type: "text", text: content }] : []), ...contentBlocks] : content,
+    ...(images.length ? { images } : {}),
+    ...(audioReference ? { audio: audioReference } : {}),
+  };
   if (audioChunks.length) {
     message.audio = { data: Buffer.concat(audioChunks).toString("base64"), format: audioFormat ?? "mp3" };
   }

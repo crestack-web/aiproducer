@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { MusicGenerationError } from "../lib/music-generation/types";
 const source = readFileSync(new URL("../lib/music-generation/service.ts", import.meta.url), "utf8");
 const tickSource = source.slice(source.indexOf("export async function tickMusicGenerationJob"), source.indexOf("export async function getMusicGenerationJob")).replace("export async", "async");
-const code = new Bun.Transpiler({ loader: "ts" }).transformSync(tickSource);
+const refundSource = source.slice(source.indexOf("async function refundBeatCharge"), source.indexOf("export async function enqueueMusicGeneration"));
+const code = new Bun.Transpiler({ loader: "ts" }).transformSync(refundSource + "\n" + tickSource);
 for (const debitAmount of [-10, 0]) {
   const job = { id: "job", status: "CREATED", user_id: "user", project_id: "project", idempotency_key: "action", kind: "preview", prompt: "Beat", duration_sec: 30 };
   let submitted = 0;
@@ -60,7 +61,7 @@ for (const debitAmount of [-10, 0]) {
   assert.equal(refunds.length, debitAmount < 0 ? 1 : 0, "Refund only an actual failed action debit");
   if (debitAmount < 0) {
     assert.equal(refunds[0]?.amount, 10);
-    assert.equal(refunds[0]?.idempotencyKey, "beat-refund:action");
+    assert.equal(refunds[0]?.idempotencyKey, "beat-refund:beat-charge:action");
   }
   await tick("job");
   assert.equal(submitted, 1, "Failed jobs must not silently regenerate and recharge");

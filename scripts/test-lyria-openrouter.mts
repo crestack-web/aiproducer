@@ -112,6 +112,23 @@ try {
   assert.equal(streamed.extension, "mp3");
   assert.equal(streamCalls, 1, "A streamed response must not trigger another billed generation");
 
+  // Streaming must preserve the same multimodal audio shapes accepted in JSON.
+  for (const delta of [
+    { content: [{ type: "output_audio", output_audio: { data: audioBase64, format: "mp3" } }] },
+    { images: [{ type: "image_url", image_url: { url: `data:audio/mpeg;base64,${audioBase64}` } }] },
+    { audio: { url: `data:audio/mpeg;base64,${audioBase64}`, format: "mp3" } },
+    { outputAssets: [{ data: audioBase64, media_type: "audio/mpeg" }] },
+  ]) {
+    let calls = 0;
+    globalThis.fetch = async () => {
+      calls++;
+      return new Response(`event: message\ndata: ${JSON.stringify({ id: "gen-multimodal", choices: [{ delta }] })}\n\ndata: [DONE]\n\n`, { status: 200 });
+    };
+    const generated = await provider.generate({ projectId: "p", userId: "u", prompt: "Beat" });
+    assert.equal(generated.buffer.equals(audio), true, "SSE must not discard completed multimodal audio");
+    assert.equal(calls, 1, "Do not regenerate a beat because its streamed shape differs");
+  }
+
   globalThis.fetch = async (): Promise<Response> =>
     new Response(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "error" }] })}\n\ndata: [DONE]\n\n`, { status: 200 });
   await assert.rejects(
