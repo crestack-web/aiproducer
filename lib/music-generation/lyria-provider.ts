@@ -3,12 +3,13 @@
  *
  *   POST https://openrouter.ai/api/v1/chat/completions
  *   headers: Authorization: Bearer <key>, Content-Type: application/json
- *   body: { model, messages, modalities: ["text", "audio"], audio: { voice, format }, stream: true }
+ *   body: { model, messages, modalities: ["audio", "text"], stream: true }
  *
- * OpenRouter requires `modalities: ["text", "audio"]` together with the
- * gateway-level `audio` config to attach generated audio. Audio output is
- * streamed as base64 fragments in `choices[].delta.audio.data`; requesting
- * only text can still succeed and incur the model's per-song charge.
+ * This is the exact request from OpenRouter's Lyria 3 cookbook. Audio output is
+ * streamed as base64 fragments in `choices[].delta.audio.data`; EACH fragment
+ * is its own padded base64 string and must be decoded to bytes on its own.
+ * Joining the strings first makes the decoder stop at the first `=` padding,
+ * which silently drops the rest of the (already billed) beat.
  *
  * Lyria's music response is not a standard chat completion: the audio often
  * arrives in a top-level `output_assets: [{ url | data, media_type, text }]`
@@ -465,7 +466,7 @@ async function postJson(
  */
 function foldSse(text: string): AnyObj | null {
   if (!/^\s*(data:|:)/.test(text)) return null;
-  let audioData = "";
+  const audioChunks: Buffer[] = [];
   let audioFormat: string | undefined;
   let content = "";
   let id: string | undefined;
@@ -489,16 +490,20 @@ function foldSse(text: string): AnyObj | null {
     const choice = asObj(asArr(chunk.choices)[0]);
     const delta = asObj(choice?.delta) ?? asObj(choice?.message);
     finish = str(choice?.finish_reason) ?? finish;
+    if (finish === "error" && !error) error = { message: "provider returned finish_reason=error" };
     if (typeof delta?.content === "string") content += delta.content;
     const audio = asObj(delta?.audio);
     if (audio) {
-      if (typeof audio.data === "string") audioData += audio.data;
+      // Decode every fragment on its own: each one carries its own padding.
+      if (typeof audio.data === "string" && audio.data) audioChunks.push(Buffer.from(audio.data, "base64"));
       audioFormat = str(audio.format) ?? audioFormat;
     }
     for (const a of asArr(delta?.output_assets)) assets.push(a);
   }
   const message: AnyObj = { content };
-  if (audioData) message.audio = { data: audioData, format: audioFormat ?? "mp3" };
+  if (audioChunks.length) {
+    message.audio = { data: Buffer.concat(audioChunks).toString("base64"), format: audioFormat ?? "mp3" };
+  }
   return {
     ...(id ? { id } : {}),
     ...(error ? { error } : {}),
@@ -646,10 +651,10 @@ export class LyriaMusicProvider implements MusicGenerationProvider {
       {
         model,
         messages: [{ role: "user", content: prompt }],
-        // Both fields are required: without the audio modality OpenRouter can
-        // return a successful, billed text-only completion with no beat.
-        modalities: ["text", "audio"],
-        audio: { voice: "alloy", format: "mp3" },
+        // Exactly OpenRouter's documented Lyria request. Without the audio
+        // modality the call can succeed and bill with no beat; speech-only
+        // options such as `audio: { voice }` are not part of it.
+        modalities: ["audio", "text"],
         // Audio arrives as base64 fragments in streamed delta.audio chunks.
         stream: true,
       },

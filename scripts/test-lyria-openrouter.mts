@@ -76,8 +76,8 @@ try {
   };
   assert.equal(body.model, "google/lyria-3-pro-preview");
   assert.equal(body.stream, true);
-  assert.deepEqual(body.modalities, ["text", "audio"], "Audio output must be requested explicitly");
-  assert.deepEqual(body.audio, { voice: "alloy", format: "mp3" }, "Audio config must accompany the audio modality");
+  assert.deepEqual(body.modalities, ["audio", "text"], "Audio output must be requested explicitly");
+  assert.equal(body.audio, undefined, "Speech-only audio options are not part of the documented Lyria request");
   assert.equal(body.messages[0]?.role, "user");
   assert.match(body.messages[0]?.content ?? "", /NO VOCALS OR HUMAN VOICE: instruments only\. No singing, rapping, spoken word, choir, humming, lyrics, or vocal samples\./);
   assert.equal(result.buffer.equals(audio), true);
@@ -87,11 +87,12 @@ try {
   assert.equal(result.model, "lyria/google/lyria-3-pro-preview");
   assert.equal(result.metadata?.gateway, "openrouter");
 
-  // OpenRouter audio output is streamed as SSE base64 fragments. Split at
-  // arbitrary boundaries: only the joined string is valid complete base64.
-  const splitA = audioBase64.slice(0, 517);
-  const splitB = audioBase64.slice(517, 1103);
-  const splitC = audioBase64.slice(1103);
+  // OpenRouter streams audio as SSE fragments that are EACH a complete, padded
+  // base64 string. Byte splits not divisible by 3 put `=` padding mid-stream.
+  const splitA = audio.subarray(0, 100).toString("base64");
+  const splitB = audio.subarray(100, 601).toString("base64");
+  const splitC = audio.subarray(601).toString("base64");
+  assert.equal(splitA.endsWith("="), true, "fixture must contain mid-stream padding");
   const streamChunks = [
     { id: "gen-streamed-audio", choices: [{ delta: { content: "[[A0]]" } }] },
     { choices: [{ delta: { audio: { data: splitA, format: "mp3" } } }] },
@@ -106,10 +107,18 @@ try {
     return new Response(sse, { status: 200, headers: { "Content-Type": "text/event-stream" } });
   };
   const streamed = await provider.generate({ projectId: "p", userId: "u", prompt: "Streamed beat" });
-  assert.equal(streamed.buffer.equals(audio), true, "Join every streamed audio fragment before decoding");
+  assert.equal(streamed.buffer.equals(audio), true, "Every streamed audio fragment must survive mid-stream base64 padding");
   assert.equal(streamed.providerPredictionId, "gen-streamed-audio");
   assert.equal(streamed.extension, "mp3");
   assert.equal(streamCalls, 1, "A streamed response must not trigger another billed generation");
+
+  globalThis.fetch = async (): Promise<Response> =>
+    new Response(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "error" }] })}\n\ndata: [DONE]\n\n`, { status: 200 });
+  await assert.rejects(
+    provider.generate({ projectId: "p", userId: "u", prompt: "Errored stream" }),
+    /generation failed/i,
+    "A stream that ends with finish_reason=error must fail clearly"
+  );
 
   const vocalRequestPrompt = buildLyriaPrompt(
     {
