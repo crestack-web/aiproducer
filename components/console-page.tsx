@@ -33,6 +33,19 @@ import {
   type RelabelTrackRow,
 } from "@/components/console/relabel-take";
 import { VocalsGuidanceSheet } from "@/components/vocals-guidance-sheet";
+/** Pre-decode the beat AudioBuffer when the Console page loads, so it's ready for immediate playback and avoids the "scratch" glitch on desktop. */
+const preDecodeBeat = (beatUrl: string | null) => {
+  if (!beatUrl) return;
+  const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
+  fetch(beatUrl)
+    .then((r) => r.arrayBuffer())
+    .then((buf) => ctx.decodeAudioData(buf))
+    .then((ab) => {
+      // Store in a global so ProducerView can pick it up
+      ;(window as any)._ap_beatBuffer = ab;
+    })
+    .catch(() => {/* ignore */});
+};
 
 /** Per-track facts used by "What is this take?", the long-take prompt and the trim warning. */
 type TakeInfo = {
@@ -259,6 +272,8 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
         if (typeof bj.duration_ms === "number") setBeatDurationMs(bj.duration_ms);
         else if (typeof bj.duration_sec === "number") setBeatDurationMs(Math.round(bj.duration_sec * 1000));
         else if (typeof bj.duration === "number") setBeatDurationMs(bj.duration > 1000 ? bj.duration : Math.round(bj.duration * 1000));
+        // Pre-decode the beat buffer so it's ready for smooth playback on desktop
+        preDecodeBeat(bj.audio_url || bj.url || null);
       }
       if (tr.ok) {
         const tj = await tr.json();
