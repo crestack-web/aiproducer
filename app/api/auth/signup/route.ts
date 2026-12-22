@@ -57,7 +57,12 @@ export async function POST(req: Request) {
     const service = createServiceClient();
 
     // Promo codes from the beat_bonus_codes table grant extra free beat generations.
+    // The bonus goes in app_metadata, NOT user_metadata: user_metadata is
+    // editable by the user themselves (auth.updateUser), so storing an
+    // entitlement there let anyone self-grant unlimited free beats.
+    // app_metadata is writable only via the service role.
     const metadata: Record<string, unknown> = { signup_source: "resend_confirm" };
+    const appMetadata: Record<string, unknown> = {};
     if (coupon) {
       const { data: codeRow } = await service
         .from("beat_bonus_codes")
@@ -65,8 +70,9 @@ export async function POST(req: Request) {
         .eq("code", coupon)
         .eq("active", true)
         .maybeSingle();
-      if (codeRow && typeof codeRow.bonus_beats === "number") {
-        metadata.free_beat_bonus = codeRow.bonus_beats;
+      if (codeRow && typeof codeRow.bonus_beats === "number" && codeRow.bonus_beats > 0) {
+        appMetadata.free_beat_bonus = Math.min(50, Math.floor(codeRow.bonus_beats));
+        appMetadata.free_beat_bonus_code = coupon;
       }
     }
 
@@ -75,6 +81,7 @@ export async function POST(req: Request) {
       password,
       email_confirm: false,
       user_metadata: metadata,
+      app_metadata: appMetadata,
     });
 
     if (createErr) {

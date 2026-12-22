@@ -12,8 +12,12 @@ export const revalidate = 0;
 const MAX_BEATS = 10;
 
 /**
- * Public welcome rail: AP-generated beats only (source = ai).
- * User uploads are excluded. Produced songs intentionally omitted.
+ * Public welcome rail: AP-generated beats only (source = ai), and only from
+ * projects whose owner explicitly opted in (projects.metadata.showcase_opt_in
+ * === true, settable via PATCH /api/projects/:id). Previously the latest user
+ * beats were published by default — unpublished work, titles and prompt text
+ * exposed with signed URLs and no consent. User uploads are excluded.
+ * Produced songs intentionally omitted.
  */
 export async function GET() {
   try {
@@ -28,7 +32,7 @@ export async function GET() {
       .select("id, project_id, audio_path, status, source, generation_prompt, created_at, metadata, bpm, duration_ms")
       .eq("source", "ai")
       .order("created_at", { ascending: false })
-      .limit(50);
+      .limit(200);
 
     if (bErr) {
       console.warn("[showcase] beats query", bErr.message);
@@ -37,13 +41,12 @@ export async function GET() {
         .from("beats")
         .select("id, project_id, audio_path, status, source, generation_prompt, created_at, metadata, bpm, duration_ms")
         .order("created_at", { ascending: false })
-        .limit(50);
+        .limit(200);
       if (anyErr || !anyBeats?.length) {
         return NextResponse.json({
           tracks: FALLBACK_SHOWCASE_TRACKS.filter((t) => t.kind === "beat"),
           source: "fallback",
           count: FALLBACK_SHOWCASE_TRACKS.filter((t) => t.kind === "beat").length,
-          error: bErr.message,
         });
       }
       return await buildResponse(service, anyBeats as BeatRow[], tracks, seenPaths, seenProjectBeat);
@@ -91,18 +94,30 @@ async function buildResponse(
 
   const projectMap = new Map<
     string,
-    { title: string; genre: string | null; mood: string | null }
+    {
+      title: string;
+      genre: string | null;
+      mood: string | null;
+      userId: string | null;
+      showcaseOptIn: boolean;
+    }
   >();
   if (beatProjectIds.length) {
     const { data: projects } = await service
       .from("projects")
-      .select("id, title, genre, mood")
+      .select("id, user_id, title, genre, mood, metadata")
       .in("id", beatProjectIds);
     for (const p of projects || []) {
+      const meta = ((p as { metadata?: Record<string, unknown> }).metadata || {}) as Record<
+        string,
+        unknown
+      >;
       projectMap.set(String((p as { id: string }).id), {
         title: String((p as { title?: string }).title || "Untitled"),
         genre: (p as { genre?: string | null }).genre ?? null,
         mood: (p as { mood?: string | null }).mood ?? null,
+        userId: (p as { user_id?: string | null }).user_id ?? null,
+        showcaseOptIn: meta.showcase_opt_in === true,
       });
     }
   }
@@ -114,7 +129,13 @@ async function buildResponse(
     const path = String(b.audio_path || "");
     if (!path || seenPaths.has(path)) continue;
     const pid = b.project_id ? String(b.project_id) : null;
-    if (pid && seenProjectBeat.has(pid)) continue;
+    if (!pid || seenProjectBeat.has(pid)) continue;
+    // Consent + ownership: opted-in project, and the audio must live under
+    // that owner's project prefix (never an arbitrary/external path).
+    const owner = projectMap.get(pid);
+    if (!owner?.showcaseOptIn || !owner.userId) continue;
+    if (!path.startsWith(`users/${owner.userId}/projects/${pid}/`)) continue;
+    if (path.includes("..")) continue;
 
     const st = String(b.status || "").toLowerCase();
     if (st === "failed" || st === "error" || st === "pending") continue;
@@ -189,10 +210,10 @@ function shortPromptTitle(prompt: string | null | undefined): string | null {
 }
 
 async function safeSign(path: string): Promise<string | null> {
-  if (!path) return null;
-  if (!isStoragePath(path) && /^https?:\/\//i.test(path)) return path;
+  // Storage paths only — never pass through an external URL from a beat row.
+  if (!path || !isStoragePath(path)) return null;
   try {
-    return await createSignedDownloadUrl(path, 3600 * 4);
+    return await createSignedDownloadUrl(path, 3600);
   } catch (e) {
     console.warn("[showcase] sign failed", path, e instanceof Error ? e.message : e);
     return null;

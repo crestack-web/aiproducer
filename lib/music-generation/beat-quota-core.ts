@@ -118,15 +118,20 @@ export async function countSuccessfulBeatGensForProject(projectId: string): Prom
   }
 }
 
-/** Reads the signup bonus (if any) from the user's auth metadata. */
+/**
+ * Reads the signup bonus (if any) from app_metadata.
+ * Never user_metadata: that is user-editable via auth.updateUser, so an
+ * entitlement stored there is self-grantable. app_metadata is service-role
+ * writable only. Capped as a backstop against a mis-seeded promo code.
+ */
 async function getUserFreeBeatBonus(userId: string | null | undefined): Promise<number> {
   if (!userId) return 0;
   try {
     const supabase = createServiceClient();
     const { data } = await supabase.auth.admin.getUserById(userId);
-    const meta = (data?.user?.user_metadata || {}) as Record<string, unknown>;
+    const meta = (data?.user?.app_metadata || {}) as Record<string, unknown>;
     if (typeof meta.free_beat_bonus === "number" && meta.free_beat_bonus > 0) {
-      return meta.free_beat_bonus;
+      return Math.min(50, Math.floor(meta.free_beat_bonus));
     }
   } catch {
     /* ignore — no bonus */

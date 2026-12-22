@@ -1,15 +1,17 @@
 import { NextResponse } from "next/server";
-import { requireUser } from "@/lib/auth";
+import { requireAdmin } from "@/lib/admin/auth";
 
 /**
  * GET /api/music/health
- * Authenticated diagnostic: key presence + ElevenLabs /v1/user + optional short music probe.
- * Query: ?probe=1 to attempt a 4s instrumental (uses real credits).
+ * ADMIN-ONLY diagnostic: key presence + ElevenLabs /v1/user + optional short
+ * music probe. Query: ?probe=1 attempts a 4s instrumental (uses real
+ * credits) — previously any authenticated free account could loop this and
+ * burn provider spend, and the response leaked the key fingerprint.
  */
 export async function GET(req: Request) {
-  const { user, error } = await requireUser();
-  if (error || !user) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const admin = await requireAdmin();
+  if (!admin.ok) {
+    return NextResponse.json({ error: admin.error }, { status: admin.status });
   }
 
   const raw =
@@ -30,8 +32,6 @@ export async function GET(req: Request) {
 
   const out: Record<string, unknown> = {
     keyConfigured: key.length > 0,
-    keyLength: key.length,
-    keyLast4: key.length >= 4 ? key.slice(-4) : null,
     modelDefault: model,
     base,
     providerEnv: process.env.MUSIC_GENERATION_PROVIDER || "(auto)",
@@ -48,11 +48,10 @@ export async function GET(req: Request) {
     const userRes = await fetch(`${base}/v1/user`, {
       headers: { "xi-api-key": key },
     });
-    const userText = await userRes.text();
+    await userRes.text().catch(() => "");
     out.userCheck = {
       ok: userRes.ok,
       status: userRes.status,
-      bodyPreview: userText.slice(0, 200),
     };
   } catch (e) {
     out.userCheck = { ok: false, error: e instanceof Error ? e.message : String(e) };

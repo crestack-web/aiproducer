@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { resolveProjectAccess } from "@/lib/sessions/project-access";
+import { createServiceClient } from "@/lib/supabase/service";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -89,23 +90,43 @@ export async function PATCH(req: Request, ctx: Ctx) {
     patch.status = body.status;
   }
 
-  // Merge production_direction into project.metadata (no migration)
-  if (body.production_direction && typeof body.production_direction === "object") {
+  // Client-editable metadata is allowlisted. Entitlement/payment keys
+  // (download_unlocked, session_paid, whop_pending, …) live in the same JSON
+  // and are written only by server payment flows — merging arbitrary client
+  // metadata here let any editor unlock downloads for free.
+  const clientMeta: Record<string, unknown> = {};
+  if (body.metadata && typeof body.metadata === "object" && !Array.isArray(body.metadata)) {
+    if (typeof body.metadata.cover_url === "string") {
+      clientMeta.cover_url = body.metadata.cover_url;
+    }
+    if (
+      body.metadata.beat_studio &&
+      typeof body.metadata.beat_studio === "object" &&
+      !Array.isArray(body.metadata.beat_studio)
+    ) {
+      clientMeta.beat_studio = body.metadata.beat_studio;
+    }
+    if (typeof body.metadata.showcase_opt_in === "boolean") {
+      clientMeta.showcase_opt_in = body.metadata.showcase_opt_in;
+    }
+  }
+
+  const hasProductionDirection =
+    body.production_direction &&
+    typeof body.production_direction === "object" &&
+    !Array.isArray(body.production_direction);
+  if (hasProductionDirection || Object.keys(clientMeta).length > 0) {
     const prev =
       fullProj?.metadata && typeof fullProj.metadata === "object"
         ? (fullProj.metadata as Record<string, unknown>)
         : {};
     patch.metadata = {
       ...prev,
-      ...(body.metadata && typeof body.metadata === "object" ? body.metadata : {}),
-      production_direction: body.production_direction,
+      ...clientMeta,
+      ...(hasProductionDirection
+        ? { production_direction: body.production_direction }
+        : {}),
     };
-  } else if (body.metadata && typeof body.metadata === "object") {
-    const prev =
-      fullProj?.metadata && typeof fullProj.metadata === "object"
-        ? (fullProj.metadata as Record<string, unknown>)
-        : {};
-    patch.metadata = { ...prev, ...body.metadata };
   }
 
   if (Object.keys(patch).length === 0) {
@@ -152,6 +173,9 @@ export async function DELETE(_req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
+  // Ownership verified above; cleanup runs as service role because job/quota
+  // tables are no longer client-deletable (deleting them reset quotas).
+  const service = createServiceClient();
   for (const table of [
     "recordings",
     "recording_tasks",
@@ -162,11 +186,11 @@ export async function DELETE(_req: Request, ctx: Ctx) {
     "song_versions",
     "music_generation_jobs",
   ] as const) {
-    const { error: relErr } = await supabase.from(table).delete().eq("project_id", id);
+    const { error: relErr } = await service.from(table).delete().eq("project_id", id);
     if (relErr) console.warn(`cleanup ${table}`, relErr.message);
   }
 
-  const { error: delErr } = await supabase
+  const { error: delErr } = await service
     .from("projects")
     .delete()
     .eq("id", id)

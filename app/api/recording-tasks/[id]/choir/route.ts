@@ -9,6 +9,7 @@ import { generateStack, type StackMode } from "@/lib/ap-engine/fullness";
 import { resolvePlacementStartMs } from "@/lib/audio/session-timeline";
 import { resolveChoirProvider } from "@/lib/choir";
 import { consoleOwnedTaskFields } from "@/lib/edit-ownership";
+import { assertDailyProviderCap } from "@/lib/provider-spend-guard";
 import type {
   ChoirArrangement,
   ChoirBalance,
@@ -310,24 +311,14 @@ export async function POST(req: Request, ctx: Ctx) {
 
   let rec: RecRow | null = null;
 
-  // 0) Explicit recording_id from Console
+  // 0) Explicit recording_id from Console.
+  // Project-scoped only: projectRecs was loaded for this task's project
+  // (ownership verified above). A global by-id fallback here let anyone who
+  // learned a recording UUID pull another artist's raw vocal into their song.
   if (recordingIdHint) {
     rec =
       projectRecs.find((r) => r.id === recordingIdHint && pickPath(r)) ||
       null;
-    if (!rec) {
-      for (const cols of selects) {
-        const { data } = await service
-          .from("recordings")
-          .select(cols)
-          .eq("id", recordingIdHint)
-          .maybeSingle();
-        if (data && pickPath(data as RecRow)) {
-          rec = data as RecRow;
-          break;
-        }
-      }
-    }
   }
 
   // 1) Takes on this track
@@ -554,15 +545,74 @@ export async function POST(req: Request, ctx: Ctx) {
     const provider = bodyForceLocal
       ? null
       : resolveChoirProvider();
-    if (provider && provider.id !== "local_stack" && provider.isConfigured()) {
-      const result = await provider.generate({
-        sourceAudio: raw,
-        sourceFileName: pathHint?.endsWith(".wav") ? "lead.wav" : "lead.wav",
-        style: choirStyle,
-        arrangement: choirArrangement,
-        balance: choirBalance,
-        harmonyIntensity: choirHarmony,
+    // Cost guard: the AI choir provider is paid and sat outside quota/credits
+    // with no cap at all. Over the daily cap we fall back to the local DSP
+    // stack instead of spending. The attempt row is inserted before the
+    // provider call so failed-but-billed attempts count too.
+    let choirJobId: string | null = null;
+    let aiAllowed = Boolean(
+      provider && provider.id !== "local_stack" && provider.isConfigured()
+    );
+    if (aiAllowed && provider) {
+      const cap = await assertDailyProviderCap(service, {
+        userId: user.id,
+        kind: "choir",
+        envName: "AP_CHOIR_DAILY_CAP",
+        defaultCap: 10,
+        label: "AI choir",
       });
+      if (!cap.ok) {
+        aiAllowed = false;
+        providerWarnings.push(
+          "Daily AI choir limit reached — used local DSP stack instead."
+        );
+      } else {
+        const { data: attempt, error: attemptErr } = await service
+          .from("music_generation_jobs")
+          .insert({
+            project_id: projectId,
+            user_id: user.id,
+            status: "GENERATING",
+            kind: "choir",
+            provider: provider.id,
+            input_data: { task_id: taskId, mode },
+          })
+          .select("id")
+          .single();
+        if (attemptErr || !attempt) {
+          aiAllowed = false;
+          console.error("[choir] could not record provider attempt", attemptErr?.message);
+        } else {
+          choirJobId = String(attempt.id);
+        }
+      }
+    }
+    if (aiAllowed && provider) {
+      let result;
+      try {
+        result = await provider.generate({
+          sourceAudio: raw,
+          sourceFileName: "lead.wav",
+          style: choirStyle,
+          arrangement: choirArrangement,
+          balance: choirBalance,
+          harmonyIntensity: choirHarmony,
+        });
+      } catch (providerErr) {
+        if (choirJobId) {
+          await service
+            .from("music_generation_jobs")
+            .update({ status: "FAILED", error_message: "provider generate failed" })
+            .eq("id", choirJobId);
+        }
+        throw providerErr;
+      }
+      if (choirJobId) {
+        await service
+          .from("music_generation_jobs")
+          .update({ status: "COMPLETED", completed_at: new Date().toISOString() })
+          .eq("id", choirJobId);
+      }
       providerId = result.provider;
       isAiGenerated = result.isAiGenerated;
       providerWarnings.push(...result.warnings);

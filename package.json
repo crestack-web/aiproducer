@@ -15,7 +15,7 @@
     "test:edit-ownership": "tsx scripts/test-edit-ownership.mts",
     "test:produce-ownership": "tsx scripts/test-produce-ownership.mts",
     "test:voice-room": "tsx scripts/test-session-voice-room.mts",
-    "test:unit": "npm run test:lyria-openrouter && tsx scripts/test-edit-ownership.mts && tsx scripts/test-produce-ownership.mts && tsx scripts/test-console-editing.mts && node scripts/test-placement.mjs && node scripts/test-session-preview-membership.mjs && node scripts/test-speaker-duck-state.mjs && node scripts/test-beat-studio.mjs && node scripts/test-beat-studio-arrangement.mjs && node scripts/test-console-export.mjs && tsx scripts/test-console-export-master.mts && npm run test:voice-room && npm run test:tiktok",
+    "test:unit": "npm run test:p0-security && npm run test:lyria-openrouter && tsx scripts/test-edit-ownership.mts && tsx scripts/test-produce-ownership.mts && tsx scripts/test-console-editing.mts && node scripts/test-placement.mjs && node scripts/test-session-preview-membership.mjs && node scripts/test-speaker-duck-state.mjs && node scripts/test-beat-studio.mjs && node scripts/test-beat-studio-arrangement.mjs && node scripts/test-console-export.mjs && tsx scripts/test-console-export-master.mts && npm run test:voice-room && npm run test:tiktok",
     "test:pitch": "node scripts/test-pitch-polish.mjs",
     "test:produce-qc": "tsx scripts/test-produce-qc.mts",
     "test:style-profile": "tsx scripts/test-style-profile.mts",
@@ -36,7 +36,8 @@
     "test:beat-quality": "tsx scripts/test-beat-quality.mts",
     "test:tiktok": "node scripts/test-tiktok-pixel.mjs",
     "test:produce-mix-master": "tsx scripts/test-produce-mix-master.mts",
-    "test:console-duplicate": "tsx scripts/test-console-duplicate.mts"
+    "test:console-duplicate": "tsx scripts/test-console-duplicate.mts",
+    "test:p0-security": "node scripts/test-p0-security.mjs"
   },
   "dependencies": {
     "@supabase/ssr": "^0.5.2",

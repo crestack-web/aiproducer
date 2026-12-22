@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { assertSessionPerm, getMemberRole } from "@/lib/sessions/access";
+import { createServiceClient } from "@/lib/supabase/service";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -118,12 +119,18 @@ export async function POST(req: Request, ctx: Ctx) {
     payload: { contribution_id: data.id },
   });
 
-  await supabase.from("ap_session_messages").insert({
-    session_id: sessionId,
-    user_id: null,
-    kind: "system",
-    body: "A new vocal take was submitted for review",
-  });
+  // System messages are service-role only (RLS requires kind='user' +
+  // user_id=auth.uid() for client inserts, so members can't forge them).
+  try {
+    await createServiceClient().from("ap_session_messages").insert({
+      session_id: sessionId,
+      user_id: null,
+      kind: "system",
+      body: "A new vocal take was submitted for review",
+    });
+  } catch {
+    /* non-fatal */
+  }
 
   return NextResponse.json({ contribution: data });
 }
