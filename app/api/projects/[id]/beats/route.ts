@@ -80,6 +80,10 @@ export async function GET(_req: Request, ctx: Ctx) {
           ? "Latest"
           : `Version ${(rows || []).length - i}`,
       edit_section: editSection,
+      tuning:
+        bm.tuning && typeof bm.tuning === "object"
+          ? (bm.tuning as Record<string, unknown>)
+          : null,
       is_active: activeId ? activeId === b.id : i === 0,
     });
   }

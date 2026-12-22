@@ -119,6 +119,67 @@ const STRUCTURE_PRESETS = [
 const GROOVES = ["Straight", "Swung", "Shuffle", "Halftime", "Double-time", "Syncopated"];
 const DENSITIES = ["Sparse", "Medium", "Busy"];
 const BRIGHTNESSES = ["Dark", "Balanced", "Bright"];
+
+type BeatTuning = {
+  genre?: string;
+  genreSecondary?: string;
+  genreBlend?: number;
+  mood?: string;
+  tempo?: number;
+  key?: string;
+  structure?: string;
+  energy?: string;
+  instrumentation?: string;
+  groove?: string;
+  drumDensity?: string;
+  brightness?: string;
+  avoid?: string;
+  referenceStyle?: string;
+};
+type SavedTuningPreset = { id: string; name: string; tuning: BeatTuning };
+type TuningStore = { last?: BeatTuning | null; presets: SavedTuningPreset[] };
+const TUNING_STORE_KEY = "ap.beatTuning.v1";
+
+function loadTuningStore(): TuningStore {
+  try {
+    const raw = window.localStorage.getItem(TUNING_STORE_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (parsed && typeof parsed === "object") {
+      return {
+        last: parsed.last && typeof parsed.last === "object" ? parsed.last : null,
+        presets: Array.isArray(parsed.presets)
+          ? parsed.presets.filter((p: unknown) => !!p && typeof p === "object" && typeof (p as SavedTuningPreset).name === "string" && (p as SavedTuningPreset).tuning).slice(0, 12)
+          : [],
+      };
+    }
+  } catch {
+    /* ignore unavailable storage */
+  }
+  return { last: null, presets: [] };
+}
+
+function saveTuningStore(store: TuningStore) {
+  try {
+    window.localStorage.setItem(TUNING_STORE_KEY, JSON.stringify(store));
+  } catch {
+    /* ignore unavailable storage */
+  }
+}
+
+function tuningSummary(t: BeatTuning): string {
+  const bits = [t.genre, t.genreSecondary ? `+ ${t.genreSecondary}` : "", t.key, t.groove, t.brightness].filter(Boolean);
+  return bits.join(" · ");
+}
+
+type BeatQuotaInfo = {
+  isPaid: boolean;
+  freeLimit: number;
+  freeBaseAllowance: number;
+  bonusBeats: number;
+  usedSuccessful: number;
+  remaining: number;
+  freeMaxDurationSec: number;
+};
 /** Beat length presets (seconds). Free tier: 60s and 90s only. */
 const LENGTH_PRESETS = [60, 90, 120, 180, 240] as const;
 const FREE_LENGTH_PRESETS = [60, 90] as const;
@@ -193,6 +254,11 @@ function StudioPageInner() {
   const [brightness, setBrightness] = useState("");
   const [avoid, setAvoid] = useState("");
   const [referenceStyle, setReferenceStyle] = useState("");
+  const [beatQuota, setBeatQuota] = useState<BeatQuotaInfo | null>(null);
+  const [tuningPresets, setTuningPresets] = useState<SavedTuningPreset[]>([]);
+  const [presetName, setPresetName] = useState("");
+  const [presetSaving, setPresetSaving] = useState(false);
+  const tuningHydrated = useRef(false);
   const [clarifyOpen, setClarifyOpen] = useState(false);
   const [limitMessage, setLimitMessage] = useState<string | null>(null);
   const [creditGate, setCreditGate] = useState<{
@@ -216,6 +282,7 @@ function StudioPageInner() {
       label: string;
       is_active?: boolean;
       edit_section?: string | null;
+      tuning?: BeatTuning | null;
     }[]
   >([]);
   const [versionsProjectId, setVersionsProjectId] = useState<string | null>(null);
@@ -316,6 +383,10 @@ function StudioPageInner() {
         setUserEmail(user.email || null);
         setUserId(user.id);
         if (profile?.genre) setGenre(profile.genre);
+        const stored = loadTuningStore();
+        setTuningPresets(stored.presets);
+        if (stored.last) applyTuning(stored.last);
+        tuningHydrated.current = true;
         const res = await fetch("/api/projects", { cache: "no-store" });
         if (!res.ok) throw new Error("Could not refresh your projects");
         const json = await res.json();
@@ -331,6 +402,7 @@ function StudioPageInner() {
             if (typeof wj?.catalog?.beatCreditCost === "number" && wj.catalog.beatCreditCost > 0) {
               setBeatCreditCost(wj.catalog.beatCreditCost);
             }
+            if (wj?.beatQuota && typeof wj.beatQuota === "object") setBeatQuota(wj.beatQuota);
           }
         } catch {
           /* wallet is advisory — the server still enforces the balance */
@@ -542,6 +614,86 @@ function StudioPageInner() {
     avoid: avoid.trim() || undefined,
   };
 
+  function currentTuning(): BeatTuning {
+    return {
+      genre,
+      ...tuningFields,
+      mood,
+      tempo,
+      energy,
+      instrumentation,
+      referenceStyle: referenceStyle.trim() || undefined,
+    };
+  }
+
+  function applyTuning(t: BeatTuning) {
+    if (typeof t.genre === "string" && t.genre) setGenre(t.genre);
+    setGenreSecondary(typeof t.genreSecondary === "string" ? t.genreSecondary : "");
+    setGenreBlend(typeof t.genreBlend === "number" ? t.genreBlend : 70);
+    if (typeof t.mood === "string" && t.mood) setMood(t.mood);
+    if (typeof t.tempo === "number" && t.tempo >= 40 && t.tempo <= 200) setTempo(t.tempo);
+    setMusicKey(typeof t.key === "string" ? t.key : "");
+    setStructure(typeof t.structure === "string" ? t.structure : "");
+    if (typeof t.energy === "string" && t.energy) setEnergy(t.energy);
+    setInstrumentation(typeof t.instrumentation === "string" ? t.instrumentation : "808-driven");
+    setGroove(typeof t.groove === "string" ? t.groove : "");
+    setDrumDensity(typeof t.drumDensity === "string" ? t.drumDensity : "");
+    setBrightness(typeof t.brightness === "string" ? t.brightness : "");
+    setAvoid(typeof t.avoid === "string" ? t.avoid : "");
+    setReferenceStyle(typeof t.referenceStyle === "string" ? t.referenceStyle : "");
+  }
+
+  useEffect(() => {
+    if (!tuningHydrated.current) return;
+    saveTuningStore({ ...loadTuningStore(), last: currentTuning() });
+  }, [
+    genre, genreSecondary, genreBlend, mood, tempo, musicKey, structure,
+    energy, instrumentation, groove, drumDensity, brightness, avoid, referenceStyle,
+  ]);
+
+  function savePreset() {
+    const name = presetName.trim().slice(0, 32);
+    if (!name) return;
+    const preset: SavedTuningPreset = {
+      id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      tuning: currentTuning(),
+    };
+    const next = [preset, ...tuningPresets].slice(0, 12);
+    setTuningPresets(next);
+    saveTuningStore({ ...loadTuningStore(), presets: next });
+    setPresetName("");
+    setPresetSaving(false);
+  }
+
+  function deletePreset(id: string) {
+    const next = tuningPresets.filter((p) => p.id !== id);
+    setTuningPresets(next);
+    saveTuningStore({ ...loadTuningStore(), presets: next });
+  }
+
+  function surpriseMe() {
+    const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(Math.random() * arr.length)]!;
+    const primary = pick(GENRES);
+    const secondary = Math.random() < 0.65 ? pick(GENRES.filter((g) => g !== primary)) : "";
+    applyTuning({
+      genre: primary,
+      genreSecondary: secondary,
+      genreBlend: 60 + Math.floor(Math.random() * 3) * 10,
+      mood: pick(MOODS),
+      energy: pick(ENERGIES),
+      tempo: 80 + Math.floor(Math.random() * 41),
+      key: Math.random() < 0.7 ? pick(KEYS) : "",
+      structure: Math.random() < 0.5 ? pick(STRUCTURE_PRESETS) : "",
+      instrumentation: pick(INSTRUMENTATION),
+      groove: pick(GROOVES),
+      drumDensity: pick(DENSITIES),
+      brightness: pick(BRIGHTNESSES),
+      avoid: "",
+      referenceStyle: "",
+    });
+  }
+
   async function tweakReadyBeat() {
     if (!readyBeat?.projectId || !tweakPrompt.trim()) return;
     if (!isPaidPlan) {
@@ -638,6 +790,7 @@ function StudioPageInner() {
         if (typeof j?.catalog?.beatCreditCost === "number" && j.catalog.beatCreditCost > 0) {
           setBeatCreditCost(j.catalog.beatCreditCost);
         }
+        if (j?.beatQuota && typeof j.beatQuota === "object") setBeatQuota(j.beatQuota);
         return { balance, cost };
       }
     } catch {
@@ -930,9 +1083,9 @@ function StudioPageInner() {
       }
       setError(e instanceof Error ? e.message : "Something went wrong");
     } finally {
-      // A billable attempt debits (and may refund) credits — keep the shown
-      // balance in sync whether it succeeded or failed.
-      if (opts?.billable) void refreshWallet();
+      // Beat attempts debit/refund credits and consume free slots — keep the
+      // shown balance and free-beat quota in sync whether they succeeded or failed.
+      void refreshWallet();
       setCreating(false);
     }
   }
@@ -1243,8 +1396,31 @@ function StudioPageInner() {
                 </div>
               )}
 
-              <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: 0.8, color: "#8E92A0", textTransform: "uppercase", margin: "20px 0 8px" }}>
-                2 · Shape the sound
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, margin: "20px 0 8px" }}>
+                <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: 0.8, color: "#8E92A0", textTransform: "uppercase" }}>
+                  2 · Shape the sound
+                </div>
+                {beatQuota && !beatQuota.isPaid && (
+                  <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap", justifyContent: "flex-end" }}>
+                    <span style={{ fontSize: 11, fontWeight: 650, color: beatQuota.remaining > 0 ? C.brass : C.textMuted }}>
+                      {beatQuota.remaining} of {beatQuota.freeLimit} free beats left
+                    </span>
+                    {beatQuota.bonusBeats > 0 && (
+                      <span
+                        style={{
+                          fontSize: 10,
+                          fontWeight: 700,
+                          color: "#1A1208",
+                          background: C.brass,
+                          borderRadius: 999,
+                          padding: "2px 7px",
+                        }}
+                      >
+                        +{beatQuota.bonusBeats} bonus
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
               {/* Selection summary — tap a value to jump to its controls */}
               <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
@@ -1304,6 +1480,83 @@ function StudioPageInner() {
                     {label}
                   </button>
                 ))}
+              </div>
+
+              {/* Tuning presets: saved locally, plus a one-tap randomizer */}
+              <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 5, marginTop: 10 }}>
+                <span style={{ fontSize: 10.5, fontWeight: 600, color: C.textFaint, letterSpacing: 0.5, textTransform: "uppercase" }}>
+                  Presets
+                </span>
+                {tuningPresets.map((p) => (
+                  <span key={p.id} style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+                    <button
+                      type="button"
+                      style={{ ...chip(false), padding: "5px 10px", fontSize: 11 }}
+                      onClick={() => applyTuning(p.tuning)}
+                      title={tuningSummary(p.tuning) || p.name}
+                    >
+                      {p.name}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete preset ${p.name}`}
+                      onClick={() => deletePreset(p.id)}
+                      style={{
+                        border: "none",
+                        background: "transparent",
+                        color: C.textFaint,
+                        cursor: "pointer",
+                        fontSize: 12,
+                        padding: "0 2px",
+                        fontFamily: "inherit",
+                      }}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+                {presetSaving ? (
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                    <input
+                      type="text"
+                      value={presetName}
+                      maxLength={32}
+                      autoFocus
+                      onChange={(e) => setPresetName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") savePreset();
+                        if (e.key === "Escape") { setPresetSaving(false); setPresetName(""); }
+                      }}
+                      placeholder="Preset name"
+                      style={{ ...textField, width: 130, padding: "5px 8px", fontSize: 11.5 }}
+                    />
+                    <button type="button" style={{ ...chip(true), padding: "5px 10px", fontSize: 11 }} onClick={savePreset}>
+                      Save
+                    </button>
+                    <button
+                      type="button"
+                      style={{ ...chip(false), padding: "5px 8px", fontSize: 11 }}
+                      onClick={() => { setPresetSaving(false); setPresetName(""); }}
+                    >
+                      Cancel
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    style={{ ...chip(false), padding: "5px 10px", fontSize: 11 }}
+                    onClick={() => setPresetSaving(true)}
+                  >
+                    + Save current
+                  </button>
+                )}
+                <button
+                  type="button"
+                  style={{ ...chip(false), padding: "5px 10px", fontSize: 11, marginLeft: "auto" }}
+                  onClick={surpriseMe}
+                >
+                  ✦ Surprise me
+                </button>
               </div>
 
               <div style={{ marginTop: 12, minHeight: 120 }}>
@@ -1592,7 +1845,8 @@ function StudioPageInner() {
                           <span style={{ color: C.brass }}>Free allowance · up to {FREE_MAX_SEC}s</span>
                           {" · "}
                           Then {beatCreditCost} AP Credits per beat
-                          {" · "}AP covers {FREE_GEN_COUNT} free generation
+                          {" · "}AP covers {beatQuota?.freeLimit ?? FREE_GEN_COUNT} free generations
+                          {beatQuota?.bonusBeats ? ` (incl. +${beatQuota.bonusBeats} bonus)` : ""}
                         </>
                       ) : (
                         <>
@@ -2125,7 +2379,25 @@ function StudioPageInner() {
                         <div style={{ fontSize: 11, color: C.textMuted }}>
                           {v.is_active ? "Active for Booth / Console" : "Tap Use to make active"}
                         </div>
+                        {v.tuning && tuningSummary(v.tuning) && (
+                          <div style={{ fontSize: 10.5, color: C.textFaint, marginTop: 2 }}>
+                            {tuningSummary(v.tuning)}
+                          </div>
+                        )}
                       </div>
+                      {v.tuning && (
+                        <button
+                          type="button"
+                          style={{ ...chip(false), padding: "5px 9px", fontSize: 10.5 }}
+                          onClick={() => {
+                            applyTuning(v.tuning!);
+                            setError(null);
+                          }}
+                          title="Load this version's tuning into the beat controls"
+                        >
+                          Use settings
+                        </button>
+                      )}
                       {!v.is_active && (
                         <button
                           type="button"

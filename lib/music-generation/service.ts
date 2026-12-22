@@ -470,6 +470,22 @@ export async function enqueueMusicGeneration(
       progress: 0,
       input_data: {
         plan,
+        beat_tuning: {
+          genre: req.genre ?? project.genre,
+          genreSecondary: req.genreSecondary,
+          genreBlend: req.genreSecondary ? req.genreBlend : undefined,
+          mood: req.mood ?? project.mood,
+          bpm: req.bpm ?? (project as { tempo?: number }).tempo,
+          key: req.key,
+          structure: req.structure,
+          energy: req.energy,
+          instrumentation: req.instrumentation,
+          groove: req.groove,
+          drumDensity: req.drumDensity,
+          brightness: req.brightness,
+          avoid: req.avoid,
+          referenceStyle: req.referenceStyle,
+        },
         duration_sec: plan.durationSec ?? requestedSec,
         estimated_cost_usd: estimateBeatCostUsd(plan.durationSec ?? requestedSec),
         cost_rate_usd_per_sec: Number(process.env.ELEVENLABS_MUSIC_COST_PER_SEC_USD || 0.00583),
@@ -848,7 +864,14 @@ export async function tickMusicGenerationJob(jobId: string) {
             (typeof input.edit_section === "string" && input.edit_section) ||
             (typeof plan.editSection === "string" && plan.editSection) ||
             null;
-          return es ? { edit_section: es, section_edit: true } : {};
+          const tuning =
+            input.beat_tuning && typeof input.beat_tuning === "object"
+              ? (input.beat_tuning as Record<string, unknown>)
+              : null;
+          return {
+            ...(es ? { edit_section: es, section_edit: true } : {}),
+            ...(tuning ? { tuning } : {}),
+          };
         })(),
       },
     };
