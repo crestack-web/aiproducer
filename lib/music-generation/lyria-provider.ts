@@ -37,7 +37,7 @@ const LYRIA_MAX_DURATION_SEC = 240;
 const INSTRUMENTAL_SUFFIX =
   "NO VOCALS OR HUMAN VOICE: instruments only. No singing, rapping, spoken word, choir, humming, lyrics, or vocal samples.";
 
-function apiBase(): string {
+export function apiBase(): string {
   return (
     (process.env.LYRIA_API_BASE || "").trim().replace(/\/$/, "") ||
     "https://openrouter.ai/api/v1"
