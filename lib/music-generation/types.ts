@@ -41,6 +41,10 @@ export type MusicGenerationRequest = {
   userId: string;
   prompt?: string;
   genre?: string;
+  /** Optional second genre to blend with the primary genre. */
+  genreSecondary?: string;
+  /** 0-100: how much of the primary genre to keep when blending (default 70). */
+  genreBlend?: number;
   mood?: string;
   bpm?: number;
   key?: string;
@@ -58,6 +62,14 @@ export type MusicGenerationRequest = {
   structure?: string;
   /** e.g. heavy bass, 808-driven, acoustic guitar-led */
   instrumentation?: string;
+  /** Groove / swing feel (straight, swung, shuffle, halftime, etc.). */
+  groove?: string;
+  /** Drum density / busyness (sparse, medium, busy). */
+  drumDensity?: string;
+  /** Tonal brightness (dark, balanced, bright). */
+  brightness?: string;
+  /** Elements to avoid (free text, e.g. "no guitars, less hi-hats"). */
+  avoid?: string;
   /** Artist / track feel reference (style matching, not cloning) */
   referenceStyle?: string;
   kind?: GenerationKind;

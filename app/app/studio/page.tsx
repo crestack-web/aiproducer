@@ -105,6 +105,20 @@ const STYLE_PRESETS = [
   "Gospel choir pocket",
   "Amapiano night drive",
 ];
+const KEYS = [
+  "C minor", "C# minor", "D minor", "Eb minor", "E minor", "F minor", "F# minor",
+  "G minor", "Ab minor", "A minor", "Bb minor", "B minor",
+  "C major", "D major", "Eb major", "E major", "F major", "G major", "A major", "Bb major",
+];
+const STRUCTURE_PRESETS = [
+  "short intro, verse with space for vocals, fuller chorus, brief bridge or turnaround, outro",
+  "intro, chorus hook, verse, chorus, bridge, final chorus, outro",
+  "intro, drop/chorus, breakdown, drop/chorus, outro",
+  "continuous loop, no clear sections, steady energy throughout",
+];
+const GROOVES = ["Straight", "Swung", "Shuffle", "Halftime", "Double-time", "Syncopated"];
+const DENSITIES = ["Sparse", "Medium", "Busy"];
+const BRIGHTNESSES = ["Dark", "Balanced", "Bright"];
 /** Beat length presets (seconds). Free tier: 60s and 90s only. */
 const LENGTH_PRESETS = [60, 90, 120, 180, 240] as const;
 const FREE_LENGTH_PRESETS = [60, 90] as const;
@@ -163,13 +177,21 @@ function StudioPageInner() {
 
   const [error, setError] = useState<string | null>(null);
   const [genre, setGenre] = useState("R&B");
+  const [genreSecondary, setGenreSecondary] = useState("");
+  const [genreBlend, setGenreBlend] = useState(70);
   const [mood, setMood] = useState("Emotional");
   const [prompt, setPrompt] = useState("");
   const [tempo, setTempo] = useState(104);
+  const [musicKey, setMusicKey] = useState("");
+  const [structure, setStructure] = useState("");
   const [beatDurationSec, setBeatDurationSec] = useState(90);
   const [createPanel, setCreatePanel] = useState<"sound" | "vibe" | "style" | "length">("sound");
   const [energy, setEnergy] = useState("Driving");
   const [instrumentation, setInstrumentation] = useState("808-driven");
+  const [groove, setGroove] = useState("");
+  const [drumDensity, setDrumDensity] = useState("");
+  const [brightness, setBrightness] = useState("");
+  const [avoid, setAvoid] = useState("");
   const [referenceStyle, setReferenceStyle] = useState("");
   const [clarifyOpen, setClarifyOpen] = useState(false);
   const [limitMessage, setLimitMessage] = useState<string | null>(null);
@@ -509,6 +531,17 @@ function StudioPageInner() {
     }
   }
 
+  const tuningFields = {
+    genreSecondary: genreSecondary || undefined,
+    genreBlend: genreSecondary ? genreBlend : undefined,
+    key: musicKey || undefined,
+    structure: structure.trim() || undefined,
+    groove: groove || undefined,
+    drumDensity: drumDensity || undefined,
+    brightness: brightness || undefined,
+    avoid: avoid.trim() || undefined,
+  };
+
   async function tweakReadyBeat() {
     if (!readyBeat?.projectId || !tweakPrompt.trim()) return;
     if (!isPaidPlan) {
@@ -523,6 +556,7 @@ function StudioPageInner() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           genre,
+          ...tuningFields,
           mood,
           tempo,
           prompt: tweakPrompt.trim(),
@@ -718,6 +752,7 @@ function StudioPageInner() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             genre,
+            ...tuningFields,
             mood,
             tempo,
             prompt: prompt.trim() || undefined,
@@ -1047,6 +1082,28 @@ function StudioPageInner() {
     whiteSpace: "nowrap" as const,
   });
 
+  const fieldLabel = (extra?: CSSProperties): CSSProperties => ({
+    fontSize: 10.5,
+    fontWeight: 600,
+    color: C.textFaint,
+    letterSpacing: 0.5,
+    marginBottom: 6,
+    textTransform: "uppercase",
+    ...extra,
+  });
+
+  const textField: CSSProperties = {
+    width: "100%",
+    boxSizing: "border-box",
+    borderRadius: 10,
+    border: `1px solid ${C.border}`,
+    background: C.bgDeep,
+    color: C.text,
+    padding: "8px 10px",
+    fontSize: 12.5,
+    fontFamily: "inherit",
+  };
+
   const panelTab = (on: boolean): CSSProperties => ({
     flex: 1,
     padding: "8px 6px",
@@ -1194,10 +1251,12 @@ function StudioPageInner() {
                 {(
                   [
                     ["sound", genre],
+                    ...(genreSecondary ? ([["sound", `+ ${genreSecondary}`]] as const) : []),
                     ["vibe", mood],
                     ["vibe", energy],
                     ["vibe", `${tempo} BPM`],
                     ["length", `${beatDurationSec}s`],
+                    ...(musicKey ? ([["style", musicKey]] as const) : []),
                     ...(referenceStyle ? ([["style", referenceStyle]] as const) : []),
                   ] as const
                 ).map(([panel, label], i) => (
@@ -1250,17 +1309,64 @@ function StudioPageInner() {
               <div style={{ marginTop: 12, minHeight: 120 }}>
                 {createPanel === "sound" && (
                   <>
-                    <div style={{ fontSize: 10.5, fontWeight: 600, color: C.textFaint, letterSpacing: 0.5, marginBottom: 6, textTransform: "uppercase" }}>
-                      Genre
+                    <div style={fieldLabel()}>
+                      Primary genre
                     </div>
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 5, maxHeight: 88, overflowY: "auto" }}>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 5, maxHeight: 76, overflowY: "auto" }}>
                       {GENRES.map((g) => (
-                        <button key={g} type="button" style={chip(genre === g)} onClick={() => setGenre(g)}>
+                        <button
+                          key={g}
+                          type="button"
+                          style={chip(genre === g)}
+                          onClick={() => {
+                            setGenre(g);
+                            if (genreSecondary === g) setGenreSecondary("");
+                          }}
+                        >
                           {g}
                         </button>
                       ))}
                     </div>
-                    <div style={{ fontSize: 10.5, fontWeight: 600, color: C.textFaint, letterSpacing: 0.5, margin: "12px 0 6px", textTransform: "uppercase" }}>
+                    <div style={fieldLabel({ margin: "12px 0 6px" })}>
+                      Blend with (optional)
+                    </div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 5, maxHeight: 62, overflowY: "auto" }}>
+                      <button
+                        type="button"
+                        style={chip(!genreSecondary)}
+                        onClick={() => setGenreSecondary("")}
+                      >
+                        None
+                      </button>
+                      {GENRES.filter((g) => g !== genre).map((g) => (
+                        <button
+                          key={g}
+                          type="button"
+                          style={chip(genreSecondary === g)}
+                          onClick={() => setGenreSecondary(genreSecondary === g ? "" : g)}
+                        >
+                          {g}
+                        </button>
+                      ))}
+                    </div>
+                    {genreSecondary && (
+                      <div style={{ marginTop: 10 }}>
+                        <div style={{ fontSize: 11, color: C.textFaint }}>
+                          {genre} {genreBlend}% · {genreSecondary} {100 - genreBlend}%
+                        </div>
+                        <input
+                          type="range"
+                          min={10}
+                          max={90}
+                          step={10}
+                          value={genreBlend}
+                          onChange={(e) => setGenreBlend(Number(e.target.value))}
+                          aria-label="Genre blend"
+                          style={{ width: "100%", accentColor: C.brass }}
+                        />
+                      </div>
+                    )}
+                    <div style={fieldLabel({ margin: "12px 0 6px" })}>
                       Instrumentation
                     </div>
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 5, maxHeight: 72, overflowY: "auto" }}>
@@ -1275,7 +1381,7 @@ function StudioPageInner() {
 
                 {createPanel === "vibe" && (
                   <>
-                    <div style={{ fontSize: 10.5, fontWeight: 600, color: C.textFaint, letterSpacing: 0.5, marginBottom: 6, textTransform: "uppercase" }}>
+                    <div style={fieldLabel()}>
                       Mood
                     </div>
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 5, maxHeight: 72, overflowY: "auto" }}>
@@ -1285,7 +1391,7 @@ function StudioPageInner() {
                         </button>
                       ))}
                     </div>
-                    <div style={{ fontSize: 10.5, fontWeight: 600, color: C.textFaint, letterSpacing: 0.5, margin: "12px 0 6px", textTransform: "uppercase" }}>
+                    <div style={fieldLabel({ margin: "12px 0 6px" })}>
                       Energy
                     </div>
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
@@ -1295,7 +1401,7 @@ function StudioPageInner() {
                         </button>
                       ))}
                     </div>
-                    <div style={{ fontSize: 10.5, fontWeight: 600, color: C.textFaint, letterSpacing: 0.5, margin: "12px 0 6px", textTransform: "uppercase" }}>
+                    <div style={fieldLabel({ margin: "12px 0 6px" })}>
                       Tempo · {tempo} BPM
                     </div>
                     <input
@@ -1307,12 +1413,60 @@ function StudioPageInner() {
                       aria-label="Tempo"
                       style={{ width: "100%", accentColor: C.brass }}
                     />
+                    <div style={fieldLabel({ margin: "12px 0 6px" })}>
+                      Groove / feel
+                    </div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+                      <button type="button" style={chip(!groove)} onClick={() => setGroove("")}>Auto</button>
+                      {GROOVES.map((g) => (
+                        <button
+                          key={g}
+                          type="button"
+                          style={chip(groove === g)}
+                          onClick={() => setGroove(groove === g ? "" : g)}
+                        >
+                          {g}
+                        </button>
+                      ))}
+                    </div>
+                    <div style={fieldLabel({ margin: "12px 0 6px" })}>
+                      Drum density
+                    </div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+                      <button type="button" style={chip(!drumDensity)} onClick={() => setDrumDensity("")}>Auto</button>
+                      {DENSITIES.map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          style={chip(drumDensity === d)}
+                          onClick={() => setDrumDensity(drumDensity === d ? "" : d)}
+                        >
+                          {d}
+                        </button>
+                      ))}
+                    </div>
+                    <div style={fieldLabel({ margin: "12px 0 6px" })}>
+                      Brightness
+                    </div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+                      <button type="button" style={chip(!brightness)} onClick={() => setBrightness("")}>Auto</button>
+                      {BRIGHTNESSES.map((b) => (
+                        <button
+                          key={b}
+                          type="button"
+                          style={chip(brightness === b)}
+                          onClick={() => setBrightness(brightness === b ? "" : b)}
+                        >
+                          {b}
+                        </button>
+                      ))}
+                    </div>
                   </>
                 )}
 
                 {createPanel === "style" && (
                   <>
-                    <div style={{ fontSize: 10.5, fontWeight: 600, color: C.textFaint, letterSpacing: 0.5, marginBottom: 6, textTransform: "uppercase" }}>
+                    <div style={fieldLabel()}>
                       Reference feel
                     </div>
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 5, maxHeight: 88, overflowY: "auto" }}>
@@ -1332,18 +1486,56 @@ function StudioPageInner() {
                       value={referenceStyle}
                       onChange={(e) => setReferenceStyle(e.target.value)}
                       placeholder="Or type any artist / era / vibe"
-                      style={{
-                        width: "100%",
-                        marginTop: 10,
-                        boxSizing: "border-box",
-                        borderRadius: 10,
-                        border: `1px solid ${C.border}`,
-                        background: C.bgDeep,
-                        color: C.text,
-                        padding: "8px 10px",
-                        fontSize: 12.5,
-                        fontFamily: "inherit",
-                      }}
+                      style={{ ...textField, marginTop: 10 }}
+                    />
+                    <div style={fieldLabel({ margin: "12px 0 6px" })}>
+                      Key
+                    </div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 5, maxHeight: 62, overflowY: "auto" }}>
+                      <button type="button" style={chip(!musicKey)} onClick={() => setMusicKey("")}>Any</button>
+                      {KEYS.map((k) => (
+                        <button
+                          key={k}
+                          type="button"
+                          style={chip(musicKey === k)}
+                          onClick={() => setMusicKey(musicKey === k ? "" : k)}
+                        >
+                          {k}
+                        </button>
+                      ))}
+                    </div>
+                    <div style={fieldLabel({ margin: "12px 0 6px" })}>
+                      Structure
+                    </div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
+                      <button type="button" style={chip(!structure)} onClick={() => setStructure("")}>Auto</button>
+                      {STRUCTURE_PRESETS.map((s, i) => (
+                        <button
+                          key={i}
+                          type="button"
+                          style={chip(structure === s)}
+                          onClick={() => setStructure(structure === s ? "" : s)}
+                        >
+                          {["Classic song", "Hook-first", "Drop / club", "Continuous loop"][i]}
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="text"
+                      value={structure}
+                      onChange={(e) => setStructure(e.target.value)}
+                      placeholder="Or describe your own arrangement"
+                      style={{ ...textField, marginTop: 8 }}
+                    />
+                    <div style={fieldLabel({ margin: "12px 0 6px" })}>
+                      Avoid
+                    </div>
+                    <input
+                      type="text"
+                      value={avoid}
+                      onChange={(e) => setAvoid(e.target.value)}
+                      placeholder="e.g. no guitars, less hi-hats, no brass"
+                      style={textField}
                     />
                   </>
                 )}

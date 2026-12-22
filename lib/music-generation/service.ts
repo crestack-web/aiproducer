@@ -149,6 +149,12 @@ export function createMusicGenerationPlan(input: {
   structure?: string | null;
   instrumentation?: string | null;
   referenceStyle?: string | null;
+  groove?: string | null;
+  drumDensity?: string | null;
+  brightness?: string | null;
+  avoid?: string | null;
+  genreSecondary?: string | null;
+  genreBlend?: number | null;
   kind?: GenerationKind;
   durationSec?: number;
 }): MusicGenerationPlan {
@@ -161,12 +167,18 @@ export function createMusicGenerationPlan(input: {
   const prompt = buildInstrumentalPrompt({
     prompt: input.prompt || undefined,
     genre,
+    genreSecondary: input.genreSecondary || undefined,
+    genreBlend: typeof input.genreBlend === "number" ? input.genreBlend : undefined,
     mood,
     bpm,
     key: input.key || undefined,
     energy,
     structure: input.structure || undefined,
     instrumentation,
+    groove: input.groove || undefined,
+    drumDensity: input.drumDensity || undefined,
+    brightness: input.brightness || undefined,
+    avoid: input.avoid || undefined,
     referenceStyle,
   });
   return {
@@ -422,6 +434,14 @@ export async function enqueueMusicGeneration(
     prompt: req.prompt ?? (project as { prompt?: string }).prompt,
     energy: req.energy,
     instrumentation: req.instrumentation,
+    groove: req.groove,
+    drumDensity: req.drumDensity,
+    brightness: req.brightness,
+    avoid: req.avoid,
+    genreSecondary: req.genreSecondary,
+    genreBlend: req.genreBlend,
+    key: req.key,
+    structure: req.structure,
     referenceStyle: req.referenceStyle,
     kind,
     durationSec: req.durationSec ?? requestedSec,
