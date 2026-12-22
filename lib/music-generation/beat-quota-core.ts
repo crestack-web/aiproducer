@@ -118,15 +118,6 @@ export async function countSuccessfulBeatGensForProject(projectId: string): Prom
   }
 }
 
-/**
- * Signup coupon code that grants an extra free beat generation count.
- * Users registering with this code get FREE_BEAT_BONUS_COUNT extra
- * free beat generations on top of FREE_BEAT_GEN_COUNT.
- */
-export const FREE_BEAT_BONUS_COUPON = "MAJNUN";
-/** Extra free beat generations granted for FREE_BEAT_BONUS_COUPON. */
-export const FREE_BEAT_BONUS_COUNT = 2;
-
 /** Reads the signup bonus (if any) from the user's auth metadata. */
 async function getUserFreeBeatBonus(userId: string | null | undefined): Promise<number> {
   if (!userId) return 0;
@@ -134,7 +125,9 @@ async function getUserFreeBeatBonus(userId: string | null | undefined): Promise<
     const supabase = createServiceClient();
     const { data } = await supabase.auth.admin.getUserById(userId);
     const meta = (data?.user?.user_metadata || {}) as Record<string, unknown>;
-    if (meta.free_beat_bonus === FREE_BEAT_BONUS_COUNT) return FREE_BEAT_BONUS_COUNT;
+    if (typeof meta.free_beat_bonus === "number" && meta.free_beat_bonus > 0) {
+      return meta.free_beat_bonus;
+    }
   } catch {
     /* ignore — no bonus */
   }

@@ -8,7 +8,6 @@ import {
   welcomeEmailHtml,
 } from "@/lib/email/resend";
 import { STUDIO_NAME } from "@/lib/brand";
-import { FREE_BEAT_BONUS_COUPON, FREE_BEAT_BONUS_COUNT } from "@/lib/music-generation/beat-quota-core";
 
 const Body = z.object({
   email: z.string().email().max(320),
@@ -57,9 +56,19 @@ export async function POST(req: Request) {
   try {
     const service = createServiceClient();
 
-    // MAJNUN coupon: grant the extra free beat generations up front.
+    // Promo codes from the beat_bonus_codes table grant extra free beat generations.
     const metadata: Record<string, unknown> = { signup_source: "resend_confirm" };
-    if (coupon === FREE_BEAT_BONUS_COUPON) metadata.free_beat_bonus = FREE_BEAT_BONUS_COUNT;
+    if (coupon) {
+      const { data: codeRow } = await service
+        .from("beat_bonus_codes")
+        .select("bonus_beats")
+        .eq("code", coupon)
+        .eq("active", true)
+        .maybeSingle();
+      if (codeRow && typeof codeRow.bonus_beats === "number") {
+        metadata.free_beat_bonus = codeRow.bonus_beats;
+      }
+    }
 
     const { data: created, error: createErr } = await service.auth.admin.createUser({
       email,
