@@ -78,10 +78,10 @@ export async function GET() {
         .limit(500),
       supabase
         .from("recordings")
-        .select("id, project_id, task_id, is_selected, audio_path")
+        .select("id, project_id, task_id, is_selected, audio_path, status, timeline_start_ms, timeline_end_ms")
         .in("project_id", ids)
         .limit(500),
-      supabase.from("songs").select("project_id").in("project_id", ids).limit(10),
+      supabase.from("songs").select("project_id, audio_path, status").in("project_id", ids).limit(10),
       supabase
         .from("audio_versions")
         .select("project_id")
@@ -119,28 +119,43 @@ export async function GET() {
       task_id?: string | null;
       is_selected?: boolean | null;
       audio_path?: string | null;
+      status?: string | null;
+      timeline_start_ms?: number | null;
+      timeline_end_ms?: number | null;
     }>;
-    const realRecs = recs.filter((r) => hasRealAudio(r.audio_path));
-    signals.hasRecording = realRecs.length > 0;
+    const usableRecs = recs.filter(
+      (r) =>
+        hasRealAudio(r.audio_path) &&
+        !["rejected", "failed"].includes(String(r.status || "").toLowerCase())
+    );
+    signals.hasRecording = usableRecs.length > 0;
 
-    // Booth arrangement is done once multiple sections have selected takes on the
-    // active plan, or the song has been handed off to Console for mixing.
+    // Booth arrangement is done once a selected take is placed on the timeline,
+    // multiple sections have selected takes on the active plan, or the song has
+    // been handed off to Console for mixing.
     const arrangedTaskIds = new Set<string>();
-    for (const r of realRecs) {
+    let placedOnTimeline = false;
+    for (const r of usableRecs) {
       if (r.is_selected === false) continue;
       const tid = r.task_id ? String(r.task_id) : null;
       if (!tid || !activeTaskIds.has(tid)) continue;
       arrangedTaskIds.add(tid);
+      if (r.timeline_start_ms != null || r.timeline_end_ms != null) placedOnTimeline = true;
       const task = taskById.get(tid);
       if (task && String(task.status || "").toLowerCase() === "completed") {
         arrangedTaskIds.add(tid);
       }
     }
     signals.hasBoothArrangement =
-      arrangedTaskIds.size >= 2 || rows.some((r) => String(r.edit_mode || "").toLowerCase() === "console");
+      placedOnTimeline ||
+      arrangedTaskIds.size >= 2 ||
+      rows.some((r) => String(r.edit_mode || "").toLowerCase() === "console");
 
     const producedMaster =
-      (songsRes.data || []).length > 0 ||
+      (songsRes.data || []).some(
+        (s: { audio_path?: string | null; status?: string | null }) =>
+          hasRealAudio(s.audio_path) || String(s.status || "").toLowerCase() === "ready"
+      ) ||
       (versionsRes.data || []).length > 0 ||
       (jobsRes.data || []).some((j: { output_data?: unknown }) => {
         const out = metaOf(j.output_data);
