@@ -142,10 +142,10 @@ export async function GET(req: Request, ctx: Ctx) {
     );
   }
 
-  const signed = await resolveAudioUrl(audioPath, 3600);
+  const signed = await resolveAudioUrl(audioPath, 900);
   if (!signed) {
     return NextResponse.json(
-      { error: "Could not sign master for playback.", path: audioPath },
+      { error: "Could not sign master for playback." },
       { status: 404 }
     );
   }
@@ -223,14 +223,14 @@ export async function GET(req: Request, ctx: Ctx) {
   // strip host to path for relative use
   const stream_path = `${streamUrl.pathname}${streamUrl.search}`;
 
+  // Only the same-origin, auth-checked stream URL leaves the server. The
+  // raw signed R2 URL and storage path were previously returned too, which
+  // made the download paywall a copy-paste away.
   return NextResponse.json({
     audio_url: stream_path,
-    signed_url: signed,
     stream_url: stream_path,
-    path: audioPath,
     source,
     version,
-    expires_in: 3600,
     content_type: contentType,
   });
 }

@@ -14,6 +14,7 @@
 
 import "./producer-panels.css";
 import { GUIDE_DURATION_MS, isClipDoubleTap, isClipTap, type ClipTap } from "@/lib/console-guidance";
+import { shouldIgnoreConsoleShortcut } from "@/lib/keyboard-shortcut-guard";
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTheme } from "@/lib/theme";
@@ -2994,11 +2995,11 @@ export function ProducerView({
   /** Save a moved/cropped clip. Saves for the same clip run in order (an old retry can't
    *  overwrite a newer edit); transient failures retry up to 3 times. */
   const clipSaveChainRef = useRef<Map<string, Promise<unknown>>>(new Map());
-  // DAW keyboard shortcuts for the selected vocal track: S split, D duplicate, Q snap, Delete/Backspace delete
+  // DAW keyboard shortcuts for the selected vocal track: S split, D duplicate, Q snap, Delete delete
+  // (Backspace is never destructive; shortcuts ignore focused controls/modals)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null;
-      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+      if (shouldIgnoreConsoleShortcut(e)) return;
       // Cmd/Ctrl+C copies the selected clip, Cmd/Ctrl+V pastes it at the playhead on the selected track.
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
         const kc = e.key.toLowerCase();
@@ -3024,7 +3025,7 @@ export function ProducerView({
       if (k === "s") void splitSelectedAtPlayhead(sel.id);
       else if (k === "d") void duplicateLayer(sel.id, { clipId: selectedClipId });
       else if (k === "q") void quantizeSelectedToBeat(1, sel.id);
-      else if (k === "delete" || k === "backspace") void deleteSelectedClipOrRecording(sel.id);
+      else if (k === "delete") void deleteSelectedClipOrRecording(sel.id);
       else return;
       e.preventDefault();
     };
@@ -3567,6 +3568,7 @@ export function ProducerView({
         body: JSON.stringify({
           duration_ms: pack.durationMs,
           content_type: pack.blob.type || "audio/wav",
+          size: pack.blob.size,
           placement_start_ms: placeMs,
           source: "record",
         }),
@@ -3872,6 +3874,7 @@ export function ProducerView({
             body: JSON.stringify({
               duration_ms: durationMs,
               content_type: uploadBlob.type || "audio/wav",
+              size: uploadBlob.size,
               placement_start_ms: placeMs,
               recording_offset_ms: 0,
               source: "record",
@@ -4954,6 +4957,7 @@ export function ProducerView({
         body: JSON.stringify({
           duration_ms: bufferDurationMs(buf),
           content_type: "audio/wav",
+          size: blob.size,
           ...(opts?.placementStartMs != null
             ? { placement_start_ms: Math.round(opts.placementStartMs) }
             : {}),
@@ -8356,17 +8360,12 @@ export function ProducerView({
     }
   }
 
-  // Console keyboard shortcuts (ignore when typing in inputs)
+  // Console keyboard shortcuts. Never hijack keys from focused interactive
+  // controls (Space/arrows belong to buttons/sliders/menus/dialogs) or while
+  // a modal is open; Escape still dismisses panels.
   useEffect(() => {
-    function isTypingTarget(el: EventTarget | null): boolean {
-      if (!(el instanceof HTMLElement)) return false;
-      const tag = el.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
-      if (el.isContentEditable) return true;
-      return false;
-    }
     function onKeyDown(e: KeyboardEvent) {
-      if (isTypingTarget(e.target)) return;
+      if (shouldIgnoreConsoleShortcut(e)) return;
       // Undo / Redo (Cmd/Ctrl+Z, Cmd/Ctrl+Shift+Z, Ctrl+Y)
       if ((e.metaKey || e.ctrlKey) && !e.altKey) {
         const k = e.key.toLowerCase();
@@ -8429,7 +8428,8 @@ export function ProducerView({
         else if (promptBarOpen) setPromptBarOpen(false);
         return;
       }
-      if (key === "Delete" || key === "Backspace") {
+      // Delete only — Backspace must never delete a clip.
+      if (key === "Delete") {
         e.preventDefault();
         void deleteSelectedClipOrRecording();
         return;

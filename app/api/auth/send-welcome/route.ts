@@ -6,6 +6,7 @@ import {
   sendResendEmail,
   welcomeEmailHtml,
 } from "@/lib/email/resend";
+import { authRateLimit, rateLimitedResponse } from "@/lib/rate-limit";
 
 const Body = z.object({
   email: z.string().email().max(320).optional(),
@@ -17,8 +18,10 @@ const WELCOME_TEMPLATE_VERSION = "mission-v2-brass";
 
 /**
  * POST /api/auth/send-welcome
- * Branded welcome via Resend.
- * Explicit body.email always wins (admin/test sends); otherwise session email.
+ * Branded welcome via Resend, to the signed-in user's own email only.
+ * Previously unauthenticated with body.email winning — anyone could send
+ * branded mail (with a chosen name) to arbitrary addresses. No client
+ * caller exists; admin test sends go through /api/admin/test-email.
  */
 export async function POST(req: Request) {
   let json: unknown = {};
@@ -32,20 +35,30 @@ export async function POST(req: Request) {
   const name = parsed.success ? parsed.data.name : undefined;
   const bodyEmail = parsed.success ? parsed.data.email?.trim().toLowerCase() : undefined;
 
-  let email = bodyEmail;
-  if (!email) {
-    try {
-      const supabase = await createClient();
-      const { data } = await supabase.auth.getUser();
-      if (data.user?.email) email = data.user.email.trim().toLowerCase();
-    } catch {
-      /* */
-    }
+  let email: string | undefined;
+  try {
+    const supabase = await createClient();
+    const { data } = await supabase.auth.getUser();
+    if (data.user?.email) email = data.user.email.trim().toLowerCase();
+  } catch {
+    /* */
   }
 
   if (!email) {
-    return NextResponse.json({ error: "Email required" }, { status: 400 });
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
+  if (bodyEmail && bodyEmail !== email) {
+    return NextResponse.json(
+      { error: "Welcome email can only be sent to your own address" },
+      { status: 403 }
+    );
+  }
+
+  const limit = authRateLimit(req, "send-welcome", email, {
+    ipLimit: 10,
+    emailLimit: 3,
+  });
+  if (limit.limited) return rateLimitedResponse(limit.retryAfterSec);
 
   const origin = getAppOrigin(req);
   const mail = welcomeEmailHtml({ name, appUrl: origin });
@@ -58,7 +71,7 @@ export async function POST(req: Request) {
 
   if (sent.error) {
     console.error("[send-welcome]", sent.error);
-    return NextResponse.json({ error: sent.error }, { status: 502 });
+    return NextResponse.json({ error: "Could not send welcome email" }, { status: 502 });
   }
 
   return NextResponse.json({

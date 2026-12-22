@@ -169,21 +169,71 @@ export async function resolveAudioUrl(
   }
 }
 
+
+/** Hard caps for browser signed uploads (bytes). Env-overridable per deploy. */
+function capBytes(envName: string, fallbackMb: number): number {
+  const n = Math.floor(Number(process.env[envName]));
+  return Number.isFinite(n) && n > 0 ? n : fallbackMb * 1024 * 1024;
+}
+export const MAX_BEAT_UPLOAD_BYTES = capBytes("AP_MAX_BEAT_UPLOAD_BYTES", 200);
+export const MAX_SAMPLE_UPLOAD_BYTES = capBytes("AP_MAX_SAMPLE_UPLOAD_BYTES", 100);
+export const MAX_RECORDING_UPLOAD_BYTES = capBytes("AP_MAX_RECORDING_UPLOAD_BYTES", 200);
+/** Client-reported durations/placements are clamped to 30 minutes. */
+export const MAX_AUDIO_DURATION_MS = 30 * 60 * 1000;
+
+export function clampDurationMs(v: unknown): number | null {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.min(MAX_AUDIO_DURATION_MS, Math.round(n));
+}
+
+/** Placement/offset clamp: 0..30min, so a forged value can't size huge mix buffers. */
+export function clampPlacementMs(v: unknown, fallback = 0): number {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return Math.min(MAX_AUDIO_DURATION_MS, Math.max(0, Math.round(fallback)));
+  return Math.min(MAX_AUDIO_DURATION_MS, Math.max(0, Math.round(n)));
+}
+
+/**
+ * Parse a client-declared upload size. Returns null when absent/invalid so
+ * callers can stay compatible with clients that don't declare a size yet
+ * (completion HEAD-verification is then the enforcement point).
+ */
+export function parseDeclaredUploadSize(v: unknown): number | null {
+  const n = Math.floor(Number(v));
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+export function isAudioContentType(v: unknown): boolean {
+  return typeof v === "string" && /^audio\//i.test(v.trim());
+}
+
 export async function createSignedUploadUrl(
   path: string,
-  opts?: { upsert?: boolean; contentType?: string }
+  opts?: { upsert?: boolean; contentType?: string; contentLength?: number; expiresIn?: number }
 ): Promise<{ signedUrl: string; token: string | undefined; path: string; contentType?: string }> {
   void opts?.upsert; // R2 PutObject is effectively upsert by key
   const contentType = opts?.contentType?.trim() || undefined;
+  const contentLength =
+    opts?.contentLength != null && Number.isFinite(opts.contentLength) && opts.contentLength > 0
+      ? Math.floor(opts.contentLength)
+      : undefined;
   const client = getR2Client();
   const cmd = new PutObjectCommand({
     Bucket: getStorageBucket(),
     Key: path,
     // Must match the Content-Type header the browser sends on PUT
     ...(contentType ? { ContentType: contentType } : {}),
+    // When the client declares its exact size, bind it into the signature:
+    // the browser's fetch PUT of a File/Blob sends that exact Content-Length,
+    // and R2 rejects any other length — so the URL can't be reused to upload
+    // a larger object. Undeclared sizes are caught by HEAD-verification on
+    // completion (verifyUploadedObject).
+    ...(contentLength ? { ContentLength: contentLength } : {}),
   });
   const signedUrl = await getSignedUrl(client, cmd, {
-    expiresIn: 3600,
+    // Short-lived: an upload URL is used immediately after signing.
+    expiresIn: opts?.expiresIn ?? 900,
     // Do not force browser to send AWS SDK checksum headers
     unhoistableHeaders: new Set([
       "x-amz-checksum-crc32",
@@ -195,6 +245,77 @@ export async function createSignedUploadUrl(
     ]),
   });
   return { signedUrl, token: undefined, path, contentType };
+}
+
+export async function headStorageObject(
+  path: string
+): Promise<{ size: number; contentType: string | null } | null> {
+  try {
+    const client = getR2Client();
+    const res = await client.send(
+      new HeadObjectCommand({ Bucket: getStorageBucket(), Key: path })
+    );
+    return {
+      size: typeof res.ContentLength === "number" ? res.ContentLength : 0,
+      contentType: res.ContentType || null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export type UploadVerification =
+  | { ok: true; size: number; contentType: string | null }
+  | { ok: false; status: number; error: string; code: string };
+
+/**
+ * Completion-time enforcement for signed uploads: the object must exist, be
+ * non-empty, within the size cap, and carry an audio content type. Oversize
+ * or non-audio objects are deleted so they can't be registered later or
+ * linger as storage cost. Returns the ACTUAL size — never trust the
+ * client-reported size/duration.
+ */
+export async function verifyUploadedObject(
+  path: string,
+  opts: { maxBytes: number; label: string }
+): Promise<UploadVerification> {
+  const head = await headStorageObject(path);
+  if (!head) {
+    return {
+      ok: false,
+      status: 400,
+      code: "STORAGE_OBJECT_MISSING",
+      error: `File did not arrive in storage after upload. Retry the ${opts.label} upload.`,
+    };
+  }
+  if (head.size <= 0) {
+    await deleteStorageObject(path).catch(() => undefined);
+    return {
+      ok: false,
+      status: 400,
+      code: "STORAGE_OBJECT_EMPTY",
+      error: `Uploaded ${opts.label} file is empty. Retry the upload.`,
+    };
+  }
+  if (head.size > opts.maxBytes) {
+    await deleteStorageObject(path).catch(() => undefined);
+    return {
+      ok: false,
+      status: 413,
+      code: "UPLOAD_TOO_LARGE",
+      error: `${opts.label} file is too large (max ${Math.round(opts.maxBytes / (1024 * 1024))}MB).`,
+    };
+  }
+  if (head.contentType && !isAudioContentType(head.contentType)) {
+    await deleteStorageObject(path).catch(() => undefined);
+    return {
+      ok: false,
+      status: 400,
+      code: "UPLOAD_NOT_AUDIO",
+      error: `Uploaded ${opts.label} file is not an audio file.`,
+    };
+  }
+  return { ok: true, size: head.size, contentType: head.contentType };
 }
 
 export async function downloadStorageObject(path: string): Promise<Buffer> {

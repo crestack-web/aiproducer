@@ -1,5 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { safeNextPath } from "@/lib/return-path";
 
 type CookieToSet = {
   name: string;
@@ -29,8 +30,8 @@ export async function middleware(request: NextRequest) {
     forward.search = "";
     forward.searchParams.set("code", authCode);
     const next = request.nextUrl.searchParams.get("next");
-    if (next && next.startsWith("/") && !next.startsWith("//")) {
-      forward.searchParams.set("next", next);
+    if (next) {
+      forward.searchParams.set("next", safeNextPath(next));
     }
     return NextResponse.redirect(forward);
   }
@@ -92,23 +93,29 @@ export async function middleware(request: NextRequest) {
   if (isProtected && !user && !path.startsWith("/api/")) {
     const redirect = request.nextUrl.clone();
     redirect.pathname = "/auth";
+    // Preserve the full deep link incl. query (session invite ?token=…);
+    // pathname-only dropped it and logged-out invitees landed token-less.
+    const next = safeNextPath(`${path}${request.nextUrl.search}`);
+    redirect.search = "";
     redirect.searchParams.set("mode", "login");
-    redirect.searchParams.set("next", path);
+    redirect.searchParams.set("next", next);
     return NextResponse.redirect(redirect);
   }
 
   // Never intercept /auth/callback — it must run code exchange with the OAuth ?code=
   if (isAuthPage && user && !path.startsWith("/auth/callback")) {
-    const redirect = request.nextUrl.clone();
-    redirect.pathname = "/app";
-    redirect.search = "";
+    const next = safeNextPath(request.nextUrl.searchParams.get("next"));
+    const redirect = new URL(next, request.nextUrl.origin);
     return NextResponse.redirect(redirect);
   }
 
   if (isOnboarding && !user) {
     const redirect = request.nextUrl.clone();
     redirect.pathname = "/auth";
+    const next = safeNextPath(request.nextUrl.searchParams.get("next"), "/onboarding");
+    redirect.search = "";
     redirect.searchParams.set("mode", "signup");
+    redirect.searchParams.set("next", next);
     return NextResponse.redirect(redirect);
   }
 
@@ -125,16 +132,16 @@ export async function middleware(request: NextRequest) {
           (profile as { onboarding_completed_at?: string | null }).onboarding_completed_at
       );
       if (isOnboarding && done) {
-        const redirect = request.nextUrl.clone();
-        redirect.pathname = "/app";
-        redirect.search = "";
-        return NextResponse.redirect(redirect);
+        const next = safeNextPath(request.nextUrl.searchParams.get("next"));
+        return NextResponse.redirect(new URL(next, request.nextUrl.origin));
       }
       // Only force onboarding on top-level /app (not deep studio/console/admin links)
       if (path === "/app" && !done) {
         const redirect = request.nextUrl.clone();
         redirect.pathname = "/onboarding";
         redirect.search = "";
+        const next = safeNextPath(`/app${request.nextUrl.search}`);
+        if (next !== "/app") redirect.searchParams.set("next", next);
         return NextResponse.redirect(redirect);
       }
     } catch {

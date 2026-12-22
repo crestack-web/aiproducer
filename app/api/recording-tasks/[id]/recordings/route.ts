@@ -7,8 +7,13 @@ import { isWavBuffer, ensureStereoWavForRoex } from "@/lib/audio/wav";
 import { convertBufferToWav } from "@/lib/audio/convert-to-wav";
 import { detectAudioFormat } from "@/lib/audio/roex-assets";
 import {
+  MAX_RECORDING_UPLOAD_BYTES,
+  clampDurationMs,
+  clampPlacementMs,
   createSignedDownloadUrl,
   createSignedUploadUrl,
+  isAudioContentType,
+  parseDeclaredUploadSize,
   recordingPath,
   uploadBuffer,
 } from "@/lib/storage";
@@ -349,6 +354,14 @@ export async function POST(req: Request, ctx: Ctx) {
         );
       }
     }
+    // Cap before buffering the whole body in memory. Legit clients send
+    // multipart only for small takes (<= ~3.2MB) and signed PUT above that.
+    if (file.size > 25 * 1024 * 1024) {
+      return NextResponse.json(
+        { error: "Recording file too large for direct upload. Use signed upload." },
+        { status: 413 }
+      );
+    }
     const buf = Buffer.from(await file.arrayBuffer());
     if (!buf.length) {
       return NextResponse.json({ error: "Empty audio file" }, { status: 400 });
@@ -414,12 +427,12 @@ export async function POST(req: Request, ctx: Ctx) {
       );
     }
 
-    const durationMs = Number(form.get("duration_ms") || 0) || null;
-    const recordingOffsetMs = Number(form.get("recording_offset_ms") || 0) || 0;
+    const durationMs = clampDurationMs(form.get("duration_ms"));
+    const recordingOffsetMs = clampPlacementMs(form.get("recording_offset_ms"));
     const clientPlacement = Number(form.get("placement_start_ms") || NaN);
     const placementStartMs = Number.isFinite(clientPlacement)
-      ? Math.max(0, Math.round(clientPlacement))
-      : Math.max(0, Math.round(ctxData.timeline_start_ms + recordingOffsetMs));
+      ? clampPlacementMs(clientPlacement)
+      : clampPlacementMs(ctxData.timeline_start_ms + recordingOffsetMs);
     // timeline_start_ms column remains canonical SECTION start (task.start_ms).
     // placement_start_ms / recording_offset_ms live in metadata for produce/review.
     const alignment = assessDurationAlignment(durationMs, ctxData.expected_ms);
@@ -561,6 +574,7 @@ export async function POST(req: Request, ctx: Ctx) {
 
   let duration_ms: number | undefined;
   let content_type = "audio/webm";
+  let declaredSize: number | null = null;
   let clientPlacementMs: number | undefined;
   let clientOffsetMs = 0;
   let jsonClientClipId: string | null = null;
@@ -569,13 +583,16 @@ export async function POST(req: Request, ctx: Ctx) {
     const json = await req.json();
     jsonClientClipId = readClientClipId(json?.client_clip_id);
     jsonSplitParentId = readOptionalId(json?.split_parent_recording_id);
-    duration_ms = typeof json.duration_ms === "number" ? json.duration_ms : undefined;
-    if (typeof json.content_type === "string") content_type = json.content_type;
+    duration_ms = clampDurationMs(json.duration_ms) ?? undefined;
+    if (typeof json.content_type === "string" && isAudioContentType(json.content_type)) {
+      content_type = json.content_type;
+    }
+    declaredSize = parseDeclaredUploadSize(json.size ?? json.content_length);
     if (typeof json.placement_start_ms === "number" && Number.isFinite(json.placement_start_ms)) {
-      clientPlacementMs = Math.max(0, Math.round(json.placement_start_ms));
+      clientPlacementMs = clampPlacementMs(json.placement_start_ms);
     }
     if (typeof json.recording_offset_ms === "number" && Number.isFinite(json.recording_offset_ms)) {
-      clientOffsetMs = Math.round(json.recording_offset_ms);
+      clientOffsetMs = clampPlacementMs(json.recording_offset_ms);
     }
   } catch {
     /* empty body ok */
@@ -602,12 +619,26 @@ export async function POST(req: Request, ctx: Ctx) {
     sectionId: (ctxData.section?.id || task.section_id || null) as string | null,
     role: ctxData.role,
   });
+  if (declaredSize != null && declaredSize > MAX_RECORDING_UPLOAD_BYTES) {
+    return NextResponse.json(
+      {
+        error: `Recording file is too large (max ${Math.round(MAX_RECORDING_UPLOAD_BYTES / (1024 * 1024))}MB).`,
+      },
+      { status: 413 }
+    );
+  }
   const ext = content_type.includes("wav") ? "wav" : content_type.includes("mp3") ? "mp3" : "webm";
   const path = uniqueTakePath(recordingPath(user.id, task.project_id, taskId, takeNumber, ext));
 
   let signed;
   try {
-    signed = await createSignedUploadUrl(path, { contentType: content_type });
+    // Bind the exact declared size into the signature when the client sends
+    // it (fetch PUT of a Blob sends that exact Content-Length). Clients that
+    // don't declare yet still work; see report note on adding size client-side.
+    signed = await createSignedUploadUrl(path, {
+      contentType: content_type,
+      ...(declaredSize ? { contentLength: declaredSize } : {}),
+    });
   } catch (e) {
     console.error("signed upload", e);
     return NextResponse.json({ error: "Could not create upload URL" }, { status: 500 });
@@ -637,7 +668,8 @@ export async function POST(req: Request, ctx: Ctx) {
       placement_start_ms:
         clientPlacementMs != null
           ? clientPlacementMs
-          : Math.max(0, Math.round(ctxData.timeline_start_ms + clientOffsetMs)),
+          : clampPlacementMs(ctxData.timeline_start_ms + clientOffsetMs),
+      ...(declaredSize ? { declared_upload_bytes: declaredSize } : {}),
       recording_offset_ms: clientOffsetMs,
       role: ctxData.role,
       alignment,

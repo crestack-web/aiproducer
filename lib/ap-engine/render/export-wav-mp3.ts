@@ -4,8 +4,7 @@ import { writeFile, unlink } from "fs/promises";
 import { join } from "path";
 import { tmpdir } from "os";
 import { randomBytes } from "crypto";
-import { spawn } from "child_process";
-import { resolveFfmpegBin } from "@/lib/audio/convert-to-wav";
+import { FFMPEG_MAX_DURATION_SEC, resolveFfmpegBin, runFfmpeg } from "@/lib/audio/convert-to-wav";
 
 export function exportWav(pcm: PcmStereo): Buffer {
   return encodeStereoWav(pcm);
@@ -27,21 +26,27 @@ export async function wavBufferToMp3(wav: Buffer): Promise<Buffer | null> {
   const outPath = join(tmpdir(), `ap-out-${id}.mp3`);
   try {
     await writeFile(inPath, wav);
-    await new Promise<void>((resolve, reject) => {
-      const proc = spawn(
-        bin,
-        ["-y", "-i", inPath, "-codec:a", "libmp3lame", "-b:a", "320k", "-ar", "44100", outPath],
-        { stdio: ["ignore", "ignore", "pipe"] }
-      );
-      let err = "";
-      proc.stderr?.on("data", (d) => {
-        err += String(d);
-      });
-      proc.on("error", reject);
-      proc.on("close", (code) =>
-        code === 0 ? resolve() : reject(new Error(err.slice(-400) || `ffmpeg ${code}`))
-      );
-    });
+    await runFfmpeg(
+      bin,
+      [
+        "-nostdin",
+        "-protocol_whitelist",
+        "file",
+        "-i",
+        inPath,
+        "-t",
+        String(FFMPEG_MAX_DURATION_SEC),
+        "-vn",
+        "-codec:a",
+        "libmp3lame",
+        "-b:a",
+        "320k",
+        "-ar",
+        "44100",
+        outPath,
+      ],
+      { timeoutMs: 180_000 }
+    );
     const { readFile } = await import("fs/promises");
     const mp3 = await readFile(outPath);
     return mp3.length > 0 ? mp3 : null;

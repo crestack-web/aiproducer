@@ -6,6 +6,7 @@ import {
   passwordResetEmailHtml,
   sendResendEmail,
 } from "@/lib/email/resend";
+import { authRateLimit } from "@/lib/rate-limit";
 
 const Body = z.object({
   email: z.string().email().max(320),
@@ -30,6 +31,17 @@ export async function POST(req: Request) {
   }
 
   const email = parsed.data.email.trim().toLowerCase();
+  const limit = authRateLimit(req, "forgot-password", email, {
+    ipLimit: 10,
+    emailLimit: 3,
+  });
+  if (limit.limited) {
+    // Same generic response, just no mail sent — no enumeration signal.
+    return NextResponse.json({
+      ok: true,
+      message: "If that email is registered, you’ll get a reset link shortly.",
+    });
+  }
   const origin = getAppOrigin(req);
   const redirectTo = `${origin}/auth?mode=update-password`;
 

@@ -2,6 +2,7 @@ import { createServiceClient } from "@/lib/supabase/server";
 import { after } from "next/server";
 import { spendCredits, grantCredits } from "@/lib/credits/wallet";
 import { beatPath, uploadBuffer } from "@/lib/storage";
+import { fetchWithTimeout, PROVIDER_DOWNLOAD_TIMEOUT_MS } from "@/lib/fetch-timeout";
 import { buildInstrumentalPrompt } from "./provider";
 import type { MusicGenerationProvider } from "./provider";
 import { MockMusicProvider } from "./mock-provider";
@@ -27,6 +28,7 @@ import {
   isPaidBeatSubscriber,
   FREE_BEAT_GEN_COUNT,
   BEAT_CREDIT_COST,
+  getBeatGenQuota,
 } from "./beat-quota";
 
 export function getMusicGenerationMode(): "mock" | "provider" {
@@ -233,6 +235,185 @@ async function refundBeatCharge(opts: {
   }
 }
 
+/**
+ * Refund a job's beat debit, verified against the ledger (never trusting
+ * amounts on the job row). Idempotent via refundBeatCharge's ledger key.
+ */
+async function refundVerifiedBeatDebit(job: {
+  id: string;
+  user_id: string;
+  idempotency_key?: string | null;
+  input_data?: unknown;
+}): Promise<void> {
+  const supabase = createServiceClient();
+  const input =
+    job.input_data && typeof job.input_data === "object"
+      ? (job.input_data as Record<string, unknown>)
+      : {};
+  const chargeKey =
+    typeof input.charge_key === "string" && input.charge_key
+      ? input.charge_key
+      : job.idempotency_key
+        ? `beat-charge:${job.idempotency_key}`
+        : null;
+  if (!chargeKey) return;
+  const { data: debit, error: debitError } = await supabase
+    .from("credit_ledger")
+    .select("amount")
+    .eq("user_id", job.user_id)
+    .eq("idempotency_key", chargeKey)
+    .maybeSingle();
+  if (debitError) throw debitError;
+  if (debit && Number(debit.amount) < 0) {
+    await refundBeatCharge({
+      userId: job.user_id,
+      chargeKey,
+      amount: -Number(debit.amount),
+      reference: job.id,
+      note: "Refund for failed beat generation",
+    });
+  }
+}
+
+const NON_TERMINAL_JOB_STATUSES = [
+  "CREATED",
+  "SUBMITTING",
+  "GENERATING",
+  "DOWNLOADING",
+  "PROCESSING",
+];
+
+function staleJobCutoffIso(): string {
+  const minutes = Math.max(
+    5,
+    Math.floor(Number(process.env.MUSIC_JOB_STALE_MINUTES)) || 20
+  );
+  return new Date(Date.now() - minutes * 60_000).toISOString();
+}
+
+/**
+ * Reap stuck music-generation jobs: non-terminal rows older than
+ * MUSIC_JOB_STALE_MINUTES (default 20 — well past the 300s route limit and
+ * provider poll deadlines) whose process died mid-flight. They are marked
+ * FAILED with a conditional update (only the reaper that wins the
+ * transition refunds), and any verified credit debit is refunded
+ * idempotently. Bounded per call; hooked into enqueue + job polling so it
+ * actually runs without a cron. There is no updated_at column, so age is
+ * measured from created_at — a job still legitimately generating after the
+ * threshold would have exceeded every provider deadline anyway.
+ */
+export async function reapStaleMusicJobs(opts?: {
+  userId?: string;
+  limit?: number;
+}): Promise<{ reaped: number }> {
+  const supabase = createServiceClient();
+  const cutoff = staleJobCutoffIso();
+  let query = supabase
+    .from("music_generation_jobs")
+    .select("id, user_id, status, idempotency_key, input_data, created_at")
+    .in("status", NON_TERMINAL_JOB_STATUSES)
+    .lt("created_at", cutoff)
+    .order("created_at", { ascending: true })
+    .limit(Math.max(1, Math.min(25, opts?.limit ?? 5)));
+  if (opts?.userId) query = query.eq("user_id", opts.userId);
+  const { data: stale, error } = await query;
+  if (error) {
+    console.warn("[music-gen] stale job reap skipped", error.message);
+    return { reaped: 0 };
+  }
+  let reaped = 0;
+  for (const job of stale || []) {
+    const { data: claimed } = await supabase
+      .from("music_generation_jobs")
+      .update({
+        status: "FAILED",
+        error_type: "TIMEOUT",
+        error_message: publicErrorMessage("TIMEOUT"),
+        progress: 100,
+        stage: "reaped_stale",
+        completed_at: new Date().toISOString(),
+      })
+      .eq("id", job.id)
+      .in("status", NON_TERMINAL_JOB_STATUSES)
+      .lt("created_at", cutoff)
+      .select("id")
+      .maybeSingle();
+    if (!claimed) continue;
+    reaped += 1;
+    logJob({ event: "reaped_stale", generationJobId: job.id, wasStatus: job.status });
+    try {
+      await refundVerifiedBeatDebit(job);
+    } catch (refundError) {
+      console.error("[music-gen] stale job refund needs reconciliation", job.id, refundError);
+    }
+  }
+  return { reaped };
+}
+
+/**
+ * Variant B cost gate. B used to enqueue with skipQuotaCheck and no charge,
+ * doubling provider cost on every beat. Policy (least product-breaking):
+ *  - Paid-plan users: B included (daily caps still apply below).
+ *  - Free users: B only while the free allowance covers BOTH beats — B's
+ *    completed row counts against the free limit like any beat, so the
+ *    dual option consumes two free generations, not one.
+ *  - Credit-paid primary: B is skipped. The user paid credits for one beat;
+ *    silently charging double, or giving a second paid generation free,
+ *    are both wrong. (AP_VARIANT_B_ENABLED=0 disables B entirely.)
+ * Throws LIMIT_EXCEEDED/VARIANT_B_SKIPPED, which the generate-beat route
+ * already treats as a non-fatal "no variant" outcome.
+ */
+async function assertVariantBAllowed(
+  req: MusicGenerationRequest,
+  idem: string
+): Promise<void> {
+  const skip = (reason: string) => {
+    throw new MusicGenerationError("LIMIT_EXCEEDED", reason, {
+      details: { code: "VARIANT_B_SKIPPED", canBillable: false, canSubscribe: false },
+    });
+  };
+  if ((process.env.AP_VARIANT_B_ENABLED || "").trim() === "0") {
+    skip("Variant B disabled");
+  }
+  const supabase = createServiceClient();
+  const parentId = idem.startsWith("beat-b:") ? idem.slice("beat-b:".length) : null;
+  if (parentId) {
+    const { data: parent } = await supabase
+      .from("music_generation_jobs")
+      .select("input_data")
+      .eq("id", parentId)
+      .eq("user_id", req.userId)
+      .maybeSingle();
+    const parentInput =
+      parent?.input_data && typeof parent.input_data === "object"
+        ? (parent.input_data as Record<string, unknown>)
+        : {};
+    if (parentInput.billable_generation === true) {
+      skip("Variant B is not included on a credit-paid beat");
+    }
+  }
+  if (await isPaidBeatSubscriber(req.userId)) return;
+  const snap = await getBeatGenQuota(req.userId);
+  const { data: inFlight, error } = await supabase
+    .from("music_generation_jobs")
+    .select("id, input_data")
+    .eq("user_id", req.userId)
+    .in("status", NON_TERMINAL_JOB_STATUSES)
+    .limit(20);
+  if (error) skip("Variant B quota check unavailable");
+  const inFlightPrimary = (inFlight || []).filter((j) => {
+    const input =
+      j.input_data && typeof j.input_data === "object"
+        ? (j.input_data as Record<string, unknown>)
+        : {};
+    return !(Number(input.variant_index) > 0);
+  }).length;
+  // Primary (in-flight) + B must both fit in the free allowance.
+  if (snap.usedSuccessful + inFlightPrimary >= snap.freeLimit) {
+    skip("Variant B would exceed the free beat allowance");
+  }
+}
+
 export async function enqueueMusicGeneration(
   req: MusicGenerationRequest
 ): Promise<{ jobId: string; status: MusicJobStatus; deduped?: boolean }> {
@@ -246,6 +427,10 @@ export async function enqueueMusicGeneration(
   // attempt still dedupe on the job idempotency key.
   const attemptToken = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const chargeKey = `beat-charge:${idem}:${attemptToken}`;
+
+  // Opportunistic reaper: clear this user's stuck jobs (and refund verified
+  // debits) so a dead job cannot block quota/in-flight checks forever.
+  await reapStaleMusicJobs({ userId: req.userId, limit: 5 }).catch(() => undefined);
 
   const { data: existing } = await supabase
     .from("music_generation_jobs")
@@ -279,7 +464,8 @@ export async function enqueueMusicGeneration(
 
   // New generation only — successful COMPLETED jobs consume quota; failures do not
   const requestedSec = Math.round(req.durationSec || DEFAULT_FULL_BEAT_SEC);
-  // Variant B of a dual generate shares the parent action's quota (see generate-beat).
+  // Variant B is cost-gated (see assertVariantBAllowed), not quota-free.
+  if (req.skipQuotaCheck) await assertVariantBAllowed(req, idem);
   const quotaSnap = req.skipQuotaCheck
     ? ({
         allowed: true,
@@ -544,18 +730,34 @@ export async function tickMusicGenerationJob(jobId: string) {
   if (!job) throw new MusicGenerationError("NOT_FOUND", "Job not found");
   if (["COMPLETED", "FAILED", "CANCELLED"].includes(job.status)) return job;
 
+  // Resume path: add-instrument / around-vocal jobs already hold a paid
+  // Mureka task ID (submitted by their routes). Claim GENERATING ->
+  // SUBMITTING atomically and poll that task; never submit a new one.
+  const isResume =
+    (job.kind === "add_instrument" || job.kind === "around_vocal") &&
+    job.provider === "mureka" &&
+    typeof job.provider_prediction_id === "string" &&
+    job.provider_prediction_id.length > 0 &&
+    job.status === "GENERATING";
+
   // Only one worker/poll may submit a billable provider request for this job.
   const { data: claimed, error: claimError } = await supabase
     .from("music_generation_jobs")
-    .update({ status: "SUBMITTING", progress: 10, stage: "submit" })
+    .update({
+      status: "SUBMITTING",
+      progress: 10,
+      stage: isResume ? "resume" : "submit",
+    })
     .eq("id", jobId)
-    .eq("status", "CREATED")
+    .eq("status", isResume ? "GENERATING" : "CREATED")
     .select("id")
     .maybeSingle();
   if (claimError) throw claimError;
   if (!claimed) return job;
 
-  const provider = getMusicProvider();
+  const provider: MusicGenerationProvider = isResume
+    ? new MurekaMusicProvider()
+    : getMusicProvider();
   const started = Date.now();
 
   try {
@@ -579,6 +781,21 @@ export async function tickMusicGenerationJob(jobId: string) {
       durationSec: job.duration_sec,
       kind: job.kind as GenerationKind,
       instrumentalOnly: true,
+      providerOptions: isResume
+        ? { resumeTaskId: job.provider_prediction_id }
+        : undefined,
+      // Persist the provider task ID before polling so a dead process
+      // leaves a resumable handle instead of an orphaned paid task.
+      onSubmitted: async (providerPredictionId: string, model?: string) => {
+        await supabase
+          .from("music_generation_jobs")
+          .update({
+            provider_prediction_id: providerPredictionId,
+            ...(model ? { provider_model: model } : {}),
+            stage: "poll",
+          })
+          .eq("id", jobId);
+      },
     };
 
     await supabase.from("music_generation_jobs").update({ status: "GENERATING", progress: 30, stage: "generate" }).eq("id", jobId);
@@ -590,15 +807,24 @@ export async function tickMusicGenerationJob(jobId: string) {
       } catch (genErr) {
         const errType =
           genErr instanceof MusicGenerationError ? genErr.errorType : "PROVIDER_ERROR";
+        // Fallback only on clearly pre-acceptance failures. TIMEOUT /
+        // PROVIDER_ERROR on a sync generation may already be billed
+        // (uncertainDelivery) — falling through would double-bill. A
+        // resumed task must never fall back to a fresh submission either.
+        const errDetails =
+          genErr instanceof MusicGenerationError
+            ? ((genErr.details || {}) as Record<string, unknown>)
+            : {};
         const isFallbackable =
+          !isResume &&
           genErr instanceof MusicGenerationError &&
+          errDetails.uncertainDelivery !== true &&
           (errType === "AUTHENTICATION_ERROR" ||
             errType === "NOT_CONFIGURED" ||
             errType === "BILLING_REQUIRED" ||
             errType === "MODEL_UNAVAILABLE" ||
             errType === "RATE_LIMITED" ||
-            errType === "PROVIDER_ERROR" ||
-            errType === "TIMEOUT");
+            errDetails.preSubmission === true);
         console.warn("[music-gen] primary generate failed", {
           provider: provider.name,
           errorType: errType,
@@ -781,7 +1007,7 @@ export async function tickMusicGenerationJob(jobId: string) {
       for (const [stemName, stemUrl] of Object.entries(stemUrlsRaw as Record<string, unknown>)) {
         if (typeof stemUrl !== "string" || !stemUrl.startsWith("http")) continue;
         try {
-          const sRes = await fetch(stemUrl, { redirect: "follow" });
+          const sRes = await fetchWithTimeout(stemUrl, { redirect: "follow" }, PROVIDER_DOWNLOAD_TIMEOUT_MS);
           if (!sRes.ok) {
             console.warn("[music-gen] stem download failed", stemName, sRes.status);
             continue;
@@ -899,7 +1125,11 @@ export async function tickMusicGenerationJob(jobId: string) {
     // Add-instrument / AI layers: also create a recording_task track so Producer View can show them
     if (job.kind === "add_instrument") {
       const meta = (job.metadata || {}) as Record<string, unknown>;
-      const instrument = String(meta.instrument || "custom");
+      const inputMeta =
+        job.input_data && typeof job.input_data === "object"
+          ? (job.input_data as Record<string, unknown>)
+          : {};
+      const instrument = String(meta.instrument || inputMeta.instrument || "custom");
       const typeMap: Record<string, string> = {
         drums: "drums",
         bass: "bass",
@@ -1043,32 +1273,14 @@ export async function tickMusicGenerationJob(jobId: string) {
         : {};
     const jobIsVariant = Number(jobInput.variant_index) > 0;
     try {
-      const chargeKey =
-        typeof jobInput.charge_key === "string" && jobInput.charge_key
-          ? jobInput.charge_key
-          : `beat-charge:${job.idempotency_key}`;
-      const { data: debit, error: debitError } = await supabase
-        .from("credit_ledger")
-        .select("amount")
-        .eq("user_id", job.user_id)
-        .eq("idempotency_key", chargeKey)
-        .maybeSingle();
-      if (debitError) throw debitError;
-      if (debit && Number(debit.amount) < 0) {
-        await refundBeatCharge({
-          userId: job.user_id,
-          chargeKey,
-          amount: -Number(debit.amount),
-          reference: jobId,
-          note: "Refund for failed beat generation",
-        });
-      }
+      await refundVerifiedBeatDebit(job);
     } catch (refundError) {
       console.error("[music-gen] failed beat refund needs reconciliation", jobId, refundError);
     }
     // Variant B shares the parent action: its failure must not fail the project
-    // (the primary beat may already be ready or still generating).
-    if (!jobIsVariant) {
+    // (the primary beat may already be ready or still generating). Likewise an
+    // add-instrument / around-vocal layer failure must not fail the song.
+    if (!jobIsVariant && job.kind !== "add_instrument" && job.kind !== "around_vocal") {
       await supabase.from("projects").update({ status: "failed" }).eq("id", job.project_id);
     }
     throw err;
@@ -1076,6 +1288,7 @@ export async function tickMusicGenerationJob(jobId: string) {
 }
 
 export async function getMusicGenerationJob(jobId: string, userId: string) {
+  await reapStaleMusicJobs({ userId, limit: 5 }).catch(() => undefined);
   const supabase = createServiceClient();
   const { data: job } = await supabase
     .from("music_generation_jobs")

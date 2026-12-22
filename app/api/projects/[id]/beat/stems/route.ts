@@ -147,7 +147,7 @@ export async function GET(req: Request, ctx: Ctx) {
     if (!path) continue;
     let listenUrl: string | null = null;
     try {
-      listenUrl = await createSignedDownloadUrl(path, 3600);
+      listenUrl = await createSignedDownloadUrl(path, 900);
     } catch (e) {
       console.warn("[beat/stems] sign", name, e);
     }

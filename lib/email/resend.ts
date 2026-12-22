@@ -27,11 +27,22 @@ export function getAppOrigin(req?: Request): string {
   const fromEnv =
     process.env.NEXT_PUBLIC_APP_URL?.trim() ||
     process.env.NEXT_PUBLIC_SITE_URL?.trim();
-  if (fromEnv) return fromEnv.replace(/\/$/, "");
+  if (fromEnv && /^https?:\/\//i.test(fromEnv)) {
+    return fromEnv.replace(/\/$/, "");
+  }
+  // Never build email links from forwarded-host/host headers in production:
+  // an attacker who can set those headers gets confirmation/reset CTAs
+  // pointing at their host. Set NEXT_PUBLIC_APP_URL in prod; the canonical
+  // domain is the fallback. Header-derived origins are dev-only, and only
+  // for localhost.
+  if (process.env.NODE_ENV === "production") {
+    return "https://apstudio.site";
+  }
   if (req) {
-    const host = req.headers.get("x-forwarded-host") || req.headers.get("host");
-    const proto = req.headers.get("x-forwarded-proto") || "https";
-    if (host) return `${proto}://${host}`.replace(/\/$/, "");
+    const host = req.headers.get("host");
+    if (host && /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host)) {
+      return `http://${host}`;
+    }
   }
   return "http://localhost:3000";
 }

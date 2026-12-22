@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 import { getSupabaseUrl, getSupabaseAnonKey } from "@/lib/supabase/env";
+import { safeNextPath } from "@/lib/return-path";
 
 type CookieToSet = {
   name: string;
@@ -45,8 +46,7 @@ async function hasCompletedOnboarding(
 }
 
 function safePath(next: string | null): string {
-  if (!next || !next.startsWith("/") || next.startsWith("//")) return "/app";
-  return next;
+  return safeNextPath(next);
 }
 
 /**
@@ -110,7 +110,11 @@ export async function GET(request: Request) {
   if (user) {
     const done = await hasCompletedOnboarding(supabase, user.id);
     if (!done) {
-      destPath = "/onboarding";
+      // Carry the deep link (e.g. session invite) through onboarding.
+      destPath =
+        requestedNext === "/app" || requestedNext.startsWith("/onboarding")
+          ? "/onboarding"
+          : `/onboarding?next=${encodeURIComponent(requestedNext)}`;
     } else if (requestedNext.startsWith("/onboarding")) {
       destPath = "/app";
     } else {

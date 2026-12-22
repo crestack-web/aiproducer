@@ -76,6 +76,12 @@ export type MusicGenerationRequest = {
   referenceAudioUrl?: string;
   idempotencyKey?: string;
   providerOptions?: Record<string, unknown>;
+  /**
+   * Called by async providers as soon as the provider accepts the task,
+   * BEFORE polling, so the task ID is persisted on the job row. Without
+   * this, a process death mid-poll orphans a paid task with no handle.
+   */
+  onSubmitted?: (providerPredictionId: string, model?: string) => Promise<void>;
 };
 
 export type MusicGenerationPlan = {

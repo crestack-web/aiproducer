@@ -4,6 +4,7 @@ export {
   enqueueMusicGeneration,
   tickMusicGenerationJob,
   getMusicGenerationJob,
+  reapStaleMusicJobs,
   createMusicGenerationPlan,
   getMusicGenerationMode,
   getMusicProvider,

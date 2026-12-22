@@ -89,10 +89,9 @@ export async function POST(
   const major = usdToChargeMajor(usd, currency);
   const returnPath = safeAppReturnPath(body.returnPath);
 
-  const origin =
-    req.headers.get("origin") ||
-    process.env.NEXT_PUBLIC_APP_URL ||
-    "https://apstudio.site";
+  // Fixed configured origin only — never reflect the request Origin header
+  // into a payment redirect (phishing / open-redirect via crafted origin).
+  const origin = process.env.NEXT_PUBLIC_APP_URL || "https://apstudio.site";
 
   // Unique reference Whop will echo on verify
   const reference = `ap_${plan}_${projectId.replace(/-/g, "").slice(0, 12)}_${Date.now()}`;

@@ -83,6 +83,7 @@ export function ProjectSamplesPanel({ projectId }: { projectId: string }) {
         mode: "sign",
         filename: file.name,
         contentType: file.type || "audio/wav",
+        size: file.size,
       }),
     });
     const sign = await signRes.json().catch(() => ({}));

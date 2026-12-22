@@ -6,6 +6,7 @@ import type {
   ProviderSubmitResult,
 } from "./types";
 import { MusicGenerationError } from "./types";
+import { fetchWithTimeout, PROVIDER_DOWNLOAD_TIMEOUT_MS, PROVIDER_POLL_TIMEOUT_MS, PROVIDER_SUBMIT_TIMEOUT_MS } from "@/lib/fetch-timeout";
 
 const BASE = "https://api.replicate.com/v1";
 const DEFAULT_VERSION =
@@ -104,7 +105,7 @@ export class ReplicateMusicProvider implements MusicGenerationProvider {
   }
 
   async checkAvailability(): Promise<void> {
-    const res = await fetch(`${BASE}/account`, { headers: headers() });
+    const res = await fetchWithTimeout(`${BASE}/account`, { headers: headers() }, PROVIDER_POLL_TIMEOUT_MS);
     if (!res.ok) throw classifyHttpError(res.status, await readErrorBody(res));
   }
 
@@ -128,11 +129,11 @@ export class ReplicateMusicProvider implements MusicGenerationProvider {
       body.webhook = process.env.REPLICATE_WEBHOOK_URL;
       body.webhook_events_filter = ["completed"];
     }
-    const res = await fetch(`${BASE}/predictions`, {
-      method: "POST",
-      headers: headers(),
-      body: JSON.stringify(body),
-    });
+    const res = await fetchWithTimeout(
+      `${BASE}/predictions`,
+      { method: "POST", headers: headers(), body: JSON.stringify(body) },
+      PROVIDER_SUBMIT_TIMEOUT_MS
+    );
     if (!res.ok) throw classifyHttpError(res.status, await readErrorBody(res));
     const json = (await res.json()) as { id?: string; status?: string };
     if (!json.id) {
@@ -148,7 +149,11 @@ export class ReplicateMusicProvider implements MusicGenerationProvider {
   }
 
   async pollPrediction(providerPredictionId: string): Promise<ProviderPollResult> {
-    const res = await fetch(`${BASE}/predictions/${providerPredictionId}`, { headers: headers() });
+    const res = await fetchWithTimeout(
+      `${BASE}/predictions/${providerPredictionId}`,
+      { headers: headers() },
+      PROVIDER_POLL_TIMEOUT_MS
+    );
     if (!res.ok) throw classifyHttpError(res.status, await readErrorBody(res));
     const json = (await res.json()) as {
       status: string;
@@ -178,7 +183,7 @@ export class ReplicateMusicProvider implements MusicGenerationProvider {
   }
 
   async downloadOutput(outputUrl: string) {
-    const res = await fetch(outputUrl);
+    const res = await fetchWithTimeout(outputUrl, {}, PROVIDER_DOWNLOAD_TIMEOUT_MS);
     if (!res.ok) {
       throw new MusicGenerationError("DOWNLOAD_ERROR", "Failed to download generated audio", {
         provider: "replicate",
@@ -199,11 +204,22 @@ export class ReplicateMusicProvider implements MusicGenerationProvider {
 
   async generate(req: MusicGenerationRequest & { prompt: string }): Promise<ProviderGenerateResult> {
     const submitted = await this.submitPrediction(req);
+    await req.onSubmitted?.(submitted.providerPredictionId, submitted.model).catch(
+      () => undefined
+    );
     let poll = await this.pollPrediction(submitted.providerPredictionId);
+    let pollErrors = 0;
     for (let i = 0; i < 60; i++) {
       if (poll.status === "succeeded" || poll.status === "failed" || poll.status === "canceled") break;
       await new Promise((r) => setTimeout(r, i < 5 ? 2000 : 3000));
-      poll = await this.pollPrediction(submitted.providerPredictionId);
+      try {
+        poll = await this.pollPrediction(submitted.providerPredictionId);
+        pollErrors = 0;
+      } catch (pollErr) {
+        // One transient poll failure must not abandon a paid prediction.
+        pollErrors += 1;
+        if (pollErrors >= 3) throw pollErr;
+      }
     }
     if (poll.status !== "succeeded" || !poll.outputUrl) {
       if (poll.error) {

@@ -5,6 +5,7 @@ import type {
   MixResult,
   MixTrackInput,
 } from "@/lib/audio/types";
+import { fetchWithTimeout, PROVIDER_DOWNLOAD_TIMEOUT_MS } from "@/lib/fetch-timeout";
 import { assertRoexPreviewOnly, getRoexEnv, isRoexFullAllowed } from "@/lib/env";
 
 const BASE = "https://tonn.roexaudio.com";
@@ -63,7 +64,7 @@ export class RoExMixProvider implements AudioMixProvider {
   readonly name = "roex";
 
   async uploadStem(body: Buffer, filename: string, contentType: string): Promise<{ readableUrl: string }> {
-    const up = await fetch(`${BASE}/upload`, {
+    const up = await fetchWithTimeout(`${BASE}/upload`, {
       method: "POST",
       headers: headers(),
       body: JSON.stringify({ filename, contentType }),
@@ -78,11 +79,11 @@ export class RoExMixProvider implements AudioMixProvider {
     if (json.error || !json.signed_url || !json.readable_url) {
       throw new Error(json.message || "RoEx upload response missing URLs");
     }
-    const put = await fetch(json.signed_url, {
+    const put = await fetchWithTimeout(json.signed_url, {
       method: "PUT",
       headers: { "Content-Type": contentType },
       body: new Uint8Array(body),
-    });
+    }, PROVIDER_DOWNLOAD_TIMEOUT_MS);
     if (!put.ok) throw new Error(`RoEx signed PUT failed: ${put.status}`);
     return { readableUrl: json.readable_url };
   }
@@ -103,7 +104,7 @@ export class RoExMixProvider implements AudioMixProvider {
       panPreference: t.panPreference,
       reverbPreference: t.reverbPreference,
     }));
-    const res = await fetch(`${BASE}/mixpreview`, {
+    const res = await fetchWithTimeout(`${BASE}/mixpreview`, {
       method: "POST",
       headers: headers(),
       body: JSON.stringify({
@@ -127,7 +128,7 @@ export class RoExMixProvider implements AudioMixProvider {
   }
 
   async retrieveMix(providerTaskId: string): Promise<MixResult> {
-    const res = await fetch(`${BASE}/retrievepreviewmix`, {
+    const res = await fetchWithTimeout(`${BASE}/retrievepreviewmix`, {
       method: "POST",
       headers: headers(),
       body: JSON.stringify({
@@ -157,7 +158,7 @@ export class RoExMixProvider implements AudioMixProvider {
   }
 
   async analyzeMix(audioUrl: string, opts: { musicalStyle: string; isMaster: boolean }): Promise<MixAnalysis> {
-    const res = await fetch(`${BASE}/mixanalysis`, {
+    const res = await fetchWithTimeout(`${BASE}/mixanalysis`, {
       method: "POST",
       headers: headers(),
       body: JSON.stringify({
@@ -194,7 +195,7 @@ export class RoExMixProvider implements AudioMixProvider {
       throw new Error("ROEX_FULL_PRODUCTION_DISABLED_IN_TEST");
     }
 
-    const res = await fetch(`${BASE}/masteringpreview`, {
+    const res = await fetchWithTimeout(`${BASE}/masteringpreview`, {
       method: "POST",
       headers: headers(),
       body: JSON.stringify({
@@ -217,7 +218,7 @@ export class RoExMixProvider implements AudioMixProvider {
   }
 
   async retrieveMaster(providerTaskId: string): Promise<MasterResult> {
-    const res = await fetch(`${BASE}/retrievepreviewmaster`, {
+    const res = await fetchWithTimeout(`${BASE}/retrievepreviewmaster`, {
       method: "POST",
       headers: headers(),
       body: JSON.stringify({ masteringData: { masteringTaskId: providerTaskId } }),

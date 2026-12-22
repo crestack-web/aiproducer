@@ -1,3 +1,4 @@
+import { fetchWithTimeout } from "@/lib/fetch-timeout";
 /** ElevenLabs text-to-speech for producer melody / section guides. */
 
 const BASE = "https://api.elevenlabs.io";
@@ -24,7 +25,7 @@ export async function synthesizeSpeech(
   const clean = text.replace(/\s+/g, " ").trim().slice(0, 900);
   if (!clean) throw new Error("Empty guide text");
 
-  const res = await fetch(`${BASE}/v1/text-to-speech/${voiceId()}?output_format=mp3_44100_128`, {
+  const res = await fetchWithTimeout(`${BASE}/v1/text-to-speech/${voiceId()}?output_format=mp3_44100_128`, {
     method: "POST",
     headers: {
       "xi-api-key": apiKey(),

@@ -1,11 +1,16 @@
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import {
+  MAX_BEAT_UPLOAD_BYTES,
+  clampDurationMs,
   createSignedDownloadUrl,
   createSignedUploadUrl,
   customBeatPath,
   downloadStorageObject,
+  isAudioContentType,
+  parseDeclaredUploadSize,
   uploadBuffer,
+  verifyUploadedObject,
 } from "@/lib/storage";
 import { createServiceClient } from "@/lib/supabase/server";
 import { analyzeWavArrayBuffer } from "@/lib/audio/beat-detect";
@@ -130,11 +135,25 @@ export async function POST(req: Request, ctx: Ctx) {
 
     if (mode === "sign") {
       const filename = String(body.filename || "custom-beat.wav");
-      const fileType = String(body.contentType || "audio/wav");
-      const ext = audioExt(fileType, filename);
+      const declaredType = String(body.contentType || "audio/wav");
+      const ext = audioExt(declaredType, filename);
+      // Only audio content types may be signed into storage.
+      const fileType = isAudioContentType(declaredType)
+        ? declaredType
+        : `audio/${ext === "mp3" ? "mpeg" : ext}`;
+      const declaredSize = parseDeclaredUploadSize(body.size ?? body.contentLength);
+      if (declaredSize != null && declaredSize > MAX_BEAT_UPLOAD_BYTES) {
+        return NextResponse.json(
+          { error: `Beat file is too large (max ${Math.round(MAX_BEAT_UPLOAD_BYTES / (1024 * 1024))}MB).` },
+          { status: 413 }
+        );
+      }
       const path = customBeatPath(user.id, projectId, ext);
       try {
-        const signed = await createSignedUploadUrl(path, { contentType: fileType });
+        const signed = await createSignedUploadUrl(path, {
+          contentType: fileType,
+          ...(declaredSize ? { contentLength: declaredSize } : {}),
+        });
         return NextResponse.json({
           path: signed.path,
           signedUrl: signed.signedUrl,
@@ -157,9 +176,23 @@ export async function POST(req: Request, ctx: Ctx) {
 
     if (mode === "complete") {
       let path = String(body.path || "");
-      if (!path.startsWith(`users/${user.id}/projects/${projectId}/`)) {
+      if (!path.startsWith(`users/${user.id}/projects/${projectId}/beats/`) || path.includes("..")) {
         return NextResponse.json({ error: "Invalid path" }, { status: 400 });
       }
+
+      // Verify what actually landed in R2 before downloading/converting it:
+      // exists, non-empty, within cap, audio type. Oversize is deleted.
+      const verified = await verifyUploadedObject(path, {
+        maxBytes: MAX_BEAT_UPLOAD_BYTES,
+        label: "Beat",
+      });
+      if (!verified.ok) {
+        return NextResponse.json(
+          { error: verified.error, code: verified.code },
+          { status: verified.status }
+        );
+      }
+      const actualSize = verified.size;
 
       // Convert signed-upload MP3/etc to stereo WAV when possible
       let registeredContentType = String(body.contentType || "audio/wav");
@@ -188,7 +221,7 @@ export async function POST(req: Request, ctx: Ctx) {
       }
 
       // Prefer client-measured analysis; fall back to server WAV parse if needed
-      let durationMs: number | null = Number(body.duration_ms) || null;
+      let durationMs: number | null = clampDurationMs(body.duration_ms);
       let bpm =
         Number(body.bpm || body.tempo || project.tempo || 90) || 90;
       let confidence: number | null = Number(body.bpm_confidence);
@@ -223,7 +256,7 @@ export async function POST(req: Request, ctx: Ctx) {
         path,
         filename: String(body.filename || "custom-beat"),
         contentType: registeredContentType,
-        size: Number(body.size) || null,
+        size: actualSize,
         bpm,
         genre: String(body.genre || project.genre || "R&B"),
         mood: String(body.mood || project.mood || "Emotional"),
@@ -371,8 +404,8 @@ async function registerBeat(input: {
   const service = createServiceClient();
 
   const bpm = Math.max(40, Math.min(240, Math.round(Number(input.bpm) || 90)));
-  const durationMs =
-    input.durationMs && input.durationMs > 500 ? Math.round(input.durationMs) : null;
+  const clamped = clampDurationMs(input.durationMs);
+  const durationMs = clamped && clamped > 500 ? clamped : null;
 
   const beatRow: Record<string, unknown> = {
     project_id: input.projectId,

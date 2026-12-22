@@ -84,10 +84,7 @@ export async function POST(req: Request, ctx: Ctx) {
   const currency = resolveChargeCurrency(req);
   const major = usdToChargeMajor(usd, currency);
 
-  const origin =
-    req.headers.get("origin") ||
-    process.env.NEXT_PUBLIC_APP_URL ||
-    "https://apstudio.site";
+  const origin = process.env.NEXT_PUBLIC_APP_URL || "https://apstudio.site";
 
   const reference = `ap_beat_${projectId.replace(/-/g, "").slice(0, 12)}_${Date.now()}`;
 

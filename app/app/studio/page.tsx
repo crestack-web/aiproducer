@@ -475,7 +475,7 @@ function StudioPageInner() {
     const signRes = await fetch(`/api/projects/${projectId}/beat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode: "sign", filename: file.name, contentType }),
+      body: JSON.stringify({ mode: "sign", filename: file.name, contentType, size: file.size }),
     });
 
     if (!signRes.ok) {

@@ -386,7 +386,7 @@ function classifyHttpError(status: number, body: string): MusicGenerationError {
     return new MusicGenerationError("PROVIDER_ERROR", `Lyria blocked the prompt for safety (HTTP ${status})`, {
       provider: "lyria",
       retryable: false,
-      details: { ...details, reason: "safety_blocked" },
+      details: { ...details, reason: "safety_blocked", preSubmission: true },
     });
   }
   if (status === 402 || /insufficient\s+credits|payment\s+required|billing/.test(lower)) {
@@ -446,13 +446,14 @@ async function postJson(
     if (e instanceof Error && e.name === "AbortError") {
       throw new MusicGenerationError("TIMEOUT", `Lyria generation timed out after ${timeoutMs()}ms`, {
         provider: "lyria",
-        retryable: true,
+        retryable: false,
+        details: { uncertainDelivery: true },
       });
     }
     throw new MusicGenerationError(
       "PROVIDER_ERROR",
       `Network error reaching OpenRouter: ${e instanceof Error ? e.message : String(e)}`,
-      { provider: "lyria", retryable: true }
+      { provider: "lyria", retryable: false, details: { uncertainDelivery: true } }
     );
   } finally {
     clearTimeout(timer);
