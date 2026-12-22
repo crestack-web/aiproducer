@@ -1,6 +1,7 @@
 /**
- * Checks that the beat generation model can produce stems, and that stem
- * download is gated to subscribed (paid plan) users.
+ * Stem production is Daydream-only. The Gemini (Lyria) model we use does
+ * not produce stems; the stems API and panel still gate downloads to
+ * subscribed (paid plan) users when stems exist.
  * Run: node scripts/test-beat-stems.mjs
  */
 import fs from "fs";
@@ -26,8 +27,15 @@ const elevenlabs = read("lib/music-generation/elevenlabs-provider.ts");
 const service = read("lib/music-generation/service.ts");
 const stemsRoute = read("app/api/projects/[id]/beat/stems/route.ts");
 const panel = read("components/beat-stems-panel.tsx");
+const serviceSrc = read("lib/music-generation/service.ts");
 
-// 1) The Daydream model can produce stems: take.stems -> stemUrls metadata.
+// The "gemini" model alias is the Lyria provider (Google Lyria 3 via OpenRouter).
+assert(
+  serviceSrc.includes('if (name === "lyria" || name === "gemini") return new LyriaMusicProvider();'),
+  "gemini is an alias for the Lyria provider"
+);
+
+// 1) Only the Daydream provider produces stems: take.stems -> stemUrls metadata.
 assert(daydream.includes("stems_ready?: boolean;"), "Daydream take type has stems_ready");
 assert(
   daydream.includes('stems?: Partial<Record<"drums" | "bass" | "guitar" | "keys" | "other", string>>;'),
