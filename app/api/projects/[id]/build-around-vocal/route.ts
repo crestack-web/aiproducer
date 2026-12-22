@@ -10,6 +10,7 @@ import { murekaSubmitAroundVocal } from "@/lib/music-generation/mureka-provider"
 import { buildInstrumentalPrompt } from "@/lib/music-generation/producer-spec";
 import { isMurekaConfigured } from "@/lib/music-generation/mureka-client";
 import { createSignedDownloadUrl } from "@/lib/storage";
+import { assertDailyProviderCap } from "@/lib/provider-spend-guard";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -43,7 +44,17 @@ export async function POST(req: Request, ctx: Ctx) {
     const recordingPath = typeof body.recording_path === "string" ? body.recording_path : null;
     const recordingId = typeof body.recording_id === "string" ? body.recording_id : null;
 
-    let audioPath = recordingPath;
+    // A client-supplied path is only honored inside this user's own project
+    // prefix. Previously any storage path was signed, downloaded, and sent
+    // to the provider — another artist's vocal included.
+    let audioPath: string | null = null;
+    if (recordingPath) {
+      const prefix = `users/${user.id}/projects/${projectId}/`;
+      if (!recordingPath.startsWith(prefix) || recordingPath.includes("..")) {
+        return NextResponse.json({ error: "Recording not found" }, { status: 404 });
+      }
+      audioPath = recordingPath;
+    }
     if (!audioPath && recordingId) {
       const { data: rec } = await service
         .from("recordings")
@@ -60,6 +71,35 @@ export async function POST(req: Request, ctx: Ctx) {
         { error: "Provide recording_id or recording_path of your vocal take." },
         { status: 400 }
       );
+    }
+
+    // Idempotency: one active around_vocal job per project
+    const { data: existing } = await service
+      .from("music_generation_jobs")
+      .select("id, status")
+      .eq("project_id", projectId)
+      .eq("kind", "around_vocal")
+      .in("status", ["CREATED", "SUBMITTING", "GENERATING", "DOWNLOADING", "PROCESSING"])
+      .maybeSingle();
+    if (existing) {
+      return NextResponse.json({
+        jobId: existing.id,
+        status: existing.status,
+        deduped: true,
+        message: "A Build Around My Vocal job is already running for this song.",
+      });
+    }
+
+    // Cost guard: this paid provider call sits outside beat quota/credits.
+    const cap = await assertDailyProviderCap(service, {
+      userId: user.id,
+      kind: "around_vocal",
+      envName: "AP_AROUND_VOCAL_DAILY_CAP",
+      defaultCap: 5,
+      label: "Build Around My Vocal",
+    });
+    if (!cap.ok) {
+      return NextResponse.json({ error: cap.error }, { status: cap.status });
     }
 
     // Load vocal bytes via signed URL
@@ -85,45 +125,21 @@ export async function POST(req: Request, ctx: Ctx) {
       commercial: true,
     });
 
-    // Idempotency: one active around_vocal job per project
-    const { data: existing } = await service
-      .from("music_generation_jobs")
-      .select("id, status")
-      .eq("project_id", projectId)
-      .eq("kind", "around_vocal")
-      .in("status", ["CREATED", "SUBMITTING", "GENERATING", "DOWNLOADING", "PROCESSING"])
-      .maybeSingle();
-    if (existing) {
-      return NextResponse.json({
-        jobId: existing.id,
-        status: existing.status,
-        deduped: true,
-        message: "A Build Around My Vocal job is already running for this song.",
-      });
-    }
-
-    const submitted = await murekaSubmitAroundVocal({
-      vocalBuffer,
-      filename: "vocal.mp3",
-      prompt,
-    });
-
+    // Record the attempt BEFORE submitting: the daily cap counts job rows,
+    // and a billed provider task must never be orphaned by an insert failure.
     const { data: job, error } = await service
       .from("music_generation_jobs")
       .insert({
         project_id: projectId,
         user_id: user.id,
-        status: "GENERATING",
+        status: "SUBMITTING",
         kind: "around_vocal",
         provider: "mureka",
-        provider_prediction_id: submitted.providerPredictionId,
-        provider_model: submitted.model,
         prompt,
         genre: project.genre,
         mood: project.mood,
         bpm: project.tempo ? Number(project.tempo) : null,
-        metadata: {
-          ...submitted.metadata,
+        input_data: {
           source_recording_path: audioPath,
           source_recording_id: recordingId,
         },
@@ -135,6 +151,42 @@ export async function POST(req: Request, ctx: Ctx) {
       console.error("[build-around-vocal] insert failed", error);
       return NextResponse.json({ error: "Could not create generation job" }, { status: 500 });
     }
+
+    let submitted;
+    try {
+      submitted = await murekaSubmitAroundVocal({
+        vocalBuffer,
+        filename: "vocal.mp3",
+        prompt,
+      });
+    } catch (e) {
+      await service
+        .from("music_generation_jobs")
+        .update({ status: "FAILED", error_message: "provider submit failed" })
+        .eq("id", job.id);
+      throw e;
+    }
+
+    const { error: upErr } = await service
+      .from("music_generation_jobs")
+      .update({
+        status: "GENERATING",
+        provider_prediction_id: submitted.providerPredictionId,
+        provider_model: submitted.model,
+        input_data: {
+          ...submitted.metadata,
+          source_recording_path: audioPath,
+          source_recording_id: recordingId,
+        },
+      })
+      .eq("id", job.id);
+    if (upErr) {
+      console.error("[build-around-vocal] could not record provider task", upErr.message, {
+        jobId: job.id,
+        providerPredictionId: submitted.providerPredictionId,
+      });
+    }
+    job.status = "GENERATING";
 
     return NextResponse.json({
       jobId: job.id,

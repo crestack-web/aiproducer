@@ -99,7 +99,7 @@ export async function GET(_req: Request, ctx: Ctx) {
   let master_url: string | null = null;
   if (master?.audio_path && isStoragePath(master.audio_path)) {
     try {
-      master_url = await createSignedDownloadUrl(master.audio_path, 3600);
+      master_url = await createSignedDownloadUrl(master.audio_path, 900);
     } catch {
       master_url = null;
     }
@@ -140,10 +140,31 @@ export async function GET(_req: Request, ctx: Ctx) {
     }
   }
 
+  // Clients only need readiness signals, not storage keys: replace path/url
+  // values in job output and the master row with a truthy placeholder so
+  // collaborators/viewers don't receive downloadable locations.
+  const sanitize = (value: unknown): unknown => {
+    if (!value || typeof value !== "object") return value;
+    if (Array.isArray(value)) return value.map(sanitize);
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (/(^|_)(path|url|key)$/i.test(k) && typeof v === "string" && v) {
+        out[k] = "ready";
+      } else {
+        out[k] = sanitize(v);
+      }
+    }
+    return out;
+  };
+
   return NextResponse.json({
     project: { ...project, status: statusOut },
-    jobs: jobs ?? [],
-    master,
+    jobs: (jobs ?? []).map((j) => ({
+      ...j,
+      provider_task_id: undefined,
+      output_data: sanitize(j.output_data),
+    })),
+    master: master ? sanitize(master) : master,
     master_url,
     recording_count: recordingCount ?? 0,
     session_task_count: sessionTaskCount,

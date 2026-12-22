@@ -1,12 +1,17 @@
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import {
+  MAX_SAMPLE_UPLOAD_BYTES,
+  clampDurationMs,
+  clampPlacementMs,
   createSignedDownloadUrl,
   createSignedUploadUrl,
+  isAudioContentType,
+  parseDeclaredUploadSize,
   samplePath,
   uploadBuffer,
   deleteStorageObject,
-  storageObjectExists,
+  verifyUploadedObject,
 } from "@/lib/storage";
 import { createServiceClient } from "@/lib/supabase/server";
 import { randomUUID } from "crypto";
@@ -108,12 +113,26 @@ export async function POST(req: Request, ctx: Ctx) {
 
     if (mode === "sign") {
       const filename = String(body.filename || "sample.wav");
-      const fileType = String(body.contentType || "audio/wav");
+      const declaredType = String(body.contentType || "audio/wav");
       const sampleId = randomUUID();
-      const ext = audioExt(fileType, filename);
+      const ext = audioExt(declaredType, filename);
+      const fileType = isAudioContentType(declaredType)
+        ? declaredType
+        : `audio/${ext === "mp3" ? "mpeg" : ext}`;
+      const declaredSize = parseDeclaredUploadSize(body.size ?? body.contentLength);
+      if (declaredSize != null && declaredSize > MAX_SAMPLE_UPLOAD_BYTES) {
+        return NextResponse.json(
+          { error: `Sample file is too large (max ${Math.round(MAX_SAMPLE_UPLOAD_BYTES / (1024 * 1024))}MB).` },
+          { status: 413 }
+        );
+      }
       const path = samplePath(user.id, projectId, sampleId, ext);
       try {
-        const signed = await createSignedUploadUrl(path, { upsert: true, contentType: fileType });
+        const signed = await createSignedUploadUrl(path, {
+          upsert: true,
+          contentType: fileType,
+          ...(declaredSize ? { contentLength: declaredSize } : {}),
+        });
         return NextResponse.json({
           sample_id: sampleId,
           path: signed.path,
@@ -137,7 +156,7 @@ export async function POST(req: Request, ctx: Ctx) {
     if (mode === "complete") {
       const sampleId = String(body.sample_id || randomUUID());
       const path = String(body.path || "");
-      if (!path.startsWith(`users/${user.id}/projects/${projectId}/samples/`)) {
+      if (!path.startsWith(`users/${user.id}/projects/${projectId}/samples/`) || path.includes("..")) {
         return NextResponse.json({ error: "Invalid sample path" }, { status: 400 });
       }
       const kind = String(body.kind || "loop");
@@ -146,33 +165,32 @@ export async function POST(req: Request, ctx: Ctx) {
       }
       const title = body.title ? String(body.title) : null;
       const filename = body.filename ? String(body.filename) : "sample";
-      const durationMs = Number(body.duration_ms) || null;
+      const durationMs = clampDurationMs(body.duration_ms);
       const startMs =
         body.start_ms != null && Number.isFinite(Number(body.start_ms))
-          ? Math.round(Number(body.start_ms))
+          ? clampPlacementMs(body.start_ms)
+          : null;
+      const endMsRaw =
+        body.end_ms != null && Number.isFinite(Number(body.end_ms))
+          ? clampPlacementMs(body.end_ms)
           : null;
       const endMs =
-        body.end_ms != null && Number.isFinite(Number(body.end_ms))
-          ? Math.round(Number(body.end_ms))
-          : null;
+        endMsRaw != null && startMs != null && endMsRaw < startMs ? startMs : endMsRaw;
       const includeInProduce = body.include_in_produce !== false;
 
-      // Verify object actually landed in R2
-      try {
-        const found = await storageObjectExists(path);
-        if (!found) {
-          return NextResponse.json(
-            {
-              error:
-                "File did not arrive in storage after upload. Retry the upload or check R2 configuration.",
-              code: "STORAGE_OBJECT_MISSING",
-            },
-            { status: 400 }
-          );
-        }
-      } catch (verifyErr) {
-        console.warn("sample complete verify", verifyErr);
+      // Verify what actually landed in R2: exists, non-empty, within cap,
+      // audio type. Oversize/non-audio objects are deleted, not registered.
+      const verified = await verifyUploadedObject(path, {
+        maxBytes: MAX_SAMPLE_UPLOAD_BYTES,
+        label: "Sample",
+      });
+      if (!verified.ok) {
+        return NextResponse.json(
+          { error: verified.error, code: verified.code },
+          { status: verified.status }
+        );
       }
+      const actualSize = verified.size;
 
       const row = {
         id: sampleId,
@@ -188,7 +206,7 @@ export async function POST(req: Request, ctx: Ctx) {
         include_in_produce: includeInProduce,
         metadata: {
           content_type: body.contentType || null,
-          size: body.size != null ? Number(body.size) : null,
+          size: actualSize,
           upload: "signed",
         },
       };
@@ -217,7 +235,7 @@ export async function POST(req: Request, ctx: Ctx) {
             duration_ms: durationMs,
             metadata: {
               content_type: body.contentType || null,
-              size: body.size != null ? Number(body.size) : null,
+              size: actualSize,
               upload: "signed",
               start_ms: startMs,
               end_ms: endMs,
@@ -307,9 +325,15 @@ export async function POST(req: Request, ctx: Ctx) {
     return NextResponse.json({ error: "Invalid sample kind" }, { status: 400 });
   }
 
-  const durationMs = Number(form.get("duration_ms") || 0) || null;
-  const startMs = parseOptionalMs(form.get("start_ms"));
-  const endMs = parseOptionalMs(form.get("end_ms"));
+  const durationMs = clampDurationMs(form.get("duration_ms"));
+  const startMsRaw = parseOptionalMs(form.get("start_ms"));
+  const endMsRaw = parseOptionalMs(form.get("end_ms"));
+  const startMs = startMsRaw != null ? clampPlacementMs(startMsRaw) : null;
+  const endMsClamped = endMsRaw != null ? clampPlacementMs(endMsRaw) : null;
+  const endMs =
+    endMsClamped != null && startMs != null && endMsClamped < startMs
+      ? startMs
+      : endMsClamped;
   const titleRaw = form.get("title");
   const title = typeof titleRaw === "string" && titleRaw.trim() ? titleRaw.trim() : null;
   const filename =

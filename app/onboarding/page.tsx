@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { STUDIO_LOGO_URL } from "@/lib/brand";
 import { ApLoader } from "@/components/loading-states";
+import { safeNextPath } from "@/lib/return-path";
 
 const ROLES = [
   { value: "singer", label: "Singer / songwriter", desc: "Melodies, hooks, full vocal performances" },
@@ -61,6 +62,12 @@ function errMsg(e: unknown): string {
   return "Could not save profile";
 }
 
+/** Deep link to return to after onboarding (e.g. a session invite), if any. */
+function onboardingNext(): string {
+  if (typeof window === "undefined") return "/app";
+  return safeNextPath(new URLSearchParams(window.location.search).get("next"));
+}
+
 export default function OnboardingPage() {
   const router = useRouter();
   const [step, setStep] = useState(0);
@@ -82,7 +89,7 @@ export default function OnboardingPage() {
           data: { user },
         } = await supabase.auth.getUser();
         if (!user) {
-          if (!cancelled) router.replace("/auth?mode=login&next=/app");
+          if (!cancelled) router.replace(`/auth?mode=login&next=${encodeURIComponent(onboardingNext())}`);
           return;
         }
         const { data: profile } = await supabase
@@ -95,7 +102,7 @@ export default function OnboardingPage() {
             ?.onboarding_completed_at
         );
         if (done && !cancelled) {
-          router.replace("/app");
+          router.replace(onboardingNext());
           return;
         }
       } catch {
@@ -152,7 +159,7 @@ export default function OnboardingPage() {
         experience_level: level,
         onboarding_completed_at: new Date().toISOString(),
       });
-      router.push("/app");
+      router.push(onboardingNext());
       router.refresh();
     } catch (e) {
       setError(errMsg(e));
@@ -174,7 +181,7 @@ export default function OnboardingPage() {
           onboarding_completed_at: new Date().toISOString(),
         });
       }
-      router.push("/app");
+      router.push(onboardingNext());
     } catch (e) {
       setError(errMsg(e));
     } finally {

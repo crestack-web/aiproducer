@@ -10,6 +10,7 @@ import { MusicGenerationError, publicErrorMessage } from "@/lib/music-generation
 import { murekaSubmitAddInstrument } from "@/lib/music-generation/mureka-provider";
 import { buildAddInstrumentPrompt } from "@/lib/music-generation/producer-spec";
 import { isMurekaConfigured } from "@/lib/music-generation/mureka-client";
+import { assertDailyProviderCap } from "@/lib/provider-spend-guard";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -68,6 +69,18 @@ export async function POST(req: Request, ctx: Ctx) {
       });
     }
 
+    // Cost guard: this paid provider call sits outside beat quota/credits.
+    const cap = await assertDailyProviderCap(service, {
+      userId: user.id,
+      kind: "add_instrument",
+      envName: "AP_ADD_INSTRUMENT_DAILY_CAP",
+      defaultCap: 10,
+      label: "Add Instrument",
+    });
+    if (!cap.ok) {
+      return NextResponse.json({ error: cap.error }, { status: cap.status });
+    }
+
     const prompt = buildAddInstrumentPrompt(instrument, {
       genre: project.genre,
       mood: project.mood,
@@ -77,26 +90,21 @@ export async function POST(req: Request, ctx: Ctx) {
       commercial: true,
     });
 
-    const submitted = await murekaSubmitAddInstrument({
-      prompt,
-      trackType: "instrument",
-    });
-
+    // Record the attempt BEFORE submitting: the daily cap counts job rows,
+    // and a billed provider task must never be orphaned by an insert failure.
     const { data: job, error } = await service
       .from("music_generation_jobs")
       .insert({
         project_id: projectId,
         user_id: user.id,
-        status: "GENERATING",
+        status: "SUBMITTING",
         kind: "add_instrument",
         provider: "mureka",
-        provider_prediction_id: submitted.providerPredictionId,
-        provider_model: submitted.model,
         prompt,
         genre: project.genre,
         mood: project.mood,
         bpm: project.tempo ? Number(project.tempo) : null,
-        metadata: { ...submitted.metadata, instrument },
+        input_data: { instrument },
       })
       .select("id, status")
       .single();
@@ -105,6 +113,37 @@ export async function POST(req: Request, ctx: Ctx) {
       console.error("[add-instrument] insert failed", error);
       return NextResponse.json({ error: "Could not create generation job" }, { status: 500 });
     }
+
+    let submitted;
+    try {
+      submitted = await murekaSubmitAddInstrument({
+        prompt,
+        trackType: "instrument",
+      });
+    } catch (e) {
+      await service
+        .from("music_generation_jobs")
+        .update({ status: "FAILED", error_message: "provider submit failed" })
+        .eq("id", job.id);
+      throw e;
+    }
+
+    const { error: upErr } = await service
+      .from("music_generation_jobs")
+      .update({
+        status: "GENERATING",
+        provider_prediction_id: submitted.providerPredictionId,
+        provider_model: submitted.model,
+        input_data: { ...submitted.metadata, instrument },
+      })
+      .eq("id", job.id);
+    if (upErr) {
+      console.error("[add-instrument] could not record provider task", upErr.message, {
+        jobId: job.id,
+        providerPredictionId: submitted.providerPredictionId,
+      });
+    }
+    job.status = "GENERATING";
 
     return NextResponse.json({
       jobId: job.id,

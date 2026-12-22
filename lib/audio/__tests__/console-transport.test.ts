@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import {
   isTrackAudible,
   getCaptureLatencyCompMs,
@@ -12,8 +13,8 @@ describe("isTrackAudible", () => {
       soloed: new Set(),
       gainDb: new Map(),
     };
-    expect(isTrackAudible("a", mixer)).toBe(false);
-    expect(isTrackAudible("b", mixer)).toBe(true);
+    assert.equal(isTrackAudible("a", mixer), false);
+    assert.equal(isTrackAudible("b", mixer), true);
   });
 
   it("supports multi-solo", () => {
@@ -22,9 +23,9 @@ describe("isTrackAudible", () => {
       soloed: new Set(["lead", "harmony"]),
       gainDb: new Map(),
     };
-    expect(isTrackAudible("lead", mixer)).toBe(true);
-    expect(isTrackAudible("harmony", mixer)).toBe(true);
-    expect(isTrackAudible("beat", mixer)).toBe(false);
+    assert.equal(isTrackAudible("lead", mixer), true);
+    assert.equal(isTrackAudible("harmony", mixer), true);
+    assert.equal(isTrackAudible("beat", mixer), false);
   });
 
   it("empty solo means all unmuted audible", () => {
@@ -33,14 +34,14 @@ describe("isTrackAudible", () => {
       soloed: new Set(),
       gainDb: new Map(),
     };
-    expect(isTrackAudible("y", mixer)).toBe(true);
+    assert.equal(isTrackAudible("y", mixer), true);
   });
 });
 
 describe("getCaptureLatencyCompMs", () => {
   it("returns a non-negative compensation within a sane range", () => {
     const ms = getCaptureLatencyCompMs();
-    expect(ms).toBeGreaterThanOrEqual(0);
-    expect(ms).toBeLessThanOrEqual(250);
+    assert.ok(ms >= 0);
+    assert.ok(ms <= 250);
   });
 });

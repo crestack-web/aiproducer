@@ -6,7 +6,7 @@ import { fulfillWhopPayment, whopFindPaidPayment, whopGetPayment, type WhopPayme
 /** Whop sends the buyer here after checkout. We re-read the payment from Whop before unlocking. */
 export async function GET(req: Request) {
   const url = new URL(req.url);
-  const origin = process.env.NEXT_PUBLIC_APP_URL || `${url.protocol}//${url.host}`;
+  const origin = process.env.NEXT_PUBLIC_APP_URL || "https://apstudio.site";
   const projectId = url.searchParams.get("project_id") || "";
   const paymentId = url.searchParams.get("payment_id") || url.searchParams.get("receipt_id") || "";
   // Where the buyer started checkout (e.g. the Console); falls back to the Studio page

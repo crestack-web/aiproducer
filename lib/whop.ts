@@ -126,9 +126,32 @@ export async function fulfillWhopPayment(
   reason?: string;
 }> {
   const metaIn = (payment.metadata || {}) as Record<string, unknown>;
-  const projectId = String(metaIn.project_id || hint.projectId || "");
+  // Fail closed on binding: fulfillment requires the server-created checkout
+  // metadata (project + user + plan + amount) read back from Whop. A caller
+  // hint alone must never unlock a project, and a missing field is a reject,
+  // not a default. (Previously plan defaulted to "session", amount/mismatch
+  // checks only fired when several fields were all present, and the hinted
+  // project could be unlocked by an unrelated paid payment.)
+  const projectId = String(metaIn.project_id || "");
   if (!projectId) return { ok: false, reason: "no_project" };
+  if (hint.projectId && hint.projectId !== projectId) {
+    return { ok: false, projectId, reason: "mismatch" };
+  }
   if (payment.status !== "paid") return { ok: false, projectId, reason: "not_paid" };
+
+  const plan = String(metaIn.plan || "");
+  if (!["session", "creator", "band", "pro", "beat"].includes(plan)) {
+    return { ok: false, projectId, reason: "unknown_plan" };
+  }
+  const expected = Number(metaIn.amount_usd);
+  const paidTotal = Number(payment.total?.amount);
+  if (!Number.isFinite(expected) || expected <= 0) {
+    return { ok: false, projectId, reason: "missing_amount" };
+  }
+  if (!Number.isFinite(paidTotal) || paidTotal + 0.001 < expected) {
+    return { ok: false, projectId, reason: "underpaid" };
+  }
+  const amountUsd = paidTotal;
 
   const service = createServiceClient();
   const { data: project } = await service
@@ -138,30 +161,42 @@ export async function fulfillWhopPayment(
     .maybeSingle();
   if (!project) return { ok: false, projectId, reason: "project_missing" };
 
+  // The checkout was created for a specific user; it must own this project.
+  if (!metaIn.user_id || String(metaIn.user_id) !== String(project.user_id)) {
+    return { ok: false, projectId, reason: "user_mismatch" };
+  }
+
   const meta = { ...((project.metadata || {}) as Record<string, unknown>) };
   const pending = (meta.whop_pending || {}) as Record<string, unknown>;
-  // The payment must belong to the checkout we opened for this project
+  // If a checkout is pending for this project, the payment must be that one:
+  // same reference, and same checkout configuration when Whop reports it.
+  if (pending.reference && metaIn.reference !== pending.reference) {
+    return { ok: false, projectId, reason: "mismatch" };
+  }
   if (
     pending.checkout_id &&
     payment.checkout_configuration_id &&
-    pending.checkout_id !== payment.checkout_configuration_id &&
-    metaIn.project_id !== projectId
+    pending.checkout_id !== payment.checkout_configuration_id
   ) {
     return { ok: false, projectId, reason: "mismatch" };
   }
-  const expected = Number(pending.amount_usd);
-  const paidTotal = Number(payment.total?.amount);
-  if (Number.isFinite(expected) && expected > 0 && Number.isFinite(paidTotal) && paidTotal + 0.001 < expected) {
+  const pendingAmount = Number(pending.amount_usd);
+  if (Number.isFinite(pendingAmount) && pendingAmount > 0 && paidTotal + 0.001 < pendingAmount) {
     return { ok: false, projectId, reason: "underpaid" };
   }
-  const amountUsd = Number.isFinite(paidTotal)
-    ? paidTotal
-    : Number.isFinite(expected) && expected > 0
-      ? expected
-      : undefined;
 
-  const plan = String(metaIn.plan || pending.plan || "session");
-  const interval = String(metaIn.interval || pending.interval || "month");
+  // Global replay guard: one payment unlocks one project, ever.
+  if (meta.whop_payment_id !== payment.id) {
+    const { data: other } = await service
+      .from("projects")
+      .select("id")
+      .eq("metadata->>whop_payment_id", payment.id)
+      .neq("id", projectId)
+      .limit(1)
+      .maybeSingle();
+    if (other) return { ok: false, projectId, reason: "payment_reused" };
+  }
+
   const beat = plan === "beat" || metaIn.beat_only === true || metaIn.beat_only === "true";
 
   if (meta.whop_payment_id === payment.id)

@@ -9,3 +9,4 @@ out
 .vercel
 supabase/.branches
 supabase/.temp
+tsconfig.tsbuildinfo

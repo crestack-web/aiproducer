@@ -13,6 +13,7 @@ import type {
 } from "./types";
 import { MusicGenerationError } from "./types";
 import type { MusicGenerationProvider } from "./provider";
+import { fetchWithTimeout, PROVIDER_DOWNLOAD_TIMEOUT_MS, PROVIDER_POLL_TIMEOUT_MS, PROVIDER_SUBMIT_TIMEOUT_MS } from "@/lib/fetch-timeout";
 
 const BASE = (process.env.DAYDREAM_API_BASE || "https://gen.daydream.live/v1").replace(
   /\/$/,
@@ -85,11 +86,11 @@ export type DaydreamStemName = (typeof DAYDREAM_STEM_NAMES)[number];
 
 
 async function createSong(body: Record<string, unknown>): Promise<DaydreamSong> {
-  const res = await fetch(`${BASE}/songs`, {
-    method: "POST",
-    headers: authHeaders(),
-    body: JSON.stringify(body),
-  });
+  const res = await fetchWithTimeout(
+    `${BASE}/songs`,
+    { method: "POST", headers: authHeaders(), body: JSON.stringify(body) },
+    PROVIDER_SUBMIT_TIMEOUT_MS
+  );
   const text = await res.text();
   let json: DaydreamSong = {};
   try {
@@ -138,10 +139,11 @@ async function createSong(body: Record<string, unknown>): Promise<DaydreamSong> 
 }
 
 async function getSong(id: string): Promise<DaydreamSong> {
-  const res = await fetch(`${BASE}/songs/${encodeURIComponent(id)}`, {
-    method: "GET",
-    headers: authHeaders(),
-  });
+  const res = await fetchWithTimeout(
+    `${BASE}/songs/${encodeURIComponent(id)}`,
+    { method: "GET", headers: authHeaders() },
+    PROVIDER_POLL_TIMEOUT_MS
+  );
   const text = await res.text();
   let json: DaydreamSong = {};
   try {
@@ -160,7 +162,7 @@ async function getSong(id: string): Promise<DaydreamSong> {
 }
 
 async function downloadUrl(url: string): Promise<Buffer> {
-  const res = await fetch(url, { redirect: "follow" });
+  const res = await fetchWithTimeout(url, { redirect: "follow" }, PROVIDER_DOWNLOAD_TIMEOUT_MS);
   if (!res.ok) {
     throw new MusicGenerationError(
       "PROVIDER_ERROR",
@@ -261,8 +263,10 @@ export class DaydreamMusicProvider implements MusicGenerationProvider {
 
     const created = await createSong(body);
     const songId = created.id!;
+    await req.onSubmitted?.(songId, "daydream_music").catch(() => undefined);
     const started = Date.now();
     let song = created;
+    let pollErrors = 0;
 
     while (song.status !== "done" && song.status !== "failed") {
       if (Date.now() - started > POLL_MAX_MS) {
@@ -273,7 +277,14 @@ export class DaydreamMusicProvider implements MusicGenerationProvider {
         });
       }
       await new Promise((r) => setTimeout(r, POLL_MS));
-      song = await getSong(songId);
+      try {
+        song = await getSong(songId);
+        pollErrors = 0;
+      } catch (pollErr) {
+        // One transient poll failure must not abandon a paid task.
+        pollErrors += 1;
+        if (pollErrors >= 3) throw pollErr;
+      }
     }
 
     if (song.status === "failed") {

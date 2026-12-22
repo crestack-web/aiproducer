@@ -18,6 +18,7 @@ import type {
   GeneratedChoirPart,
 } from "./types";
 import { resolveSectionSpecs } from "./voice-presets";
+import { fetchWithTimeout, PROVIDER_DOWNLOAD_TIMEOUT_MS, PROVIDER_POLL_TIMEOUT_MS, PROVIDER_SUBMIT_TIMEOUT_MS } from "@/lib/fetch-timeout";
 
 const BASE = "https://arpeggi.io/api/kits/v1";
 
@@ -55,11 +56,11 @@ async function createConversion(opts: {
   form.append("conversionStrength", "0.65");
   form.append("modelVolumeMix", "0.45");
 
-  const res = await fetch(`${BASE}/voice-conversions`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${opts.key}` },
-    body: form,
-  });
+  const res = await fetchWithTimeout(
+    `${BASE}/voice-conversions`,
+    { method: "POST", headers: { Authorization: `Bearer ${opts.key}` }, body: form },
+    PROVIDER_SUBMIT_TIMEOUT_MS
+  );
   const text = await res.text();
   let json: KitsJob | { message?: string; error?: string } = {} as KitsJob;
   try {
@@ -81,9 +82,11 @@ async function createConversion(opts: {
 async function pollJob(key: string, id: number, timeoutMs = 180_000): Promise<KitsJob> {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
-    const res = await fetch(`${BASE}/voice-conversions/${id}`, {
-      headers: { Authorization: `Bearer ${key}` },
-    });
+    const res = await fetchWithTimeout(
+      `${BASE}/voice-conversions/${id}`,
+      { headers: { Authorization: `Bearer ${key}` } },
+      PROVIDER_POLL_TIMEOUT_MS
+    );
     if (!res.ok) {
       await new Promise((r) => setTimeout(r, 2000));
       continue;
@@ -99,7 +102,7 @@ async function pollJob(key: string, id: number, timeoutMs = 180_000): Promise<Ki
 }
 
 async function downloadUrl(url: string): Promise<Buffer> {
-  const res = await fetch(url);
+  const res = await fetchWithTimeout(url, {}, PROVIDER_DOWNLOAD_TIMEOUT_MS);
   if (!res.ok) throw new Error(`Failed to download Kits output (${res.status})`);
   return Buffer.from(await res.arrayBuffer());
 }

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { STUDIO_LOGO_URL } from "@/lib/brand";
+import { safeNextPath } from "@/lib/return-path";
 import {
   identifyTikTokUser,
   newTikTokEventId,
@@ -173,7 +174,7 @@ const authCss = `
 export default function AuthPage() {
   const router = useRouter();
   const search = useSearchParams();
-  const next = search.get("next") || "/app";
+  const next = safeNextPath(search.get("next"));
   const modeParam = search.get("mode");
   const initialMode: Mode =
     modeParam === "signup"
@@ -231,7 +232,7 @@ export default function AuthPage() {
         const res = await fetch("/api/auth/forgot-password", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email: email.trim() }),
+          body: JSON.stringify({ email: email.trim(), next }),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -279,7 +280,7 @@ export default function AuthPage() {
               await fetch("/api/auth/send-confirm", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ email: email.trim() }),
+                body: JSON.stringify({ email: email.trim(), next }),
               });
             } catch { /* ignore */ }
           } else {
@@ -300,7 +301,7 @@ export default function AuthPage() {
       const res = await fetch("/api/auth/signup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: email.trim(), password, coupon: coupon.trim() || undefined }),
+        body: JSON.stringify({ email: email.trim(), password, coupon: coupon.trim() || undefined, next }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {

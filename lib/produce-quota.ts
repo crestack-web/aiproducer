@@ -134,8 +134,31 @@ export async function reconcileProduceRefunds(
         : {};
     const charge = input.credit_charge as ProduceCharge | undefined;
     if (!charge || typeof charge !== "object" || charge.refunded) continue;
-    const amount = Math.floor(Number(charge.amount) || 0);
-    if (amount <= 0) continue;
+    // Never trust the amount on the job row: jobs are owner-writable via RLS,
+    // so a forged credit_charge.amount would mint credits. Refund only what
+    // the ledger proves was actually debited from this user for produce.
+    const ledgerKey = typeof charge.ledger_key === "string" ? charge.ledger_key : "";
+    if (!ledgerKey) continue;
+    const { data: debit } = await service
+      .from("credit_ledger")
+      .select("amount, entry_type, user_id")
+      .eq("idempotency_key", ledgerKey)
+      .eq("user_id", userId)
+      .eq("entry_type", "produce")
+      .maybeSingle();
+    const debitAmount = Math.floor(Number(debit?.amount) || 0);
+    if (!debit || debitAmount >= 0) continue;
+    const amount = -debitAmount;
+    // One refund per debit, however it was first issued.
+    const { data: priorRefund } = await service
+      .from("credit_ledger")
+      .select("id")
+      .eq("user_id", userId)
+      .eq("entry_type", "refund")
+      .eq("metadata->>ledger_key", ledgerKey)
+      .limit(1)
+      .maybeSingle();
+    if (priorRefund) continue;
     const res = await grantCredits({
       userId,
       amount,

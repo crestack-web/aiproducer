@@ -1,3 +1,4 @@
+import { fetchWithTimeout } from "@/lib/fetch-timeout";
 const BASE = "https://api.elevenlabs.io";
 
 function apiKey(): string {
@@ -40,7 +41,7 @@ function buildPrompt(input: BeatGenInput): string {
 }
 
 async function composeMusic(prompt: string, lengthMs: number): Promise<BeatGenResult> {
-  const res = await fetch(`${BASE}/v1/music?output_format=mp3_44100_128`, {
+  const res = await fetchWithTimeout(`${BASE}/v1/music?output_format=mp3_44100_128`, {
     method: "POST",
     headers: {
       "xi-api-key": apiKey(),
@@ -53,7 +54,7 @@ async function composeMusic(prompt: string, lengthMs: number): Promise<BeatGenRe
       model_id: process.env.ELEVENLABS_MUSIC_MODEL || "music_v1",
       force_instrumental: true,
     }),
-  });
+  }, 180_000); // sync music generation: response is the audio
 
   if (res.status === 402) {
     const err = new Error("ELEVEN_MUSIC_PAID_REQUIRED") as Error & { status: number };
@@ -80,7 +81,7 @@ async function composeSfx(prompt: string, lengthMs: number): Promise<BeatGenResu
   const seconds = Math.min(Math.max(lengthMs / 1000, 0.5), 30);
   const sfxPrompt = `${prompt}. seamless loopable instrumental music bed, rhythmic, no speech, no voice`;
 
-  const res = await fetch(`${BASE}/v1/sound-generation`, {
+  const res = await fetchWithTimeout(`${BASE}/v1/sound-generation`, {
     method: "POST",
     headers: {
       "xi-api-key": apiKey(),
@@ -93,7 +94,7 @@ async function composeSfx(prompt: string, lengthMs: number): Promise<BeatGenResu
       prompt_influence: 0.4,
       loop: true,
     }),
-  });
+  }, 120_000);
 
   if (!res.ok) throw new Error(`ElevenLabs sound-generation failed: ${res.status} ${(await res.text()).slice(0, 400)}`);
 

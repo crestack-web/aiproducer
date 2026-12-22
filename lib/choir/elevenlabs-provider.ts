@@ -20,6 +20,7 @@ import type {
   GeneratedChoirPart,
 } from "./types";
 import { resolveSectionSpecs } from "./voice-presets";
+import { fetchWithTimeout } from "@/lib/fetch-timeout";
 
 const BASE =
   process.env.ELEVENLABS_API_BASE?.replace(/\/$/, "") || "https://api.elevenlabs.io";
@@ -73,28 +74,24 @@ async function speechToSpeech(opts: {
   form.append("model_id", stsModel());
 
   const url = `${BASE}/v1/speech-to-speech/${encodeURIComponent(opts.voiceId)}?output_format=mp3_44100_128`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 120_000);
-
   let res: Response;
   try {
-    res = await fetch(url, {
-      method: "POST",
-      headers: {
-        "xi-api-key": opts.key,
-        Accept: "audio/mpeg",
+    // Sync conversion: the response is the audio, so allow longer than a submit ack.
+    res = await fetchWithTimeout(
+      url,
+      {
+        method: "POST",
+        headers: { "xi-api-key": opts.key, Accept: "audio/mpeg" },
+        body: form,
       },
-      body: form,
-      signal: controller.signal,
-    });
+      120_000
+    );
   } catch (e) {
-    clearTimeout(timer);
-    if (e instanceof Error && e.name === "AbortError") {
+    if (e instanceof Error && (e.name === "AbortError" || e.name === "TimeoutError")) {
       throw new Error("ElevenLabs speech-to-speech timed out");
     }
     throw e;
   }
-  clearTimeout(timer);
 
   if (res.status === 401) {
     throw new Error("ElevenLabs rejected the API key (401)");

@@ -238,11 +238,35 @@ export class MurekaMusicProvider implements MusicGenerationProvider {
   }
 
   async generate(req: MusicGenerationRequest): Promise<ProviderGenerateResult> {
-    const submitted = await this.submitPrediction(req);
+    // Resume: a job row may already hold a paid Mureka task ID (add-instrument /
+    // around-vocal submit in their routes, or a previous tick died mid-poll).
+    // Poll that task instead of submitting — and billing — a new one.
+    const resumeId =
+      typeof req.providerOptions?.resumeTaskId === "string"
+        ? String(req.providerOptions.resumeTaskId)
+        : null;
+    const submitted = resumeId
+      ? { providerPredictionId: resumeId, status: "processing" as const, model: modelName(), metadata: { resumed: true } }
+      : await this.submitPrediction(req);
+    if (!resumeId) {
+      await req.onSubmitted?.(submitted.providerPredictionId, submitted.model).catch(
+        () => undefined
+      );
+    }
     const deadline = Date.now() + Number(process.env.MUREKA_POLL_TIMEOUT_MS || 300_000);
     let last: ProviderPollResult = { status: "processing" };
+    let pollErrors = 0;
     while (Date.now() < deadline) {
-      last = await this.pollPrediction(submitted.providerPredictionId);
+      try {
+        last = await this.pollPrediction(submitted.providerPredictionId);
+        pollErrors = 0;
+      } catch (pollErr) {
+        // One transient poll failure must not abandon a paid task.
+        pollErrors += 1;
+        if (pollErrors >= 3) throw pollErr;
+        await new Promise((r) => setTimeout(r, 4000));
+        continue;
+      }
       if (last.status === "succeeded" && last.outputUrl) {
         const fallbackUrl =
           typeof last.metadata?.fallback_url === "string" ? String(last.metadata.fallback_url) : null;

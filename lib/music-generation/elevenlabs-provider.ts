@@ -10,6 +10,7 @@ import type {
   ProviderSubmitResult,
 } from "./types";
 import { MusicGenerationError } from "./types";
+import { fetchWithTimeout, isFetchTimeoutError } from "@/lib/fetch-timeout";
 
 export const MAX_BEAT_DURATION_SEC = 240;
 
@@ -342,6 +343,24 @@ export class ElevenLabsMusicProvider implements MusicGenerationProvider {
       : `${req.prompt}. Instrumental only. No vocals. No lyrics. No singing.`;
 
     let lastErr: MusicGenerationError | null = null;
+    // Retry budget: bases x models x formats used to allow up to ~18 billable
+    // POSTs per generate with no backoff. Only clearly pre-acceptance
+    // rejections (401 region, plan-gated format 4xx, 404 model) may retry,
+    // capped here; ambiguous failures (timeout/network/5xx on a sync
+    // generation POST) stop immediately because the request may already
+    // have been accepted and billed.
+    const maxAttempts = Math.max(
+      1,
+      Math.min(10, Math.floor(Number(process.env.ELEVENLABS_MUSIC_MAX_ATTEMPTS)) || 6)
+    );
+    const timeoutMs =
+      Math.floor(Number(process.env.ELEVENLABS_MUSIC_TIMEOUT_MS)) || 180_000;
+    let attempts = 0;
+    const backoff = async () => {
+      if (attempts > 0) {
+        await new Promise((r) => setTimeout(r, Math.min(3_000, 500 * attempts)));
+      }
+    };
 
     for (const base of DEFAULT_BASES) {
       for (const model of models) {
@@ -367,27 +386,39 @@ export class ElevenLabsMusicProvider implements MusicGenerationProvider {
 
         let authFailed = false;
         for (let fi = 0; fi < formats.length; fi++) {
+          if (attempts >= maxAttempts) break;
           const format = formats[fi];
           const url = `${base}/v1/music?output_format=${encodeURIComponent(format)}`;
           let res: Response;
+          await backoff();
+          attempts += 1;
           try {
-            res = await fetch(url, {
-              method: "POST",
-              headers: {
-                "xi-api-key": key,
-                "Content-Type": "application/json",
-                Accept: "audio/*, application/json",
+            // Sync generation: the response is the audio, hence the long timeout.
+            res = await fetchWithTimeout(
+              url,
+              {
+                method: "POST",
+                headers: {
+                  "xi-api-key": key,
+                  "Content-Type": "application/json",
+                  Accept: "audio/*, application/json",
+                },
+                body: JSON.stringify(body),
               },
-              body: JSON.stringify(body),
-            });
-          } catch (netErr) {
-            lastErr = new MusicGenerationError(
-              "PROVIDER_ERROR",
-              `Network error reaching ${base}: ${netErr instanceof Error ? netErr.message : String(netErr)}`,
-              { provider: "elevenlabs", retryable: true, details: { base } }
+              timeoutMs
             );
-            // Network problem — move on to the next model/base.
-            break;
+          } catch (netErr) {
+            // Ambiguous delivery: the sync POST may have been accepted and
+            // billed. Never retry another model/base/provider from here.
+            throw new MusicGenerationError(
+              isFetchTimeoutError(netErr) ? "TIMEOUT" : "PROVIDER_ERROR",
+              `Network error reaching ${base}: ${netErr instanceof Error ? netErr.message : String(netErr)}`,
+              {
+                provider: "elevenlabs",
+                retryable: false,
+                details: { base, uncertainDelivery: true, attempts },
+              }
+            );
           }
 
           if (res.ok) {
@@ -448,17 +479,35 @@ export class ElevenLabsMusicProvider implements MusicGenerationProvider {
           );
           lastErr = classifyHttpError(res.status, errBody, base);
 
+          // Ambiguous: a 5xx on a sync generation POST may already have
+          // been accepted/billed — stop instead of re-billing elsewhere.
+          if (res.status >= 500) {
+            throw new MusicGenerationError(lastErr.errorType, lastErr.message, {
+              provider: "elevenlabs",
+              retryable: false,
+              details: { ...(lastErr.details || {}), uncertainDelivery: true, attempts },
+            });
+          }
+          // Billing / rate-limit are pre-acceptance and won't change across
+          // models or bases; surface them (service may try another provider).
+          if (res.status === 402 || res.status === 429) throw lastErr;
           // Auth on this base — try next base (region). Don't keep trying models on same base if 401.
           if (res.status === 401) {
             authFailed = true;
             break;
           }
           // Plan-gated format (WAV/PCM 44.1k needs Pro, MP3 192 needs Creator) is rejected with a
-          // 4xx — step down to the next format on the same model before trying another model.
+          // 4xx before generation — step down to the next format on the same model.
           if ((res.status === 400 || res.status === 403 || res.status === 422) && fi < formats.length - 1) {
             continue;
           }
-          // Anything else (or out of formats) — try the next model, as before.
+          // Model not found on this base — another model may exist.
+          if (res.status === 404) break;
+          // Other 4xx are validation/permission rejections; repeating the
+          // same request on another model/base only adds cost and latency.
+          if (res.status >= 400 && res.status < 500 && fi >= formats.length - 1) {
+            throw lastErr;
+          }
           break;
         }
         if (authFailed) break;

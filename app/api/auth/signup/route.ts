@@ -8,11 +8,14 @@ import {
   welcomeEmailHtml,
 } from "@/lib/email/resend";
 import { STUDIO_NAME } from "@/lib/brand";
+import { authRateLimit, rateLimitedResponse } from "@/lib/rate-limit";
+import { safeNextPath } from "@/lib/return-path";
 
 const Body = z.object({
   email: z.string().email().max(320),
   password: z.string().min(8).max(128),
   coupon: z.string().max(64).optional(),
+  next: z.string().max(2048).optional(),
 });
 
 /**
@@ -37,10 +40,13 @@ export async function POST(req: Request) {
   }
 
   const email = parsed.data.email.trim().toLowerCase();
+  // Blunt signup/email spam + enumeration loops (per-instance best-effort).
+  const limit = authRateLimit(req, "signup", email, { ipLimit: 10, emailLimit: 5 });
+  if (limit.limited) return rateLimitedResponse(limit.retryAfterSec);
   const password = parsed.data.password;
   const coupon = parsed.data.coupon?.trim().toUpperCase();
   const origin = getAppOrigin(req);
-  const redirectTo = `${origin}/auth/callback?next=/app`;
+  const redirectTo = `${origin}/auth/callback?next=${encodeURIComponent(safeNextPath(parsed.data.next))}`;
 
   const key = process.env.RESEND_API_KEY?.trim();
   if (!key) {
@@ -57,7 +63,12 @@ export async function POST(req: Request) {
     const service = createServiceClient();
 
     // Promo codes from the beat_bonus_codes table grant extra free beat generations.
+    // The bonus goes in app_metadata, NOT user_metadata: user_metadata is
+    // editable by the user themselves (auth.updateUser), so storing an
+    // entitlement there let anyone self-grant unlimited free beats.
+    // app_metadata is writable only via the service role.
     const metadata: Record<string, unknown> = { signup_source: "resend_confirm" };
+    const appMetadata: Record<string, unknown> = {};
     if (coupon) {
       const { data: codeRow } = await service
         .from("beat_bonus_codes")
@@ -65,8 +76,9 @@ export async function POST(req: Request) {
         .eq("code", coupon)
         .eq("active", true)
         .maybeSingle();
-      if (codeRow && typeof codeRow.bonus_beats === "number") {
-        metadata.free_beat_bonus = codeRow.bonus_beats;
+      if (codeRow && typeof codeRow.bonus_beats === "number" && codeRow.bonus_beats > 0) {
+        appMetadata.free_beat_bonus = Math.min(50, Math.floor(codeRow.bonus_beats));
+        appMetadata.free_beat_bonus_code = coupon;
       }
     }
 
@@ -75,11 +87,15 @@ export async function POST(req: Request) {
       password,
       email_confirm: false,
       user_metadata: metadata,
+      app_metadata: appMetadata,
     });
 
     if (createErr) {
       const msg = createErr.message || "";
       if (/already|registered|exists/i.test(msg)) {
+        // NOTE: this enumerates registered emails, but app/auth/page.tsx
+        // depends on the already_registered code to switch to login mode.
+        // Kept deliberately; the rate limit above bounds enumeration speed.
         return NextResponse.json(
           {
             error:
@@ -90,7 +106,8 @@ export async function POST(req: Request) {
         );
       }
       console.error("[signup] createUser", msg);
-      return NextResponse.json({ error: msg || "Could not create account" }, { status: 502 });
+      // Generic: raw provider errors leak account/config details.
+      return NextResponse.json({ error: "Could not create account" }, { status: 502 });
     }
 
     // Generate confirmation link — types require password for "signup", not for magiclink
@@ -175,9 +192,6 @@ export async function POST(req: Request) {
     });
   } catch (e) {
     console.error("[signup]", e);
-    return NextResponse.json(
-      { error: e instanceof Error ? e.message : "Signup failed" },
-      { status: 500 }
-    );
+    return NextResponse.json({ error: "Signup failed" }, { status: 500 });
   }
 }

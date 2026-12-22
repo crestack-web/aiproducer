@@ -1,3 +1,4 @@
+import { fetchWithTimeout, PROVIDER_DOWNLOAD_TIMEOUT_MS, PROVIDER_POLL_TIMEOUT_MS } from "@/lib/fetch-timeout";
 const BASE = "https://api.replicate.com/v1";
 
 const MUSICGEN_VERSION =
@@ -57,7 +58,7 @@ function buildPrompt(input: ReplicateBeatInput): string {
 }
 
 async function createPrediction(input: Record<string, unknown>) {
-  const res = await fetch(`${BASE}/predictions`, {
+  const res = await fetchWithTimeout(`${BASE}/predictions`, {
     method: "POST",
     headers: headers(),
     body: JSON.stringify({ version: MUSICGEN_VERSION, input }),
@@ -76,7 +77,7 @@ async function createPrediction(input: Record<string, unknown>) {
 }
 
 async function getPrediction(id: string) {
-  const res = await fetch(`${BASE}/predictions/${id}`, { headers: headers() });
+  const res = await fetchWithTimeout(`${BASE}/predictions/${id}`, { headers: headers() }, PROVIDER_POLL_TIMEOUT_MS);
   if (!res.ok) throw new Error(`Replicate poll failed (${res.status}): ${await res.text()}`);
   return (await res.json()) as {
     status: string;
@@ -125,7 +126,7 @@ export async function generateBeatWithReplicate(
     throw new Error("Replicate succeeded but returned no audio URL");
   }
 
-  const audioRes = await fetch(url);
+  const audioRes = await fetchWithTimeout(url, {}, PROVIDER_DOWNLOAD_TIMEOUT_MS);
   if (!audioRes.ok) throw new Error(`Failed to download Replicate audio: ${audioRes.status}`);
   const buffer = Buffer.from(await audioRes.arrayBuffer());
   if (buffer.length < 1000) throw new Error("Replicate audio file too small");

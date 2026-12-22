@@ -91,8 +91,30 @@ export async function listCreditLedger(
   }));
 }
 
+
+type RpcResult = {
+  ok?: boolean;
+  balance?: number;
+  already_applied?: boolean;
+  error?: string;
+};
+
+/** True when the atomic wallet RPC migration has not been applied yet. */
+function rpcMissing(error: { code?: string; message?: string } | null): boolean {
+  if (!error) return false;
+  return (
+    error.code === "PGRST202" ||
+    error.code === "42883" ||
+    /could not find the function|function .* does not exist|schema cache/i.test(
+      error.message || ""
+    )
+  );
+}
+
 /**
  * Credit a purchase once per idempotency key (payment reference).
+ * Atomic via credit_grant RPC (one transaction, wallet row locked);
+ * falls back to the legacy path only until that migration is applied.
  */
 export async function grantCredits(opts: {
   userId: string;
@@ -107,14 +129,42 @@ export async function grantCredits(opts: {
   if (!opts.userId || amount <= 0) return { ok: false, error: "invalid_grant" };
 
   const service = createServiceClient();
+  const rpc = await service.rpc("credit_grant", {
+    p_user_id: opts.userId,
+    p_amount: amount,
+    p_idempotency_key: opts.idempotencyKey,
+    p_entry_type: opts.entryType || "purchase",
+    p_reference: opts.reference || null,
+    p_note: opts.note || null,
+    p_metadata: opts.metadata || {},
+  });
+  if (!rpc.error) {
+    const r = (rpc.data || {}) as RpcResult;
+    return {
+      ok: true,
+      balance: Number(r.balance) || 0,
+      alreadyApplied: Boolean(r.already_applied),
+    };
+  }
+  if (!rpcMissing(rpc.error)) {
+    return { ok: false, error: rpc.error.message || "credit_grant_failed" };
+  }
+  console.warn("[credits] credit_grant RPC missing — apply atomic wallet migration");
   await ensureWallet(service, opts.userId);
 
   const { data: existing } = await service
     .from("credit_ledger")
-    .select("id, balance_after")
+    .select("id, balance_after, user_id, amount, entry_type")
     .eq("idempotency_key", opts.idempotencyKey)
     .maybeSingle();
   if (existing) {
+    if (
+      existing.user_id !== opts.userId ||
+      Number(existing.amount) !== amount ||
+      existing.entry_type !== (opts.entryType || "purchase")
+    ) {
+      return { ok: false, error: "idempotency_mismatch" };
+    }
     const w = await ensureWallet(service, opts.userId);
     return { ok: true, balance: w.balance, alreadyApplied: true };
   }
@@ -155,6 +205,7 @@ export async function grantCredits(opts: {
 
 /**
  * Spend credits once per idempotency key. Fails if insufficient balance.
+ * Atomic via credit_spend RPC; legacy fallback only until migration applied.
  */
 export async function spendCredits(opts: {
   userId: string;
@@ -174,14 +225,51 @@ export async function spendCredits(opts: {
   if (!opts.userId || amount <= 0) return { ok: false, error: "invalid_spend" };
 
   const service = createServiceClient();
+  const rpc = await service.rpc("credit_spend", {
+    p_user_id: opts.userId,
+    p_amount: amount,
+    p_idempotency_key: opts.idempotencyKey,
+    p_entry_type: opts.entryType,
+    p_reference: opts.reference || null,
+    p_project_id: opts.projectId || null,
+    p_job_id: opts.jobId || null,
+    p_note: opts.note || null,
+    p_metadata: opts.metadata || {},
+  });
+  if (!rpc.error) {
+    const r = (rpc.data || {}) as RpcResult;
+    if (r.ok) {
+      return {
+        ok: true,
+        balance: Number(r.balance) || 0,
+        alreadyApplied: Boolean(r.already_applied),
+      };
+    }
+    return {
+      ok: false,
+      error: r.error || "insufficient_credits",
+      balance: Number(r.balance) || 0,
+    };
+  }
+  if (!rpcMissing(rpc.error)) {
+    return { ok: false, error: rpc.error.message || "credit_spend_failed" };
+  }
+  console.warn("[credits] credit_spend RPC missing — apply atomic wallet migration");
   await ensureWallet(service, opts.userId);
 
   const { data: existing } = await service
     .from("credit_ledger")
-    .select("id, balance_after")
+    .select("id, balance_after, user_id, amount, entry_type")
     .eq("idempotency_key", opts.idempotencyKey)
     .maybeSingle();
   if (existing) {
+    if (
+      existing.user_id !== opts.userId ||
+      Number(existing.amount) !== -amount ||
+      existing.entry_type !== opts.entryType
+    ) {
+      return { ok: false, error: "idempotency_mismatch" };
+    }
     const w = await ensureWallet(service, opts.userId);
     return { ok: true, balance: w.balance, alreadyApplied: true };
   }
@@ -212,7 +300,7 @@ export async function spendCredits(opts: {
     return { ok: false, error: ledErr.message };
   }
 
-  const { error: upErr } = await service
+  const { data: updated, error: upErr } = await service
     .from("credit_wallets")
     .update({
       balance: nextBal,
@@ -220,9 +308,16 @@ export async function spendCredits(opts: {
       updated_at: new Date().toISOString(),
     })
     .eq("user_id", opts.userId)
-    .gte("balance", amount);
+    .gte("balance", amount)
+    .select("balance");
 
   if (upErr) return { ok: false, error: upErr.message };
+  if (!updated?.length) {
+    // Balance changed under us; the conditional update was a no-op and the
+    // debit did not land. Do not report success.
+    const w = await ensureWallet(service, opts.userId);
+    return { ok: false, error: "insufficient_credits", balance: w.balance };
+  }
   return { ok: true, balance: nextBal, alreadyApplied: false };
 }
 

@@ -4,20 +4,57 @@
  */
 import { spawn } from "child_process";
 import { randomBytes } from "crypto";
-import { access, readFile, unlink, writeFile } from "fs/promises";
+import { access, readFile, stat, unlink, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import { isWavBuffer } from "@/lib/audio/wav";
 
-function runFfmpeg(bin: string, args: string[]): Promise<void> {
+/** Max decoded duration accepted from a user file (30 minutes). */
+export const FFMPEG_MAX_DURATION_SEC = 30 * 60;
+
+function ffmpegTimeoutMs(): number {
+  const n = Math.floor(Number(process.env.FFMPEG_TIMEOUT_MS));
+  return Number.isFinite(n) && n > 0 ? n : 120_000;
+}
+
+/**
+ * Run ffmpeg with a hard timeout (SIGKILL) and bounded stderr capture.
+ * User-supplied audio must never hang a request/worker or balloon memory
+ * via an endless stderr stream.
+ */
+export function runFfmpeg(
+  bin: string,
+  args: string[],
+  opts?: { timeoutMs?: number }
+): Promise<void> {
+  const timeoutMs = opts?.timeoutMs ?? ffmpegTimeoutMs();
   return new Promise((resolve, reject) => {
     const proc = spawn(bin, args, { stdio: ["ignore", "ignore", "pipe"] });
     let err = "";
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        /* already gone */
+      }
+      reject(new Error(`ffmpeg timed out after ${Math.round(timeoutMs / 1000)}s`));
+    }, timeoutMs);
     proc.stderr?.on("data", (d) => {
-      err += String(d);
+      err = (err + String(d)).slice(-8192);
     });
-    proc.on("error", (e) => reject(e));
+    proc.on("error", (e) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(e);
+    });
     proc.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       if (code === 0) resolve();
       else reject(new Error(err.slice(-500) || `ffmpeg exit ${code}`));
     });
@@ -85,7 +122,7 @@ export async function resolveFfmpegBin(): Promise<string | null> {
           /* ignore */
         }
       }
-      await runFfmpeg(candidate, ["-version"]);
+      await runFfmpeg(candidate, ["-version"], { timeoutMs: 5_000 });
       return candidate;
     } catch {
       /* try next */
@@ -107,6 +144,16 @@ export async function convertBufferToWav(
   // Default stays 16-bit (RoEx / upload callers). The Produce engine passes 24 —
   // lib/audio/wav.ts decodeWav/decodeWavStereo both decode 24-bit PCM.
   const pcmCodec = opts?.bitDepth === 24 ? "pcm_s24le" : "pcm_s16le";
+  const maxInputBytes = (() => {
+    const n = Math.floor(Number(process.env.FFMPEG_MAX_INPUT_BYTES));
+    return Number.isFinite(n) && n > 0 ? n : 200 * 1024 * 1024;
+  })();
+  if (!input?.length) throw new Error("Empty audio file");
+  if (input.length > maxInputBytes) {
+    throw new Error(
+      `Audio file too large to convert (max ${Math.round(maxInputBytes / (1024 * 1024))}MB)`
+    );
+  }
   if (isWavBuffer(input)) {
     return { buffer: input, converted: false, method: "already_wav" };
   }
@@ -155,18 +202,35 @@ export async function convertBufferToWav(
 
   try {
     await writeFile(inPath, input);
+    // Output ceiling: 30min stereo 44.1kHz at the chosen bit depth (+ header slack).
+    const bytesPerSec = 44100 * 2 * (opts?.bitDepth === 24 ? 3 : 2);
+    const maxOutBytes = bytesPerSec * FFMPEG_MAX_DURATION_SEC + 1024 * 1024;
     await runFfmpeg(bin, [
-      "-y",
+      "-nostdin",
+      // Local temp file only: a crafted playlist/container must not make
+      // ffmpeg fetch http(s) segments or read other local paths (SSRF/LFI).
+      "-protocol_whitelist",
+      "file",
       "-i",
       inPath,
+      // Cap decoded duration and output size regardless of header claims.
+      "-t",
+      String(FFMPEG_MAX_DURATION_SEC),
+      "-vn",
       "-ac",
       "2",
       "-ar",
       "44100",
       "-c:a",
       pcmCodec,
+      "-fs",
+      String(maxOutBytes),
       outPath,
     ]);
+    const outStat = await stat(outPath).catch(() => null);
+    if (!outStat || outStat.size > maxOutBytes) {
+      throw new Error("ffmpeg output exceeded size limit");
+    }
     const out = await readFile(outPath);
     if (!isWavBuffer(out) || out.length < 100) {
       throw new Error("ffmpeg produced invalid WAV");

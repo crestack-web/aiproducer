@@ -1,18 +1,41 @@
 import { NextResponse } from "next/server";
+import { timingSafeEqual } from "crypto";
 import { createServiceClient } from "@/lib/supabase/server";
 
+function secretMatches(provided: string | null, secret: string): boolean {
+  if (!provided) return false;
+  const candidates = [secret, `Bearer ${secret}`];
+  return candidates.some((expected) => {
+    const a = Buffer.from(provided);
+    const b = Buffer.from(expected);
+    return a.length === b.length && timingSafeEqual(a, b);
+  });
+}
+
 export async function POST(req: Request) {
-  const secret = process.env.ROEX_WEBHOOK_SECRET;
-  if (secret) {
+  const secret = process.env.ROEX_WEBHOOK_SECRET?.trim();
+  if (!secret) {
+    // Fail closed in production: an unset secret previously meant anyone
+    // could post advisory payloads onto job rows. (Handler is advisory
+    // only, but unauthenticated writes are still not acceptable.)
+    if (process.env.NODE_ENV === "production") {
+      console.error("[roex webhook] ROEX_WEBHOOK_SECRET is not set — rejecting");
+      return NextResponse.json({ error: "Webhook not configured" }, { status: 503 });
+    }
+  } else {
     const hdr = req.headers.get("x-roex-secret") || req.headers.get("authorization");
-    if (hdr !== secret && hdr !== `Bearer ${secret}`) {
+    if (!secretMatches(hdr, secret)) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
   }
 
   let body: Record<string, unknown>;
   try {
-    body = await req.json();
+    const text = await req.text();
+    if (text.length > 256 * 1024) {
+      return NextResponse.json({ error: "Payload too large" }, { status: 413 });
+    }
+    body = JSON.parse(text) as Record<string, unknown>;
   } catch {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
   }
