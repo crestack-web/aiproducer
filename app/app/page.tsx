@@ -31,6 +31,8 @@ import { ArtistAvatar, IconSettingsCog, stableAvatarSeed } from "@/components/ar
 import { FeatureBanner } from "@/components/feature-banner";
 import { SONG_PATH_CREDITS } from "@/lib/credits/catalog";
 import { trackTikTokEvent } from "@/components/tiktok-pixel";
+import { ActivationChecklistCard } from "@/components/activation-checklist";
+import type { ActivationChecklist } from "@/lib/activation/checklist";
 
 type MasterVersion = {
   job_id: string;
@@ -87,6 +89,7 @@ function AppInner() {
   const [userGenre, setUserGenre] = useState<string | null>(null);
   const [userPlan, setUserPlan] = useState<string | null>(null);
   const [creditBalance, setCreditBalance] = useState<number | null>(null);
+  const [activation, setActivation] = useState<ActivationChecklist | null>(null);
   const [editProfileOpen, setEditProfileOpen] = useState(false);
   const [editName, setEditName] = useState("");
   const [editGenre, setEditGenre] = useState("");
@@ -318,6 +321,13 @@ function AppInner() {
           const wj = await wr.json();
           if (typeof wj?.wallet?.balance === "number") setCreditBalance(wj.wallet.balance);
         }
+      } catch {
+        /* ignore */
+      }
+
+      try {
+        const ar = await fetch("/api/activation/checklist", { cache: "no-store" });
+        if (ar.ok && !cancelled) setActivation(await ar.json());
       } catch {
         /* ignore */
       }
@@ -1238,6 +1248,8 @@ function AppInner() {
                 </button>
               )}
             </div>
+
+            {activation && <ActivationChecklistCard data={activation} />}
 
             {/* Continue latest */}
             {!loading && projects[0] && (
