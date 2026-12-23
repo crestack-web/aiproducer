@@ -22,6 +22,8 @@ const PART_LABEL: Record<VocalGuidancePart, string> = {
   background: "Background",
 };
 
+type ExampleState = { loading?: boolean; url?: string; error?: string };
+
 type State = {
   parts?: Record<VocalGuidancePart, PartGuidance>;
   source?: string;
@@ -38,6 +40,27 @@ export function VocalsGuidanceSheet({
   onClose: () => void;
 }) {
   const [state, setState] = useState<State>(null);
+  const [examples, setExamples] = useState<Partial<Record<VocalGuidancePart, ExampleState>>>({});
+
+  async function hearExample(part: VocalGuidancePart) {
+    if (examples[part]?.loading || examples[part]?.url) return;
+    setExamples((prev) => ({ ...prev, [part]: { loading: true } }));
+    try {
+      const r = await fetch(`/api/projects/${projectId}/vocals-guidance/example`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ part }),
+      });
+      const j = (await r.json().catch(() => ({}))) as { url?: string; error?: string };
+      if (!r.ok || !j.url) throw new Error(j.error || "Could not create example");
+      setExamples((prev) => ({ ...prev, [part]: { url: j.url } }));
+    } catch (e) {
+      setExamples((prev) => ({
+        ...prev,
+        [part]: { error: e instanceof Error ? e.message : "Could not create example" },
+      }));
+    }
+  }
 
   useEffect(() => {
     if (!open || !projectId) return;
@@ -94,10 +117,36 @@ export function VocalsGuidanceSheet({
                       <li key={i}>{s}</li>
                     ))}
                   </ol>
-                  <p style={{ margin: 0, fontSize: 13, lineHeight: 1.45 }}>
+                  <p style={{ margin: "0 0 10px", fontSize: 13, lineHeight: 1.45 }}>
                     <strong>Example: </strong>
                     {g.example}
                   </p>
+                  {examples[k]?.url ? (
+                    <audio
+                      controls
+                      autoPlay
+                      src={examples[k]!.url}
+                      style={{ width: "100%", height: 36 }}
+                      aria-label={`${PART_LABEL[k]} example vocal`}
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      className="ap-sheet-btn ghost"
+                      style={{ minHeight: 40, marginBottom: 0, fontSize: 13 }}
+                      disabled={examples[k]?.loading}
+                      onClick={() => void hearExample(k)}
+                    >
+                      {examples[k]?.loading
+                        ? "Creating example vocal…"
+                        : `▶ Hear ${PART_LABEL[k].toLowerCase()} example`}
+                    </button>
+                  )}
+                  {examples[k]?.error ? (
+                    <p style={{ margin: "8px 0 0", fontSize: 12, color: "#F07167" }}>
+                      {examples[k]!.error}
+                    </p>
+                  ) : null}
                 </div>
               );
             })

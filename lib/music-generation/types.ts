@@ -58,6 +58,11 @@ export type MusicGenerationRequest = {
   /** Section label for AI tweak of existing beat */
   editSection?: string;
   instrumentalOnly?: boolean;
+  /**
+   * Internal: exact Lyria prompt, bypassing the instrumental beat prompt
+   * builder. Used for vocals-guidance example vocals (acapella singing).
+   */
+  lyriaPromptOverride?: string;
   energy?: string;
   structure?: string;
   /** e.g. heavy bass, 808-driven, acoustic guitar-led */

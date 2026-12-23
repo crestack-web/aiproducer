@@ -32,6 +32,9 @@ const route = read("app/api/projects/[id]/vocals-guidance/route.ts");
 const sheet = read("components/vocals-guidance-sheet.tsx");
 const sessionUi = read("components/project-session-ui.tsx");
 const consolePage = read("components/console-page.tsx");
+const exampleRoute = read("app/api/projects/[id]/vocals-guidance/example/route.ts");
+const examplePrompt = read("lib/vocals-guidance/example.ts");
+const lyriaProvider = read("lib/music-generation/lyria-provider.ts");
 const lyria = read("lib/music-generation/lyria-provider.ts");
 const coach = read("lib/booth/coach.ts");
 
@@ -85,6 +88,19 @@ assert(sessionUi.includes("projectId={id}"), "sheet gets the project id");
 assert(consolePage.includes("setVocalsGuidanceOpen(true)"), "Console has a Vocals guidance opener");
 assert(consolePage.includes("<VocalsGuidanceSheet"), "Console renders VocalsGuidanceSheet");
 assert(sheet.includes("Loading guidance"), "sheet shows a loading state");
+
+// Example vocals: Lyria acapella per part, cached, capped.
+assert(examplePrompt.includes("acapella"), "example prompt is acapella");
+assert(examplePrompt.includes("no instruments"), "example prompt forbids instruments");
+for (const k of ["lead", "double", "harmony", "adlib", "background"]) {
+  assert(examplePrompt.includes(`${k}:`), `example direction for ${k}`);
+}
+assert(lyriaProvider.includes("lyriaPromptOverride"), "Lyria provider supports prompt override");
+assert(exampleRoute.includes("assertDailyProviderCap"), "example route is daily-capped");
+assert(exampleRoute.includes('kind: "vocals_example"'), "example attempts recorded as jobs");
+assert(exampleRoute.includes("vocals_guidance_examples"), "example audio cached on project");
+assert(sheet.includes("hearExample"), "modal can request example vocals");
+assert(sheet.includes("<audio"), "modal plays example vocals");
 
 // Static copy still covers the same part kinds.
 for (const k of ["lead", "double", "harmony", "adlib", "background"]) {
