@@ -149,6 +149,7 @@ function timestampedStructure(totalSec: number): string {
 }
 
 export function buildLyriaPrompt(req: MusicGenerationRequest & { prompt: string }, durationSec: number): string {
+  if (req.lyriaPromptOverride?.trim()) return req.lyriaPromptOverride.trim().slice(0, 4000);
   const hints: string[] = [];
   if (req.genre) hints.push(`${req.genre} beat`);
   const tempoKey: string[] = [];
