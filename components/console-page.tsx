@@ -181,11 +181,6 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
   const [relabelToast, setRelabelToast] = useState<string | null>(null);
   const [longTake, setLongTake] = useState<{ taskId: string; recordingId: string; sectionLabel: string } | null>(null);
   const [vocalsGuidanceOpen, setVocalsGuidanceOpen] = useState(false);
-  const [vocalsGuidanceParts, setVocalsGuidanceParts] = useState<
-    | Record<string, { what: string; steps: string[]; example: string }>
-    | null
-  >(null);
-  const [vocalsGuidanceSource, setVocalsGuidanceSource] = useState<string | null>(null);
 
   const load = useCallback(async (opts?: { soft?: boolean }) => {
     // soft=true refreshes data without unmounting Console (avoids full-page flash on small edits)
@@ -442,28 +437,6 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
           prevRecordingByTaskRef.current = nextMap;
           if (candidate) setLongTake(candidate);
         }
-        // Fetch vocals guidance when the sheet opens
-        useEffect(() => {
-          if (!vocalsGuidanceOpen) return;
-          let cancelled = false;
-          setVocalsGuidanceParts(null);
-          setVocalsGuidanceSource("loading");
-          fetch(`/api/projects/${projectId}/vocals-guidance`)
-            .then((r) => (r.ok ? r.json() : Promise.reject(new Error("Request failed"))))
-            .then((j) => {
-              if (!cancelled) {
-                setVocalsGuidanceParts(j.parts);
-                setVocalsGuidanceSource(j.source || "static");
-              }
-            })
-            .catch(() => {
-              if (!cancelled) {
-                setVocalsGuidanceParts(null);
-                setVocalsGuidanceSource("static");
-              }
-            });
-          return () => { cancelled = true; };
-        }, [vocalsGuidanceOpen, projectId]);
         const byKey = new Map<string, ProducerSection>();
         for (const l of nextLayers) {
           const banner =
