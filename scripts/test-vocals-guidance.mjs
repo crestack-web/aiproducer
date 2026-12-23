@@ -31,6 +31,7 @@ const generate = read("lib/vocals-guidance/generate.ts");
 const route = read("app/api/projects/[id]/vocals-guidance/route.ts");
 const sheet = read("components/vocals-guidance-sheet.tsx");
 const sessionUi = read("components/project-session-ui.tsx");
+const consolePage = read("components/console-page.tsx");
 const lyria = read("lib/music-generation/lyria-provider.ts");
 const coach = read("lib/booth/coach.ts");
 
@@ -45,11 +46,11 @@ assert(prompt.includes("if (!raw || typeof raw !== \"string\") return null;"), "
 // The model is asked for JSON with what/steps/example per part.
 assert(prompt.includes('"what"') && prompt.includes('"steps"') && prompt.includes('"example"'), "prompt asks for what/steps/example");
 
-// Generator: static fallback without a key, model call + parse otherwise.
-assert(generate.includes("if (!hasOpenRouterKey()) {"), "generator falls back to static when no key");
-assert(generate.includes("const raw = await callOpenRouterText({"), "generator calls the model");
+// Generator: TEXT model (Mistral), never the Lyria music model.
+assert(generate.includes("mistralChat"), "generator uses Mistral text chat");
+assert(!generate.includes("lyriaModel()"), "generator does not call the Lyria music model");
 assert(generate.includes("const parsed = parseVocalsGuidance(raw);"), "generator parses the model reply");
-assert(generate.includes("if (parsed) {"), "generator uses parsed guidance");
+assert(generate.includes("if (parsed) return"), "generator uses parsed guidance");
 assert(generate.includes("return { parts: staticVocalsGuidance(), source: \"static\" };"), "generator falls back to static on parse failure");
 
 // OpenRouter text call uses the shared key/model/base resolution.
@@ -65,7 +66,8 @@ assert(route.includes('import { requireUser } from "@/lib/auth";'), "route requi
 assert(route.includes(".eq(\"user_id\", user.id)"), "route checks project ownership");
 assert(route.includes("vocals_guidance: result.parts,"), "route caches guidance in project metadata");
 assert(route.includes("vocals_guidance_source: result.source,"), "route caches the guidance source");
-assert(route.includes("if (cached && typeof cached === \"object\")"), "route returns cached guidance");
+assert(route.includes('meta.vocals_guidance_source === "model"'), "route only serves model guidance from cache");
+assert(route.includes('if (result.source === "model")'), "route does not cache static guidance");
 
 // Modal: fetches the guidance and renders each part (not a full page).
 assert(sheet.includes("fetch(`/api/projects/${projectId}/vocals-guidance`)"), "modal fetches /api/projects/:id/vocals-guidance");
@@ -79,9 +81,14 @@ assert(sessionUi.includes('setVocalsGuidanceOpen(true);'), "menu entry opens the
 assert(sessionUi.includes("<VocalsGuidanceSheet"), "Booth renders VocalsGuidanceSheet");
 assert(sessionUi.includes("projectId={id}"), "sheet gets the project id");
 
+// Console wiring: an opener must exist (state alone never opens the sheet).
+assert(consolePage.includes("setVocalsGuidanceOpen(true)"), "Console has a Vocals guidance opener");
+assert(consolePage.includes("<VocalsGuidanceSheet"), "Console renders VocalsGuidanceSheet");
+assert(sheet.includes("Loading guidance"), "sheet shows a loading state");
+
 // Static copy still covers the same part kinds.
 for (const k of ["lead", "double", "harmony", "adlib", "background"]) {
   assert(coach.includes(`  ${k}: {`), `coach has a ${k} entry`);
 }
 
-console.log("\nAll vocals guidance checks passed");
+if (process.exitCode) { console.error("\nVocals guidance checks FAILED"); } else { console.log("\nAll vocals guidance checks passed"); }

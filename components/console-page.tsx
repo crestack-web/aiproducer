@@ -676,6 +676,34 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
       }
     />
     {!modalOpen ? (
+    <>
+    <button
+      type="button"
+      onClick={() => setVocalsGuidanceOpen(true)}
+      aria-label="Vocals guidance"
+      title="Vocals guidance — how to record each vocal part"
+      style={{
+        position: "fixed",
+        left: 0,
+        top: "calc(50% + 92px)",
+        transform: "translateY(-50%)",
+        zIndex: 2147482700,
+        padding: "10px 8px",
+        minHeight: 44,
+        border: "1px solid rgba(255,255,255,0.12)",
+        borderLeft: "none",
+        borderRadius: "0 10px 10px 0",
+        background: "rgba(22,20,28,0.92)",
+        color: "#E7A961",
+        fontSize: 11,
+        fontWeight: 700,
+        fontFamily: "system-ui, sans-serif",
+        cursor: "pointer",
+        writingMode: "vertical-rl",
+      }}
+    >
+      Vocals
+    </button>
     <button
       type="button"
       onClick={() => setTakesSheetOpen(true)}
@@ -703,6 +731,7 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
     >
       Takes
     </button>
+    </>
     ) : null}
     <RelabelTracksSheet
       open={takesSheetOpen}
