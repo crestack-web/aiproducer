@@ -60,7 +60,7 @@ export function VocalsGuidanceSheet({
   return (
     <div
       className="ap-sheet-backdrop"
-      style={{ zIndex: 70 }}
+      style={{ zIndex: 2147482900 }}
       role="dialog"
       aria-modal="true"
       aria-label="Vocals guidance"
@@ -101,7 +101,11 @@ export function VocalsGuidanceSheet({
                 </div>
               );
             })
-          ) : null}
+          ) : (
+            <p style={{ color: "var(--ap-text-muted, #999)", fontSize: 13 }}>
+              Loading guidance…
+            </p>
+          )}
         </div>
         <button type="button" className="ap-sheet-btn ghost" onClick={onClose}>
           Close

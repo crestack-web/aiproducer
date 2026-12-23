@@ -2,7 +2,7 @@
  * GET /api/projects/:id/vocals-guidance
  * Vocal guidance for the Booth/Studio recording flow: how to record each
  * vocal part (lead, doubles, harmonies, ad-libs, background). Generated via
- * the Gemini/Lyria model when configured; otherwise falls back to the
+ * a text model (Mistral) when configured; otherwise falls back to the
  * static coaching copy. Cached on the project metadata.
  */
 import { NextResponse } from "next/server";
@@ -35,7 +35,14 @@ export async function GET(_req: Request, ctx: Ctx) {
       : {};
 
   const cached = meta.vocals_guidance;
-  if (cached && typeof cached === "object") {
+  // Only model-generated guidance is cached. Static fallback must not be
+  // pinned forever (it was, when generation silently failed), so a static
+  // or legacy cache entry regenerates on the next open.
+  if (
+    cached &&
+    typeof cached === "object" &&
+    meta.vocals_guidance_source === "model"
+  ) {
     return NextResponse.json({ parts: cached, cached: true, source: "cached" });
   }
 
@@ -45,16 +52,18 @@ export async function GET(_req: Request, ctx: Ctx) {
     mood: (project.mood as string) || null,
   });
 
-  const nextMeta = {
-    ...meta,
-    vocals_guidance: result.parts,
-    vocals_guidance_source: result.source,
-    vocals_guidance_generated_at: new Date().toISOString(),
-  };
-  await createServiceClient()
-    .from("projects")
-    .update({ metadata: nextMeta })
-    .eq("id", projectId);
+  if (result.source === "model") {
+    const nextMeta = {
+      ...meta,
+      vocals_guidance: result.parts,
+      vocals_guidance_source: result.source,
+      vocals_guidance_generated_at: new Date().toISOString(),
+    };
+    await createServiceClient()
+      .from("projects")
+      .update({ metadata: nextMeta })
+      .eq("id", projectId);
+  }
 
   return NextResponse.json({ parts: result.parts, cached: false, source: result.source });
 }

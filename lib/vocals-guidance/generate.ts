@@ -1,9 +1,15 @@
 /**
- * Generates vocal guidance via the Gemini/Lyria model (OpenRouter chat
- * completions). Falls back to the static PART_COACH guidance when the
- * model is not configured or the reply cannot be parsed.
+ * Generates vocal guidance text with a TEXT model.
+ *
+ * Previously this called the Lyria music model (google/lyria-3-pro-preview)
+ * through chat completions, which cannot return coaching JSON — so every
+ * project silently fell back to the static PART_COACH copy and then cached
+ * it forever. Now: Mistral chat (already configured for the producer/coach
+ * layers) first, then an explicitly configured OpenRouter text model
+ * (VOCALS_GUIDANCE_MODEL), else static guidance.
  */
-import { hasOpenRouterKey, lyriaModel } from "../music-generation/lyria-provider";
+import { isMistralConfigured, mistralChat } from "@/lib/providers/mistral";
+import { hasOpenRouterKey } from "../music-generation/lyria-provider";
 import {
   buildVocalsGuidancePrompt,
   parseVocalsGuidance,
@@ -16,28 +22,42 @@ import { callOpenRouterText } from "./openrouter-text";
 
 export type VocalsGuidanceResult = {
   parts: Record<VocalGuidancePart, PartGuidance>;
-  /** "model" when the Gemini/Lyria model produced the guidance, else "static". */
+  /** "model" when a text model produced the guidance, else "static". */
   source: "model" | "static";
 };
 
 export async function generateVocalsGuidance(
   ctx: VocalsGuidanceContext
 ): Promise<VocalsGuidanceResult> {
-  if (!hasOpenRouterKey()) {
-    return { parts: staticVocalsGuidance(), source: "static" };
-  }
-  try {
-    const prompt = buildVocalsGuidancePrompt(ctx);
-    const raw = await callOpenRouterText({
-      model: lyriaModel(),
-      messages: [{ role: "user", content: prompt }],
-    });
-    const parsed = parseVocalsGuidance(raw);
-    if (parsed) {
-      return { parts: parsed, source: "model" };
+  const prompt = buildVocalsGuidancePrompt(ctx);
+
+  if (isMistralConfigured()) {
+    try {
+      const raw = await mistralChat([{ role: "user", content: prompt }], {
+        temperature: 0.2,
+        maxTokens: 1500,
+        responseFormat: "json_object",
+      });
+      const parsed = parseVocalsGuidance(raw);
+      if (parsed) return { parts: parsed, source: "model" };
+    } catch (e) {
+      console.warn("[vocals-guidance] Mistral call failed; trying fallback", e);
     }
-  } catch (e) {
-    console.warn("[vocals-guidance] model call failed; using static guidance", e);
   }
+
+  const openRouterModel = process.env.VOCALS_GUIDANCE_MODEL?.trim();
+  if (openRouterModel && hasOpenRouterKey()) {
+    try {
+      const raw = await callOpenRouterText({
+        model: openRouterModel,
+        messages: [{ role: "user", content: prompt }],
+      });
+      const parsed = parseVocalsGuidance(raw);
+      if (parsed) return { parts: parsed, source: "model" };
+    } catch (e) {
+      console.warn("[vocals-guidance] OpenRouter call failed; using static guidance", e);
+    }
+  }
+
   return { parts: staticVocalsGuidance(), source: "static" };
 }
