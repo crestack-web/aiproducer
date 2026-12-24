@@ -29,7 +29,7 @@ const SCENE: Record<
 /** Inline mascot so cassette text can change per empty state */
 export function StudioMascot({
   scene = "default",
-  size = 200,
+  size = 150,
 }: {
   scene?: EmptyScene;
   size?: number;
@@ -46,50 +46,50 @@ export function StudioMascot({
       aria-label="Studio character"
       style={{ display: "block", maxWidth: "100%", height: "auto" }}
     >
-      <ellipse cx="200" cy="355" rx="110" ry="18" fill="#eaf4f7" opacity="0.6" />
-      <rect x="95" y="230" width="160" height="95" rx="10" fill="#eaf4f7" stroke="#09799f" strokeWidth="2.5" />
-      <rect x="105" y="242" width="140" height="55" rx="6" fill="#cee4ec" stroke="#3a94b2" strokeWidth="1.5" />
-      <rect x="115" y="252" width="50" height="18" rx="3" fill="#fff" stroke="#09799f" strokeWidth="1.5" />
+      <ellipse cx="200" cy="355" rx="110" ry="18" fill="#1E2029" opacity="0.6" />
+      <rect x="95" y="230" width="160" height="95" rx="10" fill="#1E2029" stroke="#E7A961" strokeWidth="2.5" />
+      <rect x="105" y="242" width="140" height="55" rx="6" fill="#262833" stroke="#5FC9B4" strokeWidth="1.5" />
+      <rect x="115" y="252" width="50" height="18" rx="3" fill="#F4F1EC" stroke="#E7A961" strokeWidth="1.5" />
       <text
         x="140"
         y="265"
         fontFamily="system-ui, sans-serif"
         fontSize="9"
-        fill="#07617f"
+        fill="#E7A961"
         textAnchor="middle"
         fontWeight="600"
       >
         {s.code}
       </text>
-      <circle cx="185" cy="261" r="8" fill="#fff" stroke="#09799f" strokeWidth="1.5" />
-      <path d="M182 261 L188 261 M185 258 L185 264" stroke="#09799f" strokeWidth="1.5" strokeLinecap="round" />
-      <rect x="205" y="252" width="32" height="14" rx="3" fill="#57a202" stroke="#468202" strokeWidth="1" />
+      <circle cx="185" cy="261" r="8" fill="#F4F1EC" stroke="#E7A961" strokeWidth="1.5" />
+      <path d="M182 261 L188 261 M185 258 L185 264" stroke="#E7A961" strokeWidth="1.5" strokeLinecap="round" />
+      <rect x="205" y="252" width="32" height="14" rx="3" fill="#7BEBD4" stroke="#4FAF9C" strokeWidth="1" />
       <text
         x="221"
         y="262"
         fontFamily="system-ui, sans-serif"
         fontSize="6.5"
-        fill="#fff"
+        fill="#1A1208"
         textAnchor="middle"
         fontWeight="600"
       >
         {s.play}
       </text>
-      <line x1="115" y1="280" x2="235" y2="280" stroke="#3a94b2" strokeWidth="1" opacity="0.5" />
-      <line x1="115" y1="288" x2="235" y2="288" stroke="#3a94b2" strokeWidth="1" opacity="0.5" />
-      <line x1="115" y1="296" x2="235" y2="296" stroke="#3a94b2" strokeWidth="1" opacity="0.5" />
+      <line x1="115" y1="280" x2="235" y2="280" stroke="#5FC9B4" strokeWidth="1" opacity="0.5" />
+      <line x1="115" y1="288" x2="235" y2="288" stroke="#5FC9B4" strokeWidth="1" opacity="0.5" />
+      <line x1="115" y1="296" x2="235" y2="296" stroke="#5FC9B4" strokeWidth="1" opacity="0.5" />
       <g transform="translate(145, 195)">
-        <rect x="0" y="0" width="70" height="42" rx="4" fill="#fff" stroke="#09799f" strokeWidth="2" />
-        <rect x="8" y="8" width="54" height="26" rx="2" fill="#eaf4f7" stroke="#3a94b2" strokeWidth="1" />
-        <circle cx="22" cy="21" r="6" fill="none" stroke="#09799f" strokeWidth="1.5" />
-        <circle cx="48" cy="21" r="6" fill="none" stroke="#09799f" strokeWidth="1.5" />
-        <line x1="28" y1="21" x2="42" y2="21" stroke="#09799f" strokeWidth="1.2" />
+        <rect x="0" y="0" width="70" height="42" rx="4" fill="#F4F1EC" stroke="#E7A961" strokeWidth="2" />
+        <rect x="8" y="8" width="54" height="26" rx="2" fill="#1E2029" stroke="#5FC9B4" strokeWidth="1" />
+        <circle cx="22" cy="21" r="6" fill="none" stroke="#E7A961" strokeWidth="1.5" />
+        <circle cx="48" cy="21" r="6" fill="none" stroke="#E7A961" strokeWidth="1.5" />
+        <line x1="28" y1="21" x2="42" y2="21" stroke="#E7A961" strokeWidth="1.2" />
         <text
           x="35"
           y="38"
           fontFamily="system-ui, sans-serif"
           fontSize="6"
-          fill="#07617f"
+          fill="#E7A961"
           textAnchor="middle"
           fontWeight="600"
         >
@@ -105,12 +105,12 @@ export function StudioMascot({
       <ellipse cx="200" cy="115" rx="7" ry="10" fill="#f8c8a0" />
       <ellipse cx="260" cy="115" rx="14" ry="18" fill="#f5d0a9" stroke="#c48a5a" strokeWidth="2" />
       <ellipse cx="260" cy="115" rx="7" ry="10" fill="#f8c8a0" />
-      <ellipse cx="215" cy="140" rx="8" ry="10" fill="#fff" stroke="#333" strokeWidth="1.5" />
-      <ellipse cx="245" cy="140" rx="8" ry="10" fill="#fff" stroke="#333" strokeWidth="1.5" />
-      <circle cx="217" cy="141" r="4" fill="#333" />
-      <circle cx="247" cy="141" r="4" fill="#333" />
-      <circle cx="218.5" cy="139.5" r="1.5" fill="#fff" />
-      <circle cx="248.5" cy="139.5" r="1.5" fill="#fff" />
+      <ellipse cx="215" cy="140" rx="8" ry="10" fill="#F4F1EC" stroke="#1A1208" strokeWidth="1.5" />
+      <ellipse cx="245" cy="140" rx="8" ry="10" fill="#F4F1EC" stroke="#1A1208" strokeWidth="1.5" />
+      <circle cx="217" cy="141" r="4" fill="#1A1208" />
+      <circle cx="247" cy="141" r="4" fill="#1A1208" />
+      <circle cx="218.5" cy="139.5" r="1.5" fill="#F4F1EC" />
+      <circle cx="248.5" cy="139.5" r="1.5" fill="#F4F1EC" />
       <ellipse cx="230" cy="158" rx="7" ry="5" fill="#c48a5a" />
       <path d="M218 168 Q230 178 242 168" fill="none" stroke="#c48a5a" strokeWidth="2" strokeLinecap="round" />
       <path d="M200 190 Q175 195 160 210" fill="none" stroke="#c48a5a" strokeWidth="8" strokeLinecap="round" />
@@ -123,23 +123,23 @@ export function StudioMascot({
       <ellipse cx="245" cy="290" rx="14" ry="7" fill="#c48a5a" />
       <path d="M265 230 Q295 200 300 160 Q302 140 285 145" fill="none" stroke="#c48a5a" strokeWidth="10" strokeLinecap="round" />
       <path d="M265 230 Q295 200 300 160 Q302 140 285 145" fill="none" stroke="#f5d0a9" strokeWidth="6" strokeLinecap="round" />
-      <path d="M200 185 Q230 195 260 185" fill="none" stroke="#09799f" strokeWidth="3" strokeLinecap="round" opacity="0.8" />
-      <path d="M205 185 L200 230" stroke="#09799f" strokeWidth="2.5" opacity="0.7" />
-      <path d="M255 185 L260 230" stroke="#09799f" strokeWidth="2.5" opacity="0.7" />
-      <ellipse cx="70" cy="300" rx="18" ry="8" fill="#eef6e6" />
-      <path d="M70 300 Q60 270 55 250" fill="none" stroke="#57a202" strokeWidth="3" strokeLinecap="round" />
-      <path d="M70 300 Q80 265 85 245" fill="none" stroke="#79b535" strokeWidth="2.5" strokeLinecap="round" />
-      <ellipse cx="55" cy="248" rx="10" ry="6" fill="#9ac767" transform="rotate(-20 55 248)" />
-      <ellipse cx="85" cy="243" rx="10" ry="6" fill="#79b535" transform="rotate(15 85 243)" />
-      <circle cx="330" cy="280" r="22" fill="#cee4ec" stroke="#09799f" strokeWidth="1.5" opacity="0.7" />
-      <circle cx="330" cy="280" r="8" fill="#eaf4f7" stroke="#3a94b2" strokeWidth="1" />
+      <path d="M200 185 Q230 195 260 185" fill="none" stroke="#E7A961" strokeWidth="3" strokeLinecap="round" opacity="0.8" />
+      <path d="M205 185 L200 230" stroke="#E7A961" strokeWidth="2.5" opacity="0.7" />
+      <path d="M255 185 L260 230" stroke="#E7A961" strokeWidth="2.5" opacity="0.7" />
+      <ellipse cx="70" cy="300" rx="18" ry="8" fill="#1E2029" />
+      <path d="M70 300 Q60 270 55 250" fill="none" stroke="#7BEBD4" strokeWidth="3" strokeLinecap="round" />
+      <path d="M70 300 Q80 265 85 245" fill="none" stroke="#7BEBD4" strokeWidth="2.5" strokeLinecap="round" />
+      <ellipse cx="55" cy="248" rx="10" ry="6" fill="#A8F2E2" transform="rotate(-20 55 248)" />
+      <ellipse cx="85" cy="243" rx="10" ry="6" fill="#7BEBD4" transform="rotate(15 85 243)" />
+      <circle cx="330" cy="280" r="22" fill="#262833" stroke="#E7A961" strokeWidth="1.5" opacity="0.7" />
+      <circle cx="330" cy="280" r="8" fill="#1E2029" stroke="#5FC9B4" strokeWidth="1" />
     </svg>
   );
 }
 
 
 /** Animated 3-2-1 countdown for recordings empty state */
-function RecordingCountdownIllustration({ size = 180 }: { size?: number }) {
+function RecordingCountdownIllustration({ size = 150 }: { size?: number }) {
   const [step, setStep] = useState(0); // 0=3, 1=2, 2=1
 
   useEffect(() => {
@@ -162,7 +162,7 @@ function RecordingCountdownIllustration({ size = 180 }: { size?: number }) {
       aria-label={`Countdown ${active}`}
       style={{ display: "block", maxWidth: "100%", height: "auto" }}
     >
-      <ellipse cx="240" cy="445" rx="130" ry="16" fill="#eaf4f7" opacity="0.5" />
+      <ellipse cx="240" cy="445" rx="130" ry="16" fill="#1E2029" opacity="0.5" />
 
       {/* Animated countdown numbers — active digit pops */}
       <g>
@@ -178,7 +178,7 @@ function RecordingCountdownIllustration({ size = 180 }: { size?: number }) {
               fontFamily="system-ui, sans-serif"
               fontWeight={800}
               fontSize={isActive ? 80 : 56}
-              fill={isActive ? "#09799f" : "#9dc9d9"}
+              fill={isActive ? "#E7A961" : "#8E92A0"}
               opacity={isActive ? 1 : 0.38}
               style={{
                 transition: "font-size 0.28s ease, opacity 0.28s ease, fill 0.28s ease",
@@ -194,7 +194,7 @@ function RecordingCountdownIllustration({ size = 180 }: { size?: number }) {
       <circle cx="240" cy="200" r="28" fill="#db2428" stroke="#b91c1c" strokeWidth="2">
         <animate attributeName="r" values="26;30;26" dur="1.2s" repeatCount="indefinite" />
       </circle>
-      <circle cx="240" cy="200" r="12" fill="#fff" />
+      <circle cx="240" cy="200" r="12" fill="#F4F1EC" />
 
       <g id="character">
         <path
@@ -224,12 +224,12 @@ function RecordingCountdownIllustration({ size = 180 }: { size?: number }) {
         <ellipse cx="266" cy="232" rx="11" ry="14" fill="#f5d0a9" stroke="#c48a5a" strokeWidth="1.5" />
         <ellipse cx="266" cy="232" rx="5.5" ry="8" fill="#f8c8a0" />
 
-        <ellipse cx="227" cy="256" rx="8" ry="9.5" fill="#fff" stroke="#333" strokeWidth="1.3" />
-        <ellipse cx="253" cy="256" rx="8" ry="9.5" fill="#fff" stroke="#333" strokeWidth="1.3" />
-        <circle cx="228.5" cy="257" r="3.5" fill="#333" />
-        <circle cx="254.5" cy="257" r="3.5" fill="#333" />
-        <circle cx="230" cy="255.5" r="1.3" fill="#fff" />
-        <circle cx="256" cy="255.5" r="1.3" fill="#fff" />
+        <ellipse cx="227" cy="256" rx="8" ry="9.5" fill="#F4F1EC" stroke="#1A1208" strokeWidth="1.3" />
+        <ellipse cx="253" cy="256" rx="8" ry="9.5" fill="#F4F1EC" stroke="#1A1208" strokeWidth="1.3" />
+        <circle cx="228.5" cy="257" r="3.5" fill="#1A1208" />
+        <circle cx="254.5" cy="257" r="3.5" fill="#1A1208" />
+        <circle cx="230" cy="255.5" r="1.3" fill="#F4F1EC" />
+        <circle cx="256" cy="255.5" r="1.3" fill="#F4F1EC" />
 
         <ellipse cx="240" cy="272" rx="5.5" ry="4" fill="#c48a5a" />
         <path d="M228 282 Q240 290 252 282" fill="none" stroke="#c48a5a" strokeWidth="1.6" strokeLinecap="round" />
@@ -237,7 +237,7 @@ function RecordingCountdownIllustration({ size = 180 }: { size?: number }) {
         <path
           d="M212 288 Q240 296 268 288"
           fill="none"
-          stroke="#09799f"
+          stroke="#E7A961"
           strokeWidth="2.3"
           strokeLinecap="round"
           opacity="0.85"
@@ -262,7 +262,7 @@ export function EmptyState({
   title,
   description,
   action,
-  size = 180,
+  size = 150,
 }: {
   scene?: EmptyScene;
   title: string;
@@ -324,7 +324,7 @@ export function EmptyState({
       <div style={{ display: "flex", justifyContent: "center", marginBottom: 8 }}>
         {illustration}
       </div>
-      <p style={{ fontWeight: 600, fontSize: 16, margin: "0 0 6px", color: C.text }}>{title}</p>
+      <p style={{ fontFamily: '"Fraunces", Georgia, serif', fontWeight: 600, fontSize: 18, margin: "0 0 6px", color: C.text }}>{title}</p>
       {description && (
         <p
           style={{

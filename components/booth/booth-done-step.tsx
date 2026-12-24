@@ -34,7 +34,8 @@ export function BoothDoneStep({
         </button>
       </div>
       <p className="bx-eyebrow">Your song is ready</p>
-      <h1 className="bx-h1">{title}</h1>
+      {/* ResultsScreen (player) renders the title itself — avoid showing it twice. */}
+      {player ? null : <h1 className="bx-h1">{title}</h1>}
       <p className="bx-sub">{hasMaster ? "Saved to your Library." : "The master isn't ready yet."}</p>
       {player}
       <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 18 }}>

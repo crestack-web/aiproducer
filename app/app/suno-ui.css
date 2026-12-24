@@ -1,8 +1,9 @@
-/* Suno-iOS-inspired library + sheet styling. Inline styles for layout stay; these
+/* AP library + sheet styling. Inline styles for layout stay; these
    classes own surfaces, motion and touch feedback. */
 .ap-seg{display:flex;gap:4px;padding:4px;margin:6px 0 16px;border-radius:999px;
   background:color-mix(in oklab,currentColor 7%,transparent);width:fit-content;max-width:100%}
 .ap-seg button{appearance:none;border:0;background:transparent;color:inherit;opacity:.55;
+  min-height:40px;display:inline-flex;align-items:center;justify-content:center;
   padding:8px 16px;border-radius:999px;font:600 14px/1 inherit;font-family:inherit;cursor:pointer;
   transition:background .25s,opacity .25s,transform .15s}
 .ap-seg button[aria-selected="true"]{opacity:1;background:color-mix(in oklab,currentColor 14%,transparent);
@@ -14,7 +15,7 @@
   transition:background .2s,transform .15s;animation:ap-rise .35s both}
 .ap-track:hover{background:color-mix(in oklab,currentColor 5%,transparent)}
 .ap-track:active{transform:scale(.985);background:color-mix(in oklab,currentColor 8%,transparent)}
-.ap-track[data-active="true"]{background:color-mix(in oklab,var(--ap-accent,#C17A12) 12%,transparent)}
+.ap-track[data-active="true"]{background:color-mix(in oklab,var(--ap-accent,#E7A961) 12%,transparent)}
 .ap-art{position:relative;width:60px;height:60px;border-radius:12px;overflow:hidden;flex-shrink:0;
   border:0;padding:0;background:transparent;cursor:pointer;
   box-shadow:0 8px 20px -8px rgba(0,0,0,.55)}

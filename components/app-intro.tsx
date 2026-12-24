@@ -2,16 +2,16 @@
 
 /**
  * AP Studio intro — karaoke diamond + mic animation.
- * Plays once per browser session when the app shell mounts.
+ * Plays first-ever only (localStorage flag), ≤1.6s, when the app shell mounts.
  */
 
 import { useCallback, useEffect, useState } from "react";
 
-const SESSION_KEY = "ap_studio_intro_v1";
-const INTRO_MS = 3400;
+const SEEN_KEY = "ap_studio_intro_v1";
+const INTRO_MS = 1150; // + 320ms exit = ~1.47s total
 
 type Props = {
-  /** Force show (e.g. debug). Default: once per session. */
+  /** Force show (e.g. debug). Default: first-ever only. */
   force?: boolean;
 };
 
@@ -22,50 +22,46 @@ export function AppIntro({ force = false }: Props) {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    const markSeen = () => {
       try {
-        sessionStorage.setItem(SESSION_KEY, "1");
+        // Timestamp lets the product tour wait until the intro has finished.
+        localStorage.setItem(SEEN_KEY, String(Date.now()));
       } catch {
         /* ignore */
       }
+    };
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      markSeen();
       return;
     }
     let seen = false;
     try {
-      seen = sessionStorage.getItem(SESSION_KEY) === "1";
+      // sessionStorage check covers anyone who saw it under the old per-session rule.
+      seen = localStorage.getItem(SEEN_KEY) != null || sessionStorage.getItem(SEEN_KEY) === "1";
     } catch {
       seen = false;
     }
     if (seen && !force) return;
 
+    markSeen(); // first-ever: record now, even if closed mid-intro
     setVisible(true);
     setPlayKey((k) => k + 1);
 
+    let exitTimer = 0;
     const t = window.setTimeout(() => {
       setExiting(true);
-      window.setTimeout(() => {
-        setVisible(false);
-        try {
-          sessionStorage.setItem(SESSION_KEY, "1");
-        } catch {
-          /* ignore */
-        }
-      }, 420);
+      exitTimer = window.setTimeout(() => setVisible(false), 320);
     }, INTRO_MS);
 
-    return () => window.clearTimeout(t);
+    return () => {
+      window.clearTimeout(t);
+      window.clearTimeout(exitTimer);
+    };
   }, [force]);
 
   const skip = useCallback(() => {
     setExiting(true);
-    window.setTimeout(() => {
-      setVisible(false);
-      try {
-        sessionStorage.setItem(SESSION_KEY, "1");
-      } catch {
-        /* ignore */
-      }
-    }, 280);
+    window.setTimeout(() => setVisible(false), 240);
   }, []);
 
   if (!visible) return null;
@@ -85,9 +81,9 @@ export function AppIntro({ force = false }: Props) {
         justifyContent: "center",
         gap: 16,
         padding: "max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left))",
-        background: "#2a2218",
+        background: "#050508",
         opacity: exiting ? 0 : 1,
-        transition: "opacity 0.4s ease",
+        transition: "opacity 0.32s ease",
         cursor: "pointer",
       }}
     >
@@ -110,13 +106,13 @@ export function AppIntro({ force = false }: Props) {
           <polygon
             className="diamond"
             points="965,370 1640,965 965,1560 290,965"
-            fill="#cd8821"
+            fill="#E7A961"
           />
 
           <g clipPath="url(#ap-intro-clip)">
-            <circle className="ring r1" cx="1103" cy="828" r="140" fill="none" stroke="#9c6212" strokeWidth="8" />
-            <circle className="ring r2" cx="1103" cy="828" r="140" fill="none" stroke="#9c6212" strokeWidth="8" />
-            <circle className="ring r3" cx="1103" cy="828" r="140" fill="none" stroke="#9c6212" strokeWidth="8" />
+            <circle className="ring r1" cx="1103" cy="828" r="140" fill="none" stroke="#B97F3E" strokeWidth="8" />
+            <circle className="ring r2" cx="1103" cy="828" r="140" fill="none" stroke="#B97F3E" strokeWidth="8" />
+            <circle className="ring r3" cx="1103" cy="828" r="140" fill="none" stroke="#B97F3E" strokeWidth="8" />
           </g>
 
           <g className="mic">
@@ -124,9 +120,9 @@ export function AppIntro({ force = false }: Props) {
               <rect x="500" y="-16" width="46" height="32" rx="16" fill="#000" />
               <polygon points="110,-80 110,80 425,50 425,-50" fill="#000" />
               <circle cx="425" cy="0" r="50" fill="#000" />
-              <circle cx="0" cy="0" r="132" fill="#000" stroke="#cd8821" strokeWidth="14" paintOrder="stroke" />
+              <circle cx="0" cy="0" r="132" fill="#000" stroke="#E7A961" strokeWidth="14" paintOrder="stroke" />
               <circle cx="0" cy="0" r="132" fill="#000" />
-              <rect x="-22" y="-150" width="44" height="300" rx="22" fill="#cd8821" />
+              <rect x="-22" y="-150" width="44" height="300" rx="22" fill="#E7A961" />
               <rect x="-11" y="-146" width="22" height="292" rx="11" fill="#000" />
             </g>
           </g>
@@ -154,7 +150,7 @@ export function AppIntro({ force = false }: Props) {
         <p className="ap-intro-tagline">Your voice. Produced.</p>
       </div>
 
-      <p style={{ margin: 0, fontSize: 12, color: "#b9a88c", opacity: 0.7 }}>Tap to skip</p>
+      <p style={{ margin: 0, fontSize: 12, color: "#8E92A0" }}>Tap to skip</p>
     </div>
   );
 }
@@ -184,55 +180,55 @@ const INTRO_CSS = `
 }
 .ap-intro-wordmark {
   margin: 0;
-  font: 800 clamp(28px, 8vw, 44px)/1.05 system-ui, -apple-system, "Segoe UI", sans-serif;
+  font: 600 clamp(28px, 8vw, 44px)/1.05 Fraunces, Georgia, serif;
   letter-spacing: -0.02em;
-  color: #f3e6cf;
+  color: #F4F1EC;
 }
 .ap-intro-wordmark span {
-  color: #cd8821;
+  color: #E7A961;
 }
 .ap-intro-tagline {
   margin: 0;
   font: 400 clamp(12px, 3.2vw, 15px)/1.4 system-ui, -apple-system, sans-serif;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: #b9a88c;
+  color: #8E92A0;
 }
 
 .ap-intro-svg.play .diamond {
   transform-origin: 965px 965px;
-  animation: ap-intro-pop 0.85s cubic-bezier(.2,1.25,.3,1) both;
+  animation: ap-intro-pop 0.55s cubic-bezier(.2,1.25,.3,1) both;
 }
 .ap-intro-svg.play .mic {
   transform-origin: 1103px 828px;
-  animation: ap-intro-mic-in 0.95s cubic-bezier(.2,1.2,.3,1) 0.65s both, ap-intro-sing 2.4s ease-in-out 1.9s infinite;
+  animation: ap-intro-mic-in 0.6s cubic-bezier(.2,1.2,.3,1) 0.25s both;
 }
 .ap-intro-svg.play .note {
   transform-box: fill-box;
   transform-origin: center;
 }
 .ap-intro-svg.play .note-a {
-  animation: ap-intro-note-in 0.7s cubic-bezier(.2,1.3,.3,1) 1.15s both, ap-intro-bob 2.6s ease-in-out 1.9s infinite alternate;
+  animation: ap-intro-note-in 0.45s cubic-bezier(.2,1.3,.3,1) 0.55s both;
 }
 .ap-intro-svg.play .note-b {
-  animation: ap-intro-note-in 0.7s cubic-bezier(.2,1.3,.3,1) 1.35s both, ap-intro-bob-rev 3s ease-in-out 2.1s infinite alternate;
+  animation: ap-intro-note-in 0.45s cubic-bezier(.2,1.3,.3,1) 0.7s both;
 }
 .ap-intro-svg .ring {
   opacity: 0;
   transform-origin: 1103px 828px;
 }
 .ap-intro-svg.play .ring {
-  animation: ap-intro-ripple 2.4s ease-out infinite;
-  animation-delay: calc(1.9s + var(--d, 0s));
+  animation: ap-intro-ripple 1s ease-out both;
+  animation-delay: calc(0.5s + var(--d, 0s));
 }
-.ap-intro-svg .r2 { --d: 0.8s; }
-.ap-intro-svg .r3 { --d: 1.6s; }
+.ap-intro-svg .r2 { --d: 0.2s; }
+.ap-intro-svg .r3 { --d: 0.4s; }
 
 .ap-intro-brand.play .ap-intro-wordmark {
-  animation: ap-intro-rise 0.8s cubic-bezier(.2,.9,.3,1) 1.9s both;
+  animation: ap-intro-rise 0.5s cubic-bezier(.2,.9,.3,1) 0.55s both;
 }
 .ap-intro-brand.play .ap-intro-tagline {
-  animation: ap-intro-fade-up 0.8s ease-out 2.5s both;
+  animation: ap-intro-fade-up 0.45s ease-out 0.85s both;
 }
 
 @keyframes ap-intro-rise {

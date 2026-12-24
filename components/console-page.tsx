@@ -31,6 +31,7 @@ import {
   type RelabelChoice,
   type RelabelTrackRow,
 } from "@/components/console/relabel-take";
+import { ApLoader } from "@/components/loading-states";
 /** Pre-decode the beat AudioBuffer when the Console page loads, so it's ready for immediate playback and avoids the "scratch" glitch on desktop. */
 const preDecodeBeat = (beatUrl: string | null) => {
   if (!beatUrl) return;
@@ -629,8 +630,8 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
     return (
       <>
       {appBar}
-      <div style={{ minHeight: "calc(100dvh - 52px - env(safe-area-inset-top, 0px))", display: "grid", gridTemplateColumns: "minmax(0, 1fr)", placeItems: "center", padding: 24, boxSizing: "border-box", overflowX: "hidden", background: "#0B0A0F", color: "#9B96A3", fontFamily: "system-ui, sans-serif", textAlign: "center" }}>
-        <div style={{ minWidth: 0, maxWidth: 360, width: "100%" }}>Opening Console…</div>
+      <div style={{ minHeight: "calc(100dvh - 52px - env(safe-area-inset-top, 0px))", display: "grid", gridTemplateColumns: "minmax(0, 1fr)", placeItems: "center", padding: 24, boxSizing: "border-box", overflowX: "hidden", background: "#050508", color: "#F4F1EC", fontFamily: "system-ui, sans-serif", textAlign: "center" }}>
+        <ApLoader label="Opening Console" fullScreen={false} />
       </div>
       </>
     );
@@ -642,9 +643,14 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
       <div style={{ minHeight: "calc(100dvh - 52px - env(safe-area-inset-top, 0px))", display: "grid", placeItems: "center", background: "#0B0A0F", color: "#F4F1EC", fontFamily: "system-ui, sans-serif", padding: 24, textAlign: "center" }}>
         <div>
           <p style={{ color: "#F07167", overflowWrap: "anywhere" }}>{error}</p>
-          <button type="button" onClick={() => router.push(`/app/studio/${projectId}`)} style={{ marginTop: 16, padding: "10px 16px", borderRadius: 999, border: "none", background: "#C17A12", color: "#0B0A0F", fontWeight: 700, cursor: "pointer" }}>
-            Back to Booth
-          </button>
+          <div style={{ marginTop: 16, display: "flex", gap: 10, justifyContent: "center", flexWrap: "wrap" }}>
+            <button type="button" onClick={() => window.location.reload()} style={{ padding: "10px 18px", borderRadius: 999, border: "none", background: "linear-gradient(90deg, #FFB089, #E7A961)", color: "#1A1208", fontWeight: 700, cursor: "pointer" }}>
+              Retry
+            </button>
+            <button type="button" onClick={() => router.push(`/app/studio/${projectId}`)} style={{ padding: "10px 18px", borderRadius: 999, border: "1px solid rgba(244,241,236,0.3)", background: "transparent", color: "#F4F1EC", fontWeight: 700, cursor: "pointer" }}>
+              Back to Booth
+            </button>
+          </div>
         </div>
       </div>
       </>

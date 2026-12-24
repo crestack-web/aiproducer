@@ -997,16 +997,16 @@ export default function ProjectDetailPage() {
       // Only show engine stages after worker claim — queued stays at "waiting"
       if (jobStatus === "queued" || jobStatus === "pending" || !jobStatus) {
         setProduceStage("queued");
-        setProduceProgress(5);
+        setProduceProgress((prev) => Math.max(prev, 5));
       } else if (jobStatus === "processing" || jobStatus === "running") {
         if (produceJob?.stage) setProduceStage(String(produceJob.stage));
         if (typeof produceJob?.progress === "number" && Number.isFinite(produceJob.progress)) {
-          setProduceProgress(Math.max(5, Math.min(99, Math.round(produceJob.progress))));
+          setProduceProgress((prev) => Math.max(prev, Math.max(5, Math.min(99, Math.round(produceJob.progress as number)))));
         }
       } else {
         if (produceJob?.stage) setProduceStage(String(produceJob.stage));
         if (typeof produceJob?.progress === "number" && Number.isFinite(produceJob.progress)) {
-          setProduceProgress(Math.max(0, Math.min(100, Math.round(produceJob.progress))));
+          setProduceProgress((prev) => Math.max(prev, Math.max(0, Math.min(100, Math.round(produceJob.progress as number)))));
         }
       }
 

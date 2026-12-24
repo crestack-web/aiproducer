@@ -6,6 +6,8 @@ import { useTheme } from "@/lib/theme";
 
 export const TOUR_STORAGE_KEY = "studio_product_tour_v1";
 export const TOUR_ACTIVE_KEY = "studio_product_tour_active";
+const TOUR_AUTO_OPENED_KEY = "studio_product_tour_auto_opened_v1";
+const INTRO_SEEN_KEY = "ap_studio_intro_v1";
 
 export type TourStep = {
   id: string;
@@ -186,8 +188,31 @@ export function ProductTour({ open, onClose, index, onIndexChange }: Props) {
           boxShadow: "0 -8px 40px rgba(0,0,0,0.45)",
         }}
       >
-        <div style={{ fontSize: 11, color: C.textMuted, marginBottom: 6 }}>
-          {index + 1} / {TOUR_STEPS.length}
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 6 }}>
+          <span style={{ fontSize: 11, color: C.textMuted }}>
+            {index + 1} / {TOUR_STEPS.length}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              markTourCompleted();
+              onClose();
+            }}
+            style={{
+              minHeight: 40,
+              padding: "8px 14px",
+              borderRadius: 999,
+              border: `1px solid ${C.border}`,
+              background: "transparent",
+              color: C.text,
+              fontWeight: 600,
+              fontSize: 13,
+              cursor: "pointer",
+              fontFamily: "inherit",
+            }}
+          >
+            Skip
+          </button>
         </div>
         <div style={{ fontWeight: 800, fontSize: 18, marginBottom: 8 }}>{step.title}</div>
         <p style={{ margin: "0 0 16px", fontSize: 14, lineHeight: 1.5, color: C.textMuted, whiteSpace: "pre-line" }}>
@@ -251,12 +276,44 @@ export function useProductTour(enabled = true) {
       return;
     }
     if (!isTourCompleted()) {
-      const t = setTimeout(() => {
-        setOpen(true);
-        setIndexState(0);
-        writeActiveTour({ open: true, index: 0 });
-      }, 600);
-      return () => clearTimeout(t);
+      // Auto-open once ever (manual replay from Profile still works via start()).
+      let autoOpened = false;
+      try {
+        autoOpened = localStorage.getItem(TOUR_AUTO_OPENED_KEY) === "1";
+      } catch {
+        /* ignore */
+      }
+      if (autoOpened) return;
+      let t = 0;
+      const schedule = () => {
+        // Don't stack on the first-ever intro: wait until it has finished.
+        let delay = 600;
+        try {
+          const introAt = Number(localStorage.getItem(INTRO_SEEN_KEY));
+          if (introAt > 0 && Date.now() - introAt < 2000) {
+            delay = 2000 - (Date.now() - introAt) + 400;
+          }
+        } catch {
+          /* ignore */
+        }
+        t = window.setTimeout(() => {
+          try {
+            const introAt = Number(localStorage.getItem(INTRO_SEEN_KEY));
+            if (introAt > 0 && Date.now() - introAt < 2000) {
+              schedule();
+              return;
+            }
+            localStorage.setItem(TOUR_AUTO_OPENED_KEY, "1");
+          } catch {
+            /* ignore */
+          }
+          setOpen(true);
+          setIndexState(0);
+          writeActiveTour({ open: true, index: 0 });
+        }, delay);
+      };
+      schedule();
+      return () => window.clearTimeout(t);
     }
   }, [enabled]);
 
