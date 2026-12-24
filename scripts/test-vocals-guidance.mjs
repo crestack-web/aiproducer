@@ -4,8 +4,8 @@
  * - OpenRouter text call helper
  * - generator (model call, parse, static fallback)
  * - API route with project-metadata caching
- * - guidance sheet modal (not a full page)
- * - Booth advanced menu entry
+ * - per-track guidance panel (one part, for the clicked track — no stacked modal)
+ * - Booth per-part coach card + AI guidance toggle
  * Run: node scripts/test-vocals-guidance.mjs
  */
 import fs from "fs";
@@ -29,7 +29,9 @@ const prompt = read("lib/vocals-guidance/prompt.ts");
 const openrouterText = read("lib/vocals-guidance/openrouter-text.ts");
 const generate = read("lib/vocals-guidance/generate.ts");
 const route = read("app/api/projects/[id]/vocals-guidance/route.ts");
-const sheet = read("components/vocals-guidance-sheet.tsx");
+const sheet = read("components/track-vocal-guidance.tsx");
+const producerView = read("components/producer-view.tsx");
+const boothStage = read("components/booth/booth-record-stage.tsx");
 const sessionUi = read("components/project-session-ui.tsx");
 const consolePage = read("components/console-page.tsx");
 const exampleRoute = read("app/api/projects/[id]/vocals-guidance/example/route.ts");
@@ -72,22 +74,28 @@ assert(route.includes("vocals_guidance_source: result.source,"), "route caches t
 assert(route.includes('meta.vocals_guidance_source === "model"'), "route only serves model guidance from cache");
 assert(route.includes('if (result.source === "model")'), "route does not cache static guidance");
 
-// Modal: fetches the guidance and renders each part (not a full page).
-assert(sheet.includes("fetch(`/api/projects/${projectId}/vocals-guidance`)"), "modal fetches /api/projects/:id/vocals-guidance");
-assert(sheet.includes("VOCAL_GUIDANCE_PARTS.map((k) => {"), "modal maps each vocal part");
-assert(sheet.includes("g.what") && sheet.includes("g.steps") && sheet.includes("g.example"), "modal renders what/steps/example");
-assert(sheet.includes("className=\"ap-sheet-backdrop\""), "modal uses the sheet backdrop (not a full page)");
+// Per-track panel: one part for the clicked track, never the stacked list.
+assert(sheet.includes("fetch(`/api/projects/${projectId}/vocals-guidance`)"), "panel fetches /api/projects/:id/vocals-guidance");
+assert(!sheet.includes("VOCAL_GUIDANCE_PARTS.map"), "panel does not stack every part");
+assert(sheet.includes("resolveTrackGuidancePart(track)"), "panel resolves the clicked track's part");
+assert(sheet.includes("guidance.what") && sheet.includes("guidance.steps") && sheet.includes("guidance.example"), "panel renders what/steps/example");
+assert(sheet.includes("staticVocalsGuidance()"), "panel shows static coaching instantly / on fetch failure");
+assert(sheet.includes("guidanceCache"), "coaching fetch is cached per project (no refetch storms)");
 
-// Booth wiring: advanced menu entry + sheet render.
-assert(sessionUi.includes('key: "vocals-guidance"'), "Booth advanced menu has a Vocals guidance entry");
-assert(sessionUi.includes('setVocalsGuidanceOpen(true);'), "menu entry opens the guidance sheet");
-assert(sessionUi.includes("<VocalsGuidanceSheet"), "Booth renders VocalsGuidanceSheet");
-assert(sessionUi.includes("projectId={id}"), "sheet gets the project id");
+// Booth wiring: AI guidance toggle + per-part coach card with example vocal.
+assert(sessionUi.includes('key: "ai-guidance"'), "Booth advanced menu has the AI guidance toggle");
+assert(sessionUi.includes("AI_GUIDANCE_PREF_KEY"), "Booth toggle shares the Console preference");
+assert(sessionUi.includes("guidancePart={"), "Booth passes the current part to the stage");
+assert(boothStage.includes("usePartGuidance("), "Booth stage loads AI coaching for the current part");
+assert(boothStage.includes("<HearExampleButton"), "Booth stage can play the part example");
+assert(!sessionUi.includes("VocalsGuidanceSheet"), "Booth no longer renders the stacked sheet");
 
-// Console wiring: an opener must exist (state alone never opens the sheet).
-assert(consolePage.includes("setVocalsGuidanceOpen(true)"), "Console has a Vocals guidance opener");
-assert(consolePage.includes("<VocalsGuidanceSheet"), "Console renders VocalsGuidanceSheet");
-assert(sheet.includes("Loading guidance"), "sheet shows a loading state");
+// Console wiring: track click shows that track's guidance; toggle respected.
+assert(producerView.includes("<TrackVocalGuidancePanel"), "Console renders the per-track panel");
+assert(producerView.includes("noteGuidanceTrackClick(tr.id)"), "track clicks request guidance");
+assert(producerView.includes("shouldShowTrackGuidance({"), "panel visibility uses the tested rules");
+assert(producerView.includes("toggleAiGuide"), "AI guide toggle handler exists");
+assert(!consolePage.includes("VocalsGuidanceSheet"), "Console no longer renders the stacked sheet");
 
 // Example vocals: Lyria acapella per part, cached, capped.
 assert(examplePrompt.includes("acapella"), "example prompt is acapella");
@@ -99,8 +107,8 @@ assert(lyriaProvider.includes("lyriaPromptOverride"), "Lyria provider supports p
 assert(exampleRoute.includes("assertDailyProviderCap"), "example route is daily-capped");
 assert(exampleRoute.includes('kind: "vocals_example"'), "example attempts recorded as jobs");
 assert(exampleRoute.includes("vocals_guidance_examples"), "example audio cached on project");
-assert(sheet.includes("hearExample"), "modal can request example vocals");
-assert(sheet.includes("<audio"), "modal plays example vocals");
+assert(sheet.includes("hearExample"), "panel can request example vocals");
+assert(sheet.includes("<audio"), "panel plays example vocals");
 
 // Static copy still covers the same part kinds.
 for (const k of ["lead", "double", "harmony", "adlib", "background"]) {

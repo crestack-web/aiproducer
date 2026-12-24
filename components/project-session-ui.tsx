@@ -19,7 +19,11 @@ import {
   setupTips as buildSetupTips,
   type SetupHint,
 } from "@/lib/booth/coach";
-import { VocalsGuidanceSheet } from "@/components/vocals-guidance-sheet";
+import {
+  AI_GUIDANCE_PREF_KEY,
+  parseAiGuidancePref,
+  resolveTrackGuidancePart,
+} from "@/lib/vocals-guidance/track-guidance";
 import { PromptTweakPanel } from "@/components/prompt-tweak-panel";
 import { SongPreviewPlayer, type SongPreviewLayer } from "@/components/song-preview-player";
 import {
@@ -3206,7 +3210,15 @@ export default function ProjectDetailPage() {
   // ── New Booth (Suno-style) presentation state ──────────────────────────
   const [stageOpen, setStageOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [vocalsGuidanceOpen, setVocalsGuidanceOpen] = useState(false);
+  /** AI guidance toggle, shared with the Console AI guide preference. */
+  const [aiGuideEnabled, setAiGuideEnabled] = useState(true);
+  useEffect(() => {
+    try {
+      setAiGuideEnabled(parseAiGuidancePref(window.localStorage.getItem(AI_GUIDANCE_PREF_KEY)));
+    } catch {
+      /* keep default on */
+    }
+  }, []);
   const [advancedPanel, setAdvancedPanel] = useState<"menu" | "audio" | "plan">("menu");
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [handingOff, setHandingOff] = useState(false);
@@ -3515,12 +3527,20 @@ export default function ProjectDetailPage() {
         ]
       : []),
     {
-      key: "vocals-guidance",
-      label: "Vocals guidance",
-      hint: "How to record each vocal part (lead, doubles, harmonies, ad-libs)",
+      key: "ai-guidance",
+      label: aiGuideEnabled ? "AI guidance: On" : "AI guidance: Off",
+      hint: aiGuideEnabled
+        ? "Each part shows how to record it. Tap to turn off."
+        : "Tap to show how to record each part.",
       onSelect: () => {
+        const next = !aiGuideEnabled;
+        setAiGuideEnabled(next);
+        try {
+          window.localStorage.setItem(AI_GUIDANCE_PREF_KEY, next ? "1" : "0");
+        } catch {
+          /* preference just won't persist */
+        }
         setAdvancedOpen(false);
-        setVocalsGuidanceOpen(true);
       },
     },
     {
@@ -3656,6 +3676,15 @@ export default function ProjectDetailPage() {
           <BoothRecordStage
             phase={phase}
             coach={partCoach(layerKind(current.type))}
+            guidanceProjectId={id}
+            guidancePart={
+              resolveTrackGuidancePart({
+                role: current.type,
+                label: current.title,
+                sectionLabel: sectionLabel(current),
+              }).part
+            }
+            aiGuideEnabled={aiGuideEnabled}
             setupTips={buildSetupTips(
               detectDeviceKind(typeof navigator !== "undefined" ? navigator.userAgent : ""),
               monitorKindFromMode(classifyMonitorMode(selectedSpeakerId))
@@ -3832,12 +3861,6 @@ export default function ProjectDetailPage() {
             />
           ) : null}
         </BoothAdvancedSheet>
-
-        <VocalsGuidanceSheet
-          open={vocalsGuidanceOpen}
-          projectId={id}
-          onClose={() => setVocalsGuidanceOpen(false)}
-        />
 
         <ConsoleHandoffSheet
           open={handoffOpen}

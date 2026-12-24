@@ -2,6 +2,8 @@
 
 import { useState, type ReactNode } from "react";
 import type { PartCoach, SetupHint } from "@/lib/booth/coach";
+import type { VocalGuidancePart } from "@/lib/vocals-guidance/prompt";
+import { HearExampleButton, usePartGuidance } from "@/components/track-vocal-guidance";
 import { IconClose, IconMore } from "./booth-icons";
 import { ApPartDemo, ApSetupDemo } from "./ap-demo";
 
@@ -34,6 +36,9 @@ export function BoothRecordStage({
   onClose,
   onMore,
   coach,
+  guidanceProjectId,
+  guidancePart,
+  aiGuideEnabled = true,
   setupTips,
   setupHint,
   onRelabel,
@@ -61,6 +66,11 @@ export function BoothRecordStage({
   onMore: () => void;
   /** "How to record this" guidance for the current part (lead, double, harmony, ad-libs…). */
   coach?: PartCoach | null;
+  /** Project + resolved part for AI coaching text and the example vocal. */
+  guidanceProjectId?: string;
+  guidancePart?: VocalGuidancePart;
+  /** AI guidance toggle (shared with Console). Off hides the coach card. */
+  aiGuideEnabled?: boolean;
   /** Short setup tips for this device / monitoring route. */
   setupTips?: string[] | null;
   /** One gentle hint after a take when the capture suggests the setup may be affecting it. */
@@ -70,6 +80,14 @@ export function BoothRecordStage({
 }) {
   const busy = phase === "recording" || phase === "countdown";
   const [guide, setGuide] = useState<"none" | "how" | "tips">("none");
+  // AI coaching for THIS part only, fetched lazily when the card is opened;
+  // the static coach copy shows instantly and stays if the fetch fails.
+  const aiCoach = usePartGuidance(
+    guidanceProjectId || "",
+    guidancePart || "lead",
+    aiGuideEnabled && guide === "how" && Boolean(guidanceProjectId)
+  );
+  const shownCoach = guidanceProjectId && guidancePart ? aiCoach : coach;
   const idle = !busy && !showReview;
   return (
     <div className="bx-stage" data-phase={phase} role="dialog" aria-label={`Recording ${sectionLabel}`}>
@@ -104,10 +122,10 @@ export function BoothRecordStage({
               {lyric ? <p className="bx-lyric">“{lyric}”</p> : null}
               {meta ? <p className="bx-stage-meta">{meta}</p> : null}
               {phase === "recording" ? <div className="bx-viz">{visualizer}</div> : null}
-              {idle && (coach || (setupTips && setupTips.length)) ? (
+              {idle && ((aiGuideEnabled && coach) || (setupTips && setupTips.length)) ? (
                 <div className="bx-guide">
                   <div className="bx-guide-tabs" role="group" aria-label="Recording help">
-                    {coach ? (
+                    {aiGuideEnabled && coach ? (
                       <button
                         type="button"
                         className="bx-guide-tab"
@@ -128,18 +146,25 @@ export function BoothRecordStage({
                       </button>
                     ) : null}
                   </div>
-                  {guide === "how" && coach ? (
+                  {guide === "how" && aiGuideEnabled && shownCoach ? (
                     <div className="bx-guide-card">
-                      <ApPartDemo coach={coach} />
-                      <p className="bx-guide-what">{coach.what}</p>
+                      <ApPartDemo coach={coach || shownCoach} />
+                      <p className="bx-guide-what">{shownCoach.what}</p>
                       <ol className="bx-guide-steps">
-                        {coach.steps.map((t) => (
+                        {shownCoach.steps.map((t) => (
                           <li key={t}>{t}</li>
                         ))}
                       </ol>
                       <p className="bx-guide-example">
-                        <strong>AP&apos;s tip:</strong> {coach.example}
+                        <strong>AP&apos;s tip:</strong> {shownCoach.example}
                       </p>
+                      {guidanceProjectId && guidancePart ? (
+                        <HearExampleButton
+                          projectId={guidanceProjectId}
+                          part={guidancePart}
+                          className="bx-guide-tab bx-guide-hear"
+                        />
+                      ) : null}
                     </div>
                   ) : null}
                   {guide === "tips" && setupTips ? (

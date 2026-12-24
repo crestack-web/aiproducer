@@ -3,9 +3,8 @@
 /**
  * Studio (control) page — /app/console/[id]
  * Same project as Booth (/app/studio/[id]): recording_tasks, takes, FX, clips.
- * Includes a "Vocals guidance" sheet that opens the same Gemini/Lyria-driven
- * vocal coaching (lead, double, harmony, adlib, background) generated via the
- * model or fallen back to the static PART_COACH copy.
+ * Vocal guidance is per-track inside ProducerView: with AI guidance on,
+ * clicking a vocal track shows how to record that part (coaching + example).
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -32,7 +31,6 @@ import {
   type RelabelChoice,
   type RelabelTrackRow,
 } from "@/components/console/relabel-take";
-import { VocalsGuidanceSheet } from "@/components/vocals-guidance-sheet";
 /** Pre-decode the beat AudioBuffer when the Console page loads, so it's ready for immediate playback and avoids the "scratch" glitch on desktop. */
 const preDecodeBeat = (beatUrl: string | null) => {
   if (!beatUrl) return;
@@ -180,7 +178,6 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
   const [relabelError, setRelabelError] = useState<string | null>(null);
   const [relabelToast, setRelabelToast] = useState<string | null>(null);
   const [longTake, setLongTake] = useState<{ taskId: string; recordingId: string; sectionLabel: string } | null>(null);
-  const [vocalsGuidanceOpen, setVocalsGuidanceOpen] = useState(false);
 
   const load = useCallback(async (opts?: { soft?: boolean }) => {
     // soft=true refreshes data without unmounting Console (avoids full-page flash on small edits)
@@ -679,33 +676,6 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
     <>
     <button
       type="button"
-      onClick={() => setVocalsGuidanceOpen(true)}
-      aria-label="Vocals guidance"
-      title="Vocals guidance — how to record each vocal part"
-      style={{
-        position: "fixed",
-        left: 0,
-        top: "calc(50% + 92px)",
-        transform: "translateY(-50%)",
-        zIndex: 2147482700,
-        padding: "10px 8px",
-        minHeight: 44,
-        border: "1px solid rgba(255,255,255,0.12)",
-        borderLeft: "none",
-        borderRadius: "0 10px 10px 0",
-        background: "rgba(22,20,28,0.92)",
-        color: "#E7A961",
-        fontSize: 11,
-        fontWeight: 700,
-        fontFamily: "system-ui, sans-serif",
-        cursor: "pointer",
-        writingMode: "vertical-rl",
-      }}
-    >
-      Vocals
-    </button>
-    <button
-      type="button"
       onClick={() => setTakesSheetOpen(true)}
       aria-label="What is this take?"
       title="What is this take?"
@@ -785,11 +755,6 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
     />
     <RelabelToast message={relabelToast} onDone={clearRelabelToast} />
     <ProduceQuotaGuard projectId={projectId} />
-    <VocalsGuidanceSheet
-      open={vocalsGuidanceOpen}
-      projectId={projectId}
-      onClose={() => setVocalsGuidanceOpen(false)}
-    />
     </>
   );
 }
