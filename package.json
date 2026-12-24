@@ -15,7 +15,7 @@
     "test:edit-ownership": "tsx scripts/test-edit-ownership.mts",
     "test:produce-ownership": "tsx scripts/test-produce-ownership.mts",
     "test:voice-room": "tsx scripts/test-session-voice-room.mts",
-    "test:unit": "npm run test:vocals-guidance && npm run test:hook-rules && npm run test:console-transport && npm run test:auth-next-shortcuts && npm run test:p0-security && npm run test:p1-money && npm run test:lyria-openrouter && tsx scripts/test-edit-ownership.mts && tsx scripts/test-produce-ownership.mts && tsx scripts/test-console-editing.mts && node scripts/test-placement.mjs && node scripts/test-session-preview-membership.mjs && node scripts/test-speaker-duck-state.mjs && node scripts/test-beat-studio.mjs && node scripts/test-beat-studio-arrangement.mjs && node scripts/test-console-export.mjs && tsx scripts/test-console-export-master.mts && npm run test:voice-room && npm run test:tiktok",
+    "test:unit": "npm run test:vocals-guidance && npm run test:track-guidance && npm run test:hook-rules && npm run test:console-transport && npm run test:auth-next-shortcuts && npm run test:p0-security && npm run test:p1-money && npm run test:lyria-openrouter && tsx scripts/test-edit-ownership.mts && tsx scripts/test-produce-ownership.mts && tsx scripts/test-console-editing.mts && node scripts/test-placement.mjs && node scripts/test-session-preview-membership.mjs && node scripts/test-speaker-duck-state.mjs && node scripts/test-beat-studio.mjs && node scripts/test-beat-studio-arrangement.mjs && node scripts/test-console-export.mjs && tsx scripts/test-console-export-master.mts && npm run test:voice-room && npm run test:tiktok",
     "test:pitch": "node scripts/test-pitch-polish.mjs",
     "test:produce-qc": "tsx scripts/test-produce-qc.mts",
     "test:style-profile": "tsx scripts/test-style-profile.mts",
@@ -43,6 +43,7 @@
     "test:p1-money": "node scripts/test-p1-money.mjs",
     "test:hook-rules": "node scripts/test-hook-rules.mjs",
     "test:vocals-guidance": "node scripts/test-vocals-guidance.mjs",
+    "test:track-guidance": "tsx scripts/test-track-guidance.mts",
     "test:produce-mix-quality": "tsx scripts/test-produce-mix-quality.mts"
   },
   "dependencies": {

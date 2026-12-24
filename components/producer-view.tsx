@@ -13,7 +13,19 @@
  */
 
 import "./producer-panels.css";
-import { GUIDE_DURATION_MS, isClipDoubleTap, isClipTap, type ClipTap } from "@/lib/console-guidance";
+import {
+  GUIDE_DURATION_MS,
+  guidanceTrackOnSelect,
+  isClipDoubleTap,
+  isClipTap,
+  shouldShowTrackGuidance,
+  type ClipTap,
+} from "@/lib/console-guidance";
+import { TrackVocalGuidancePanel } from "@/components/track-vocal-guidance";
+import {
+  AI_GUIDANCE_PREF_KEY,
+  parseAiGuidancePref,
+} from "@/lib/vocals-guidance/track-guidance";
 import { shouldIgnoreConsoleShortcut } from "@/lib/keyboard-shortcut-guard";
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -1730,7 +1742,24 @@ export function ProducerView({
   const [isConsoleRecording, setIsConsoleRecording] = useState(false);
   const [countInEnabled, setCountInEnabled] = useState(true);
   const [countInBeat, setCountInBeat] = useState<number | null>(null);
-  const [lyricsOpen, setLyricsOpen] = useState(true);
+  /** AI guidance toggle: lyric cues + per-track recording guidance. Persisted. */
+  const [aiGuideEnabled, setAiGuideEnabled] = useState(true);
+  useEffect(() => {
+    try {
+      setAiGuideEnabled(parseAiGuidancePref(window.localStorage.getItem(AI_GUIDANCE_PREF_KEY)));
+    } catch {
+      /* keep default on */
+    }
+  }, []);
+  /** Vocal track guidance was requested for by clicking/selecting it. */
+  const [guidanceTrackId, setGuidanceTrackId] = useState<string | null>(null);
+  const [dismissedGuidanceTrackId, setDismissedGuidanceTrackId] = useState<string | null>(null);
+  const aiGuideEnabledRef = useRef(aiGuideEnabled);
+  aiGuideEnabledRef.current = aiGuideEnabled;
+  const isConsoleRecordingRef = useRef(isConsoleRecording);
+  isConsoleRecordingRef.current = isConsoleRecording;
+  const countInBeatRef = useRef(countInBeat);
+  countInBeatRef.current = countInBeat;
   const [lyricVisible, setLyricVisible] = useState(false);
   const [guideReplay, setGuideReplay] = useState(0);
   const [recordSeconds, setRecordSeconds] = useState(0);
@@ -1868,6 +1897,7 @@ export function ProducerView({
   const clipToolsRef = useRef<HTMLDivElement | null>(null);
   const lastClipTapRef = useRef<ClipTap | null>(null);
   const clipTouchStartRef = useRef<{ id: string; x: number; y: number } | null>(null);
+  const clipGuidanceTapRef = useRef<{ id: string; x: number; y: number } | null>(null);
   useEffect(() => {
     if (!clipToolsOpen) return;
     const dismiss = (event: PointerEvent) => {
@@ -1879,6 +1909,51 @@ export function ProducerView({
     return () => { document.removeEventListener("pointerdown", dismiss); document.removeEventListener("keydown", escape); };
   }, [clipToolsOpen]);
   useEffect(() => { setClipToolsOpen(false); }, [selectedTrackId]);
+  // Guidance follows the clicked/selected vocal track (see lib/console-guidance
+  // rules). Selection alone never opens clip tools; this panel is non-modal.
+  useEffect(() => {
+    const layer = layersRef.current.find((l) => l.id === selectedTrackId);
+    setGuidanceTrackId(
+      guidanceTrackOnSelect({
+        selectedTrackId,
+        isVocalTrack: Boolean(layer),
+        enabled: aiGuideEnabledRef.current,
+        isRecording: isConsoleRecordingRef.current,
+        isCountingIn: countInBeatRef.current != null,
+        isPlaying: playingRef.current,
+      })
+    );
+    // Only a selection change requests guidance — stopping playback/recording
+    // must not pop the panel up afterwards.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedTrackId]);
+  // Never leave guidance up into a take or playback.
+  useEffect(() => {
+    if (isConsoleRecording || countInBeat != null || playing) setGuidanceTrackId(null);
+  }, [isConsoleRecording, countInBeat, playing]);
+  /** Explicit track click: (re)show that track's guidance, even after dismiss. */
+  function noteGuidanceTrackClick(trackId: string) {
+    if (!aiGuideEnabled || isConsoleRecording || countInBeat != null || playing) return;
+    setDismissedGuidanceTrackId(null);
+    setGuidanceTrackId(trackId);
+  }
+  function toggleAiGuide() {
+    const next = !aiGuideEnabled;
+    setAiGuideEnabled(next);
+    try {
+      window.localStorage.setItem(AI_GUIDANCE_PREF_KEY, next ? "1" : "0");
+    } catch {
+      /* preference just won't persist */
+    }
+    setGuideReplay((v) => v + 1);
+    if (!next) {
+      setGuidanceTrackId(null);
+    } else if (selectedTrackId && selectedTrackId !== "beat" && !isConsoleRecording && !playing) {
+      // Turning guidance on with a track already chosen shows its guidance.
+      setDismissedGuidanceTrackId(null);
+      setGuidanceTrackId(selectedTrackId);
+    }
+  }
   const [trackPrompt, setTrackPrompt] = useState("");
   const [productionDirection, setProductionDirection] = useState<ProductionDirection | null>(null);
   const [directionNote, setDirectionNote] = useState<string | null>(null);
@@ -2832,6 +2907,7 @@ export function ProducerView({
     }
     setClipToolsOpen(false);
     clipTouchStartRef.current = e.pointerType === "touch" && mode === "move" ? { id, x: e.clientX, y: e.clientY } : null;
+    clipGuidanceTapRef.current = mode === "move" ? { id, x: e.clientX, y: e.clientY } : null;
     e.stopPropagation();
     e.preventDefault();
     const originOffset = resolveClipOffset(id);
@@ -2898,6 +2974,16 @@ export function ProducerView({
       updateLocalLayer(d.id, s, en, off);
     };
     const onUp = (event: PointerEvent) => {
+      const guidanceTap = clipGuidanceTapRef.current;
+      clipGuidanceTapRef.current = null;
+      if (
+        guidanceTap &&
+        event.type === "pointerup" &&
+        isClipTap(guidanceTap, { x: event.clientX, y: event.clientY })
+      ) {
+        // A tap (not a drag) on a clip asks for that track's guidance.
+        noteGuidanceTrackClick(guidanceTap.id.split("::")[0]);
+      }
       const start = clipTouchStartRef.current;
       clipTouchStartRef.current = null;
       if (start && event.type === "pointerup" && isClipTap(start, { x: event.clientX, y: event.clientY })) {
@@ -6324,11 +6410,11 @@ export function ProducerView({
   const shownLyric = activeLyric || nextLyric;
   const lyricCueKey = shownLyric ? `${shownLyric.trackId}:${shownLyric.startMs}:${shownLyric.text}:${activeLyric ? "now" : "next"}` : null;
   useEffect(() => {
-    if (!lyricsOpen || !lyricCueKey) { setLyricVisible(false); return; }
+    if (!aiGuideEnabled || !lyricCueKey) { setLyricVisible(false); return; }
     setLyricVisible(true);
     const timer = window.setTimeout(() => setLyricVisible(false), GUIDE_DURATION_MS);
     return () => window.clearTimeout(timer);
-  }, [lyricsOpen, lyricCueKey, guideReplay]);
+  }, [aiGuideEnabled, lyricCueKey, guideReplay]);
 
   const getCtx = useCallback(() => {
     // A closed context (e.g. after a remount) stays silent forever — replace it
@@ -9213,23 +9299,22 @@ export function ProducerView({
           {countInBeat != null ? `${countInBeat} / 4` : "Count-in"}
         </button>
 
-        {lyricTimeline.length ? (
-          <button
-            type="button"
-            aria-pressed={lyricsOpen}
-            className="ap-console-secondary ap-console-guide"
-            aria-label="AI recording guide"
-            onClick={() => { setLyricsOpen((v) => !v); setGuideReplay((v) => v + 1); }}
-            style={{
-              ...iconBtn(border, surface, text),
-              color: lyricsOpen ? brass : text,
-              borderColor: lyricsOpen ? brass : border,
-              width: "auto", minWidth: "max-content", padding: "0 12px", whiteSpace: "nowrap", flexShrink: 0, fontSize: 12, fontWeight: 700,
-            }}
-          >
-            AI guide
-          </button>
-        ) : null}
+        <button
+          type="button"
+          aria-pressed={aiGuideEnabled}
+          className="ap-console-secondary ap-console-guide"
+          aria-label="AI recording guide"
+          title={aiGuideEnabled ? "AI guidance on — tap a vocal track for how to record it" : "AI guidance off"}
+          onClick={toggleAiGuide}
+          style={{
+            ...iconBtn(border, surface, text),
+            color: aiGuideEnabled ? brass : text,
+            borderColor: aiGuideEnabled ? brass : border,
+            width: "auto", minWidth: "max-content", padding: "0 12px", whiteSpace: "nowrap", flexShrink: 0, fontSize: 12, fontWeight: 700,
+          }}
+        >
+          AI guide
+        </button>
 
         <button
           type="button"
@@ -9479,23 +9564,22 @@ export function ProducerView({
             >
               {countInBeat != null ? `${countInBeat} / 4` : "Count-in"}
             </button>
-            {lyricTimeline.length ? (
-              <button
-                type="button"
-                aria-pressed={lyricsOpen}
-                onClick={() => { setLyricsOpen((v) => !v); setGuideReplay((v) => v + 1); }}
-                style={{
-                  ...iconBtn(border, surface, text),
-                  width: "auto", minWidth: "max-content", padding: "0 14px", whiteSpace: "nowrap",
-                  fontSize: 12, fontWeight: 700,
-                  color: lyricsOpen ? brass : text,
-                  borderColor: lyricsOpen ? brass : border,
-                  background: lyricsOpen ? "rgba(193,122,18,0.15)" : surface,
-                }}
-              >
-                AI guide
-              </button>
-            ) : null}
+            <button
+              type="button"
+              aria-pressed={aiGuideEnabled}
+              aria-label="AI recording guide"
+              onClick={toggleAiGuide}
+              style={{
+                ...iconBtn(border, surface, text),
+                width: "auto", minWidth: "max-content", padding: "0 14px", whiteSpace: "nowrap",
+                fontSize: 12, fontWeight: 700,
+                color: aiGuideEnabled ? brass : text,
+                borderColor: aiGuideEnabled ? brass : border,
+                background: aiGuideEnabled ? "rgba(193,122,18,0.15)" : surface,
+              }}
+            >
+              AI guide
+            </button>
             <button
               type="button"
               aria-pressed={loopOn}
@@ -9860,6 +9944,35 @@ export function ProducerView({
       )}
 
       {(() => {
+        const guidanceLayer = layers.find((l) => l.id === guidanceTrackId);
+        if (
+          projectId &&
+          guidanceLayer &&
+          shouldShowTrackGuidance({
+            enabled: aiGuideEnabled,
+            guidanceTrackId,
+            dismissedTrackId: dismissedGuidanceTrackId,
+            isRecording: isConsoleRecording,
+            isCountingIn: countInBeat != null,
+            isPlaying: playing,
+          })
+        ) {
+          return (
+            <TrackVocalGuidancePanel
+              projectId={projectId}
+              track={{
+                id: guidanceLayer.id,
+                label: guidanceLayer.label,
+                role: guidanceLayer.role,
+                sectionLabel: guidanceLayer.sectionLabel,
+                lyric: guidanceLayer.lyric,
+              }}
+              tempoBpm={tempoBpm}
+              onDismiss={() => setDismissedGuidanceTrackId(guidanceLayer.id)}
+              onDisable={toggleAiGuide}
+            />
+          );
+        }
         const sel = layers.find((l) => l.id === selectedTrackId);
         const guide = sel && !sel.audioUrl && !(sel.clips && sel.clips.length) ? sel.lyric : null;
         if (!sel || !guide) return null;
@@ -10177,7 +10290,7 @@ export function ProducerView({
                   sidebarCollapsed
                     ? () => {
                         setSelectedTrackId(tr.id);
-                        if (tr.kind === "vocal") setArmedTrackId(tr.id);
+                        if (tr.kind === "vocal") { setArmedTrackId(tr.id); noteGuidanceTrackClick(tr.id); }
                         setExpandedId(tr.id);
                         setSidebarCollapsed(false);
                       }
@@ -10251,7 +10364,7 @@ export function ProducerView({
                         setExpandedId(tr.id);
                       }
                       setSelectedTrackId(tr.id);
-                      if (tr.kind === "vocal") setArmedTrackId(tr.id);
+                      if (tr.kind === "vocal") { setArmedTrackId(tr.id); noteGuidanceTrackClick(tr.id); }
                     }}
                     onDoubleClick={(e) => {
                       e.preventDefault();
@@ -10951,7 +11064,7 @@ export function ProducerView({
                     // Empty lane / background — place playhead like a DAW
                     seekFromClientX(e.clientX);
                     setSelectedTrackId(tr.id);
-                    if (tr.kind === "vocal") setArmedTrackId(tr.id);
+                    if (tr.kind === "vocal") { setArmedTrackId(tr.id); noteGuidanceTrackClick(tr.id); }
                   }}
                 >
                   {trackBusy[tr.id] ? (
@@ -13230,7 +13343,7 @@ placeholder="Ask AP anything…"
 
 
       
-      {lyricsOpen && lyricVisible && lyricTimeline.length && (!isNarrow || isConsoleRecording || countInBeat != null) ? (() => {
+      {aiGuideEnabled && lyricVisible && lyricTimeline.length && (!isNarrow || isConsoleRecording || countInBeat != null) ? (() => {
         const shown = activeLyric || nextLyric;
         if (!shown) return null;
         const layer = layers.find((l) => l.id === shown.trackId);

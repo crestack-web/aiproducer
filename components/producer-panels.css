@@ -86,3 +86,31 @@
  .ap-console-count-in,.ap-console-guide{padding:0 8px!important;font-size:11.5px!important}
  .ap-console-header>.ap-console-title{flex:1 1 60px!important;min-width:60px!important}
 }
+
+/* Per-track AI guidance: in-flow panel under the transport for the clicked
+   vocal track only. Non-modal — selection, dragging and Record stay live. */
+.ap-track-guidance{flex-shrink:0;margin:6px 12px;padding:10px 12px;border-radius:12px;border:1px solid color-mix(in oklab,var(--ap-panel-accent) 38%,transparent);background:color-mix(in oklab,var(--ap-panel-accent) 8%,var(--ap-panel-surface));color:var(--ap-panel-text);max-height:38dvh;overflow-y:auto;overscroll-behavior:contain;box-sizing:border-box}
+.ap-track-guidance-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.ap-track-guidance-eyebrow{color:var(--ap-panel-accent);font-size:10px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;flex-shrink:0}
+.ap-track-guidance-title{font-size:13.5px;font-weight:750;min-width:0;overflow-wrap:anywhere}
+.ap-track-guidance-role{color:var(--ap-panel-muted);font-weight:600}
+.ap-track-guidance-context{color:var(--ap-panel-muted);font-size:12px;flex-shrink:0}
+.ap-track-guidance-actions{margin-left:auto;display:inline-flex;align-items:center;gap:4px;flex-shrink:0}
+.ap-track-guidance-off{background:none;border:none;color:var(--ap-panel-muted);font:inherit;font-size:12px;font-weight:650;cursor:pointer;padding:8px 6px;min-height:36px}
+.ap-track-guidance-close{background:none;border:none;color:var(--ap-panel-muted);font:inherit;font-size:20px;line-height:1;cursor:pointer;width:36px;height:36px;border-radius:999px}
+.ap-track-guidance-body{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:6px 20px;margin-top:4px}
+.ap-track-guidance-what{margin:0 0 6px;font-size:13px;line-height:1.45}
+.ap-track-guidance-steps{margin:0;padding-left:18px;font-size:13px;line-height:1.5;color:var(--ap-panel-muted)}
+.ap-track-guidance-lyric{margin:8px 0 0;font-size:13px;line-height:1.45;overflow-wrap:anywhere}
+.ap-track-guidance-lyric span{color:var(--ap-panel-accent);font-weight:700}
+.ap-track-guidance-example{margin:0 0 10px;font-size:13px;line-height:1.45;color:var(--ap-panel-muted);overflow-wrap:anywhere}
+.ap-track-guidance-ready{margin:8px 0 0;font-size:12px;font-style:italic;color:var(--ap-panel-muted)}
+.ap-guidance-hear{min-height:40px;padding:8px 14px;border-radius:999px;border:1px solid color-mix(in oklab,var(--ap-panel-accent) 55%,transparent);background:transparent;color:var(--ap-panel-accent);font:inherit;font-size:13px;font-weight:700;cursor:pointer;max-width:100%}
+.ap-guidance-hear:disabled{opacity:.55;cursor:wait}
+.ap-guidance-audio{width:100%;height:36px;display:block}
+.ap-guidance-error{margin:8px 0 0;font-size:12px;color:#F07167;overflow-wrap:anywhere}
+@media(max-width:720px){
+ .ap-track-guidance{margin:6px 8px;max-height:44dvh}
+ .ap-track-guidance-body{grid-template-columns:minmax(0,1fr)}
+ .ap-guidance-hear{width:100%}
+}
