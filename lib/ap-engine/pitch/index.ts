@@ -7,6 +7,7 @@ import { applyPitchCorrection } from "./correction";
 import { polishTiming } from "./timing";
 import { applyFormantPreserve, selectFormantStrategy } from "./formant";
 import { gentlePitchEnabled, polishVocalLayerGentle, type GentlePolishOptions } from "./gentle";
+import { resolveKeyWithBeatHint, type BeatKeyHint } from "./scale";
 import type { CorrectionProfile, PitchQC, PolishResult, VocalPolishDecision } from "./types";
 
 export * from "./types";
@@ -48,6 +49,7 @@ function polishVocalLayerLegacy(opts: {
   keyRoot?: number | null;
   /** Artist-chosen scale. Undefined = detect. */
   scale?: "major" | "minor" | "chromatic" | null;
+  beatKey?: BeatKeyHint | null;
 }): PolishResult {
   const src = cloneStereo(opts.pcm);
   const mono = stereoToMono(src);
@@ -64,6 +66,16 @@ function polishVocalLayerLegacy(opts: {
       keyMidiRoot: scale === "chromatic" ? (manualKey ?? analysis.keyMidiRoot ?? 0) : (manualKey ?? analysis.keyMidiRoot),
       scale,
     };
+  } else if (opts.beatKey) {
+    const resolved = resolveKeyWithBeatHint({
+      vocalRoot: analysis.keyMidiRoot,
+      vocalScale: analysis.scale,
+      vocalConfidence: analysis.keyConfidence,
+      beatKey: opts.beatKey,
+    });
+    if (resolved.source === "beat") {
+      analysis = { ...analysis, keyMidiRoot: resolved.root, scale: resolved.scale };
+    }
   }
   let decision: VocalPolishDecision = decideVocalPolish({
     analysis,
@@ -115,7 +127,26 @@ function polishVocalLayerLegacy(opts: {
   };
 
   if (!decision.enabled) {
-    return { pcm: src, analysis, decision, noteDecisions, qc: qcBase, applied: false };
+    const timing = polishTiming({
+      layer: src,
+      leadReference: opts.leadReference || null,
+      role: opts.role,
+      tightness: Math.max(decision.timingTightness, opts.role === "double" ? 0.65 : 0),
+    });
+    return {
+      pcm: timing.pcm,
+      analysis,
+      decision: {
+        ...decision,
+        notes: [
+          ...decision.notes,
+          ...(timing.shiftMs !== 0 ? [`timing_shift_ms:${timing.shiftMs.toFixed(1)}`] : []),
+        ],
+      },
+      noteDecisions,
+      qc: qcBase,
+      applied: Math.abs(timing.shiftMs) > 0.5,
+    };
   }
 
   const corr = applyPitchCorrection(

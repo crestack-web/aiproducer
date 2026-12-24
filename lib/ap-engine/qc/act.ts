@@ -150,3 +150,36 @@ export function buildQualitySummary(opts: {
     warnings,
   };
 }
+
+/**
+ * Badness score for a QC state (lower = better). Round 2: the re-master was
+ * accepted whenever it was merely finite and the right length, so a fix that
+ * landed balance but pushed loudness/true-peak/clipping backwards shipped
+ * anyway. Balance outside the window, clipping, true-peak over and loudness
+ * distance from target all count; balance inside the window is free.
+ */
+export function qcStateScore(s: QcActState, targetLufs: number): number {
+  let score = 0;
+  if (s.balanceLu !== null && Number.isFinite(s.balanceLu)) {
+    if (s.balanceLu < VOCAL_TO_BEAT_LU.min) score += (VOCAL_TO_BEAT_LU.min - s.balanceLu) * 2;
+    if (s.balanceLu > VOCAL_TO_BEAT_LU.max) score += (s.balanceLu - VOCAL_TO_BEAT_LU.max) * 2;
+  }
+  if (s.mixClipRatio > QC_CLIP_RATIO_MAX) score += 2 + s.mixClipRatio * 100;
+  if (Number.isFinite(s.truePeakDb) && s.truePeakDb > TRUE_PEAK_MAX_DBTP) {
+    score += (s.truePeakDb - TRUE_PEAK_MAX_DBTP) * 3;
+  }
+  if (Number.isFinite(s.loudnessLufs) && Number.isFinite(targetLufs)) {
+    score += Math.abs(s.loudnessLufs - targetLufs) * 0.5;
+  }
+  return Math.round(score * 1000) / 1000;
+}
+
+/** Accept the QC re-master only when it measurably improves the score. */
+export function isQcImprovement(
+  before: QcActState,
+  after: QcActState,
+  targetLufs: number
+): boolean {
+  if (!Number.isFinite(after.loudnessLufs) || after.loudnessLufs <= -60) return false;
+  return qcStateScore(after, targetLufs) < qcStateScore(before, targetLufs) - 0.05;
+}

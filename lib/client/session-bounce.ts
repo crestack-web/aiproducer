@@ -99,7 +99,11 @@ export function encodeWavStereo(left: Float32Array, right: Float32Array, sampleR
   let o = 44;
   for (let i = 0; i < n; i++) {
     for (const s of [left[i] || 0, right[i] || 0]) {
-      const v = Math.max(-1, Math.min(1, s));
+      // TPDF dither (±1 LSB) before 16-bit quantization, matching
+      // lib/ap-engine/dsp.ts encodeStereoWav — undithered truncation made
+      // quiet tails/reverb decay gritty and correlated with the signal.
+      const dither = (Math.random() - Math.random()) / 32768;
+      const v = Math.max(-1, Math.min(1, s + dither));
       view.setInt16(o, v < 0 ? Math.round(v * 32768) : Math.round(v * 32767), true);
       o += 2;
     }
