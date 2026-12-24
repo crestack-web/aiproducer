@@ -131,14 +131,18 @@ function mixGlueParams(vibe: { busCompressionRatio: number; busAttackMs: number 
   attackMs: number;
   releaseMs: number;
   makeupDb: number;
+  detectorHighPassHz: number;
 } {
+  // Detector HPF 130 Hz + no makeup: full-band peak detection let kick/sub
+  // duck the vocal on every beat; makeup just pushed peaks into the limiter.
   if (glueV2Enabled()) {
     return {
       thresholdDb: -10,
       ratio: Math.max(1.2, Math.min(1.5, vibe.busCompressionRatio)),
       attackMs: Math.max(30, Math.min(60, vibe.busAttackMs)),
-      releaseMs: 180,
-      makeupDb: 0.6,
+      releaseMs: 220,
+      makeupDb: 0,
+      detectorHighPassHz: 130,
     };
   }
   return {
@@ -147,6 +151,7 @@ function mixGlueParams(vibe: { busCompressionRatio: number; busAttackMs: number 
     attackMs: Math.max(10, Math.min(60, vibe.busAttackMs)),
     releaseMs: 180,
     makeupDb: 0.6,
+    detectorHighPassHz: 130,
   };
 }
 
@@ -1182,6 +1187,19 @@ export async function runFastArrangement(opts: {
         }
       }
 
+      // 5 ms edge micro-fades: Produce summed layers with hard splices (click
+      // when a take starts/ends mid-waveform); Console preview fades, final didn't.
+      {
+        const fade = Math.min(Math.floor(pcm.sampleRate * 0.005), Math.floor(pcm.left.length / 2));
+        for (let i = 0; i < fade; i++) {
+          const g = 0.5 - 0.5 * Math.cos((Math.PI * i) / fade);
+          pcm.left[i] = (pcm.left[i] || 0) * g;
+          pcm.right[i] = (pcm.right[i] || 0) * g;
+          const j = pcm.left.length - 1 - i;
+          pcm.left[j] = (pcm.left[j] || 0) * g;
+          pcm.right[j] = (pcm.right[j] || 0) * g;
+        }
+      }
       const startMs = Math.max(0, Number(v.startMs) || 0);
       const peakPreMix = Math.max(peakOf(pcm.left), peakOf(pcm.right));
       layers.push({
@@ -1466,10 +1484,10 @@ export async function runFastArrangement(opts: {
       ) {
         const base = 0.78;
         const diff0 = vocalLufs - (beatActiveLufs + 20 * Math.log10(base));
-        // AP_MIX_BALANCE_V2: vocal 0..+1.5 LU over the beat, beat gain 0.70-1.0
+        // AP_MIX_BALANCE_V2: vocal +1.5..+3 LU over the beat, beat gain 0.70-0.90
         // (legacy: 1..3 LU, 0.55-0.95).
         // AP_LEAD_ARRANGEMENT: beat may drop to 0.55; any remaining shortfall lifts the
-        // vocal bus (max +6 dB) so the balance lands inside 0..+1.5 LU. Peaks are handled
+        // vocal bus (max +6 dB) so the balance lands inside +1.5..+3 LU. Peaks are handled
         // by the mix-bus trim + master soft clipper/limiter, not by pre-gain cuts.
         const leadArr = leadArrangementEnabled();
         const bal = beatGainForBalance(
@@ -1629,7 +1647,7 @@ export async function runFastArrangement(opts: {
   const mixTrimDb = mixBusPeakSafety(mix);
   const mixPeak = Math.max(peakOf(mix.left), peakOf(mix.right), 1e-9);
   const mixRmsProxyDb = estimateLoudnessProxyDb(mix);
-  let mixWav = encodeStereoWav(mix);
+  let mixWav = encodeStereoWav(mix, 24);
 
   await report("mixing"); // bus glue done — keep UI moving past 80%
   await report("mastering");
@@ -1810,7 +1828,7 @@ export async function runFastArrangement(opts: {
           master2.left.length === master.left.length
         ) {
           master = master2;
-          mixWav = encodeStereoWav(mix2);
+          mixWav = encodeStereoWav(mix2, 24);
           loudnessReport = agent2.loudness ?? loudnessReport;
           masterSummary = agent2.summary;
           masterSteps = [...agent2.steps.slice(0, 11), "qc_act_remaster"];

@@ -1,13 +1,14 @@
 import type { PcmStereo } from "../types";
 
 /**
- * Apply stereo width: 0 = mono center, 1 = strong L/R bias of mid/side.
+ * Apply stereo width: 0 = unchanged, 1 = strong widening, negative narrows
+ * toward mono (verse "tighten" was a no-op when negatives clamped to 0).
  * constantPower=false (default): legacy soft pan (one side attenuated linearly).
  * constantPower=true: cos/sin equal-power law scaled by sqrt(2), so a centred source
  * keeps exactly its level (both gains 1 at pan 0) and the total power is constant.
  */
 export function applyWidth(pcm: PcmStereo, width: number, pan = 0, constantPower = false): void {
-  const w = Math.max(0, Math.min(1, width));
+  const w = Math.max(-0.7, Math.min(1, width));
   const p = Math.max(-1, Math.min(1, pan));
   let lg = 1;
   let rg = 1;
@@ -26,7 +27,7 @@ export function applyWidth(pcm: PcmStereo, width: number, pan = 0, constantPower
     const r = pcm.right[i] || 0;
     const mid = 0.5 * (l + r);
     const side = 0.5 * (l - r);
-    const sideW = side * (1 + w * 1.4);
+    const sideW = side * Math.max(0, 1 + w * 1.4);
     pcm.left[i] = (mid + sideW) * lg;
     pcm.right[i] = (mid - sideW) * rg;
   }

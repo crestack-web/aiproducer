@@ -20,7 +20,10 @@ export function stackSpreadEnabled(): boolean {
 /**
  * Beat gain from the measured vocal-vs-beat difference at the base gain.
  * diff0 = vocal LUFS - (beat active LUFS at `base`).
- * V2: desired vocal-over-beat 0..+1.5 LU, gain clamp 0.70-1.0.
+ * V2: desired vocal-over-beat +1.5..+3 LU, gain clamp 0.70-0.90. (Was 0..+1.5:
+ * equal integrated LUFS is not equal audibility for a narrowband phone vocal
+ * against a dense broadband beat — the lead read buried, and a loud vocal made
+ * the balancer RAISE the beat toward it.)
  * Old: desired 1..3 LU, gain clamp 0.55-0.95.
  */
 export function beatGainForBalance(
@@ -30,11 +33,11 @@ export function beatGainForBalance(
   /** Optional V2 beat-gain floor override (AP_LEAD_ARRANGEMENT uses 0.55; default 0.70). */
   v2Floor?: number
 ): { gain: number; desiredLu: number } {
-  const desiredLu = v2 ? Math.max(0, Math.min(1.5, diff0)) : Math.max(1, Math.min(3, diff0));
+  const desiredLu = v2 ? Math.max(1.5, Math.min(3, diff0)) : Math.max(1, Math.min(3, diff0));
   const g = base * Math.pow(10, (diff0 - desiredLu) / 20);
   const floor =
     typeof v2Floor === "number" && Number.isFinite(v2Floor) ? Math.max(0.3, Math.min(0.7, v2Floor)) : 0.7;
-  const gain = v2 ? Math.max(floor, Math.min(1.0, g)) : Math.max(0.55, Math.min(0.95, g));
+  const gain = v2 ? Math.max(floor, Math.min(0.9, g)) : Math.max(0.55, Math.min(0.95, g));
   return { gain, desiredLu };
 }
 

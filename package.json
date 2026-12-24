@@ -42,7 +42,8 @@
     "test:console-transport": "tsx --test lib/audio/__tests__/console-transport.test.ts",
     "test:p1-money": "node scripts/test-p1-money.mjs",
     "test:hook-rules": "node scripts/test-hook-rules.mjs",
-    "test:vocals-guidance": "node scripts/test-vocals-guidance.mjs"
+    "test:vocals-guidance": "node scripts/test-vocals-guidance.mjs",
+    "test:produce-mix-quality": "tsx scripts/test-produce-mix-quality.mts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.5.2",

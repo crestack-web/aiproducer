@@ -63,10 +63,9 @@ const baseDecision = (): ProductionDecision => ({
 });
 
 // 1. Balanced mix: vocal measured on stems, no vocal codes
-// (vocal 0.09 ≈ +0.7 LU over this beat — inside the -3..+3 LU window of AP_MIX_BALANCE_V2;
-//  the old 0.13 sat ≈ +3.9 LU, which only fit the old +6 LU ceiling)
+// (vocal 0.12 sits inside the -1..+4.5 LU vocal-forward window)
 {
-  const v = tone(0.09, 220), b = beat(0.35);
+  const v = tone(0.12, 220), b = beat(0.35);
   const qc = runQc(sum(v, b, 0.8), sum(v, b), { vocal: v, beat: b });
   const vb = qc.metrics.vocalToBeatLu;
   check("balanced: vocal-to-beat measured from stems", typeof vb === "number", `vocalToBeatLu=${vb}`);

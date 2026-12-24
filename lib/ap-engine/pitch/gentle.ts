@@ -151,11 +151,18 @@ export function polishVocalLayerGentle(opts: GentlePolishOptions): PolishResult 
       notes: [...decision.notes, `mind_strength:${bias.toFixed(2)}`],
     };
   }
-  const capCents = userAt ? decision.maxCorrectionCents : Math.min(decision.maxCorrectionCents, GENTLE_MAX_CENTS);
+  // Genre-aware gentle caps: flat 0.35/40c nullified trap/pop/afro/R&B profiles
+  // (a note 30c flat got ~10c correction — still audibly flat, reads "not
+  // produced"). Modern genres expect audible tuning; ballad/gospel stay gentle.
+  const g = String(opts.genre ?? "").toLowerCase();
+  const modernTuning = /trap|pop|afro|amapiano|hip|rap|drill|r&b|rnb|dancehall|reggaeton/.test(g);
+  const gentleStrength = modernTuning ? 0.55 : 0.4;
+  const gentleCents = modernTuning ? 70 : 50;
+  const capCents = userAt ? decision.maxCorrectionCents : Math.min(decision.maxCorrectionCents, gentleCents);
   if (!userAt) {
     decision = {
       ...decision,
-      correctionStrength: Math.min(GENTLE_MAX_STRENGTH, decision.correctionStrength),
+      correctionStrength: Math.min(gentleStrength, decision.correctionStrength),
       preserveVibrato: true,
       notes: [...decision.notes, "gentle_pitch"],
     };

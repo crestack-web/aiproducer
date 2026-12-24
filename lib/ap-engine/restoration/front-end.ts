@@ -96,7 +96,7 @@ function spectralFlatnessProxy(mono: Float32Array, sr: number): number {
   return Math.min(1, Math.sqrt(high / low));
 }
 
-function transientPreservationScore(before: Float32Array, after: Float32Array): number {
+function transientPreservationScore(before: Float32Array, after: Float32Array, levelGainDb = 0): number {
   const n = Math.min(before.length, after.length);
   let peakB = 0;
   let peakA = 0;
@@ -106,7 +106,8 @@ function transientPreservationScore(before: Float32Array, after: Float32Array): 
     peakA = Math.max(peakA, Math.abs(after[i] || 0));
   }
   if (peakB < 1e-6) return 1;
-  const ratio = peakA / peakB;
+  // Normalize by the level gain: a loud take turned down -12 dB is not "damaged".
+  const ratio = peakA / (peakB * Math.pow(10, levelGainDb / 20));
   return Math.max(0, Math.min(1, ratio));
 }
 
@@ -207,17 +208,26 @@ export function runRestorationFrontEnd(raw: PcmStereo): RestorationFrontEndResul
   else if (noiseBeforeDb > -48) maxNrDb = 10;
   else if (noiseBeforeDb < -58) maxNrDb = 5;
 
+  // Thresholds must live in the POST-gain domain: pcm was just leveled by
+  // levelGainDb (up to +18/-12 dB), so the pre-gain noise floor was wrong by
+  // exactly that much — NR did nothing on boosted quiet takes (where it matters
+  // most) and ate phrase endings on loud takes turned down.
+  const noiseAfterGainDb = noiseBeforeDb + levelGainDb;
   if (maxNrDb > 0) {
     try {
-      const nr = adaptiveNoiseReduce(pcm, noiseBeforeDb, maxNrDb);
+      const nr = adaptiveNoiseReduce(pcm, noiseAfterGainDb, maxNrDb);
       pcm = nr.pcm;
     } catch {
       /* keep un-reduced take */
     }
   }
-  const gateDb = Math.min(-58, noiseBeforeDb - 4);
-  gateInPlace(pcm.left, pcm.sampleRate, gateDb);
-  gateInPlace(pcm.right, pcm.sampleRate, gateDb);
+  // One broadband expander only: when NR ran, stacking the gate + de-reverb
+  // expander on top made the room breathe/pump between phrases.
+  if (maxNrDb <= 0) {
+    const gateDb = Math.min(-58, noiseAfterGainDb - 4);
+    gateInPlace(pcm.left, pcm.sampleRate, gateDb);
+    gateInPlace(pcm.right, pcm.sampleRate, gateDb);
+  }
   if (cleanTake) {
     flags.push("clean_take_nr_skipped");
     plain.push("clean source — noise reduction skipped; space preserved");
@@ -248,7 +258,7 @@ export function runRestorationFrontEnd(raw: PcmStereo): RestorationFrontEndResul
 
   const mono1 = stereoToMono(pcm);
   const noiseAfterDb = estimateNoiseFloorDb(mono1, pcm.sampleRate);
-  const transientScore = transientPreservationScore(mono0, mono1);
+  const transientScore = transientPreservationScore(mono0, mono1, levelGainDb);
 
   let artifactRisk = 0;
   artifactRisk += Math.max(0, (maxNrDb - 6) / 20) * 0.35;

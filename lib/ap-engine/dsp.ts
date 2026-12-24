@@ -246,7 +246,16 @@ function envelopeFollow(
 export function compressStereo(s: PcmStereo, p: CompressorParams): void {
   const n = Math.min(s.left.length, s.right.length);
   const env = new Float32Array(n);
-  envelopeFollow(s.left.subarray(0, n), s.right.subarray(0, n), s.sampleRate, p.attackMs, p.releaseMs, env);
+  // Optional detector high-pass: bus glue must not pump on kick/sub peaks.
+  let detL: Float32Array = s.left.subarray(0, n);
+  let detR: Float32Array = s.right.subarray(0, n);
+  if (p.detectorHighPassHz && p.detectorHighPassHz > 20) {
+    detL = new Float32Array(detL);
+    detR = new Float32Array(detR);
+    highPassInPlace(detL, s.sampleRate, p.detectorHighPassHz);
+    highPassInPlace(detR, s.sampleRate, p.detectorHighPassHz);
+  }
+  envelopeFollow(detL, detR, s.sampleRate, p.attackMs, p.releaseMs, env);
   const makeup = dbToGain(p.makeupDb);
   for (let i = 0; i < n; i++) {
     const g = compGain(env[i], p) * makeup;
@@ -448,9 +457,12 @@ export function saturateInPlace(buf: Float32Array, amount: number): void {
   const a = Math.max(0, Math.min(1, amount));
   if (a < 0.01) return;
   const drive = 1 + a * 2.5;
+  // Unity small-signal gain: tanh(drive*x)/drive. The old /tanh(drive) norm added
+  // +2.8..+5.9 dB to quiet signal (amount 0.04..0.35) — an uncompensated level
+  // jump + crest crush everywhere saturation ran (master, parallel crush).
   for (let i = 0; i < buf.length; i++) {
     const x = (buf[i] || 0) * drive;
-    buf[i] = Math.tanh(x) / Math.tanh(drive);
+    buf[i] = Math.tanh(x) / drive;
   }
 }
 

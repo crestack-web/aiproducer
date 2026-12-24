@@ -6,7 +6,7 @@
  *  (a) decideConsolePolicy: EQ only / comp only / reverb only / none / keepMySound / flag off
  *  (b) alternating L/R stack pans + constant-power pan keeps a centred source unchanged
  *  (c) soft clipper: 0 dBFS sine peak drops 1-1.5 dB, -12 dBFS sine changes < 0.1 dB
- *  (d) beat-level helper: V2 target 0..+1.5 LU, gain clamp 0.70-1.0 (legacy 1..3 / 0.55-0.95)
+ *  (d) beat-level helper: V2 target +1.5..+3 LU, gain clamp 0.70-0.90 (legacy 1..3 / 0.55-0.95)
  */
 import { decideConsolePolicy } from "../lib/ap-engine/mix/console-policy";
 import { assignStackPans, alternatePan, beatGainForBalance } from "../lib/ap-engine/mix/mix-balance";
@@ -159,11 +159,11 @@ function check(name: string, ok: boolean, detail = "") {
   const details: string[] = [];
   for (const d of [-12, -6, -2, 0, 0.7, 1.5, 3, 6, 12]) {
     const r = beatGainForBalance(d, 0.78, true);
-    if (!(r.desiredLu >= 0 && r.desiredLu <= 1.5 && r.gain >= 0.7 - 1e-9 && r.gain <= 1.0 + 1e-9)) ok = false;
+    if (!(r.desiredLu >= 1.5 && r.desiredLu <= 3 && r.gain >= 0.7 - 1e-9 && r.gain <= 0.9 + 1e-9)) ok = false;
     details.push(`${d}->${r.gain.toFixed(3)}`);
   }
-  check("beat level V2: target 0..+1.5 LU, gain 0.70-1.0", ok, details.join(" "));
-  const mid = beatGainForBalance(1, 0.78, true);
+  check("beat level V2: target +1.5..+3 LU, gain 0.70-0.90", ok, details.join(" "));
+  const mid = beatGainForBalance(2.25, 0.78, true);
   check("beat level V2: in-window diff keeps base gain", Math.abs(mid.gain - 0.78) < 1e-9, mid.gain.toFixed(4));
   let okOld = true;
   for (const d of [-12, 0, 2, 5, 12]) {

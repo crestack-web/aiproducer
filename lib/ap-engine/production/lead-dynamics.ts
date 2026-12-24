@@ -176,22 +176,26 @@ export function rideVocalShortTerm(
 export function serialLeadCompression(pcm: PcmStereo): { fastThresholdDb: number; slowThresholdDb: number } | null {
   const lvl = activeLevelDb(pcm);
   if (lvl <= -60) return null;
-  const fastThresholdDb = lvl + 3;
+  // Detector is PEAK (dsp.ts envelopeFollow), lvl is active RMS. Thresholds at
+  // RMS+3 put sustained peaks ~12 dB over a 4:1 fast stage = ~9 dB GR (design
+  // said 2-4), flattening consonants and pumping room tone. Crest-aware
+  // thresholds + gentler ratio/release land GR in the designed range.
+  const fastThresholdDb = lvl + 7;
   compressStereo(pcm, {
     thresholdDb: fastThresholdDb,
-    ratio: 4,
-    attackMs: 3,
-    releaseMs: 60,
-    makeupDb: 2,
+    ratio: 3,
+    attackMs: 5,
+    releaseMs: 90,
+    makeupDb: 1,
   });
   const lvl2 = activeLevelDb(pcm);
-  const slowThresholdDb = lvl2 + 0.5;
+  const slowThresholdDb = lvl2 + 3;
   compressStereo(pcm, {
     thresholdDb: slowThresholdDb,
-    ratio: 2,
-    attackMs: 20,
-    releaseMs: 200,
-    makeupDb: 1,
+    ratio: 1.8,
+    attackMs: 25,
+    releaseMs: 220,
+    makeupDb: 0.5,
   });
   return { fastThresholdDb, slowThresholdDb };
 }
@@ -218,9 +222,10 @@ export function parallelLeadCrush(pcm: PcmStereo, mix = 0.18): number {
   const lvlW = activeLevelDb(wet);
   if (lvlW > -100) applyGainStereo(wet, dbToGain(clamp(lvl - lvlW, -12, 12)));
   const n = Math.min(pcm.left.length, pcm.right.length, wet.left.length, wet.right.length);
+  // True crossfade (was dry + wet*m: +level and +noise floor on every lead).
   for (let i = 0; i < n; i++) {
-    pcm.left[i] = (pcm.left[i] || 0) + (wet.left[i] || 0) * m;
-    pcm.right[i] = (pcm.right[i] || 0) + (wet.right[i] || 0) * m;
+    pcm.left[i] = (pcm.left[i] || 0) * (1 - m) + (wet.left[i] || 0) * m;
+    pcm.right[i] = (pcm.right[i] || 0) * (1 - m) + (wet.right[i] || 0) * m;
   }
   peakSafety(pcm);
   return m;
