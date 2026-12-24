@@ -18,7 +18,7 @@ import { decideNoteCorrections, decideVocalPolish } from "./decision";
 import { applyPitchCorrection } from "./correction";
 import { polishTiming } from "./timing";
 import { applyFormantPreserve, selectFormantStrategy } from "./formant";
-import { nearestScaleMidi } from "./scale";
+import { nearestScaleMidi, resolveKeyWithBeatHint, type BeatKeyHint } from "./scale";
 import { hzToMidi } from "./detector";
 import type {
   CorrectionProfile,
@@ -50,6 +50,8 @@ export type GentlePolishOptions = {
   forcePreserveVibrato?: boolean;
   keyRoot?: number | null;
   scale?: "major" | "minor" | "chromatic" | null;
+  /** Beat-derived key hint; only rescues a weak/chromatic vocal estimate. */
+  beatKey?: BeatKeyHint | null;
 };
 
 function median(vals: number[]): number {
@@ -127,6 +129,16 @@ export function polishVocalLayerGentle(opts: GentlePolishOptions): PolishResult 
         scale === "chromatic" ? (manualKey ?? analysis.keyMidiRoot ?? 0) : (manualKey ?? analysis.keyMidiRoot),
       scale,
     };
+  } else if (opts.beatKey) {
+    const resolved = resolveKeyWithBeatHint({
+      vocalRoot: analysis.keyMidiRoot,
+      vocalScale: analysis.scale,
+      vocalConfidence: analysis.keyConfidence,
+      beatKey: opts.beatKey,
+    });
+    if (resolved.source === "beat") {
+      analysis = { ...analysis, keyMidiRoot: resolved.root, scale: resolved.scale };
+    }
   }
   // Console Auto-Tune panel on (autoTunePolishOptions sets forceProfile only then): respect it.
   const userAt = opts.forceProfile !== undefined;
@@ -188,14 +200,31 @@ export function polishVocalLayerGentle(opts: GentlePolishOptions): PolishResult 
     skippedLowConfidence: !decision.enabled,
     usedFallback: false,
   };
-  const skipAll = (reason: string[]): PolishResult => ({
-    pcm: src,
-    analysis,
-    decision: { ...decision, notes: [...reason, ...decision.notes] },
-    noteDecisions: decideNoteCorrections(analysis.notes, { ...decision, enabled: false }),
-    qc: qcBase,
-    applied: false,
-  });
+  const skipAll = (reason: string[]): PolishResult => {
+    // Double timing alignment runs even when pitch correction is skipped —
+    // a flam against the lead is audible whether or not tuning was needed.
+    const timing = polishTiming({
+      layer: src,
+      leadReference: opts.leadReference || null,
+      role: opts.role,
+      tightness: Math.max(decision.timingTightness, opts.role === "double" ? 0.65 : 0),
+    });
+    return {
+      pcm: timing.pcm,
+      analysis,
+      decision: {
+        ...decision,
+        notes: [
+          ...reason,
+          ...decision.notes,
+          ...(timing.shiftMs !== 0 ? [`timing_shift_ms:${timing.shiftMs.toFixed(1)}`] : []),
+        ],
+      },
+      noteDecisions: decideNoteCorrections(analysis.notes, { ...decision, enabled: false }),
+      qc: qcBase,
+      applied: Math.abs(timing.shiftMs) > 0.5,
+    };
+  };
 
   // Already in tune -> leave the take alone.
   if (!userAt) {

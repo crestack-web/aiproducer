@@ -2,6 +2,10 @@
  * Vocal-keyed dynamic EQ on the beat ("beat makes room for the vocal").
  *
  *  - Presence band ~2.8 kHz (Q ~1.2): dips up to -3 dB (-4 dB inside choruses)
+ *  - Mid band ~1.05 kHz (Q ~0.9): dips up to -1.4 dB (-1.7 dB inside choruses).
+ *    Round 2: the 600-1800 Hz formant/intelligibility region had no carve at
+ *    all (measured -0.35 dB at 1050 Hz from the neighbouring bands' skirts),
+ *    so dense beats masked exactly where a phone vocal carries its words.
  *  - Low-mid band ~320 Hz (Q ~1.0): dips up to -1.5 dB
  * Both driven by the lead vocal envelope (attack ~10 ms, release ~150 ms).
  *
@@ -19,6 +23,10 @@ export type DynamicCarveOptions = {
   lowMidHz?: number;
   lowMidQ?: number;
   lowMidMaxDb?: number;
+  midHz?: number;
+  midQ?: number;
+  midMaxDb?: number;
+  chorusMidMaxDb?: number;
   attackMs?: number;
   releaseMs?: number;
   /** Sample ranges (beat timeline) treated as chorus — deeper presence dip. */
@@ -29,6 +37,7 @@ export type DynamicCarveReport = {
   applied: boolean;
   maxPresenceDipDb: number;
   maxLowMidDipDb: number;
+  maxMidDipDb: number;
   skippedReason?: string;
 };
 
@@ -74,7 +83,7 @@ export function applyDynamicVocalCarve(
 ): DynamicCarveReport {
   const sr = beat.sampleRate;
   const n = Math.min(beat.left.length, beat.right.length, vocalKey.length);
-  const report: DynamicCarveReport = { applied: false, maxPresenceDipDb: 0, maxLowMidDipDb: 0 };
+  const report: DynamicCarveReport = { applied: false, maxPresenceDipDb: 0, maxLowMidDipDb: 0, maxMidDipDb: 0 };
   if (n < 16 || !(sr > 0)) {
     report.skippedReason = "too_short";
     return report;
@@ -86,6 +95,10 @@ export function applyDynamicVocalCarve(
   const lowMidHz = opts.lowMidHz ?? 320;
   const lowMidQ = opts.lowMidQ ?? 1.0;
   const lowMidMaxDb = clamp(opts.lowMidMaxDb ?? 1.5, 0, 1.5);
+  const midHz = opts.midHz ?? 1050;
+  const midQ = opts.midQ ?? 0.9;
+  const midMaxDb = clamp(opts.midMaxDb ?? 1.4, 0, 2);
+  const chorusMidMaxDb = clamp(opts.chorusMidMaxDb ?? 1.7, 0, 2.2);
   const atk = Math.exp(-1 / ((clamp(opts.attackMs ?? 10, 0.5, 200) / 1000) * sr));
   const rel = Math.exp(-1 / ((clamp(opts.releaseMs ?? 150, 5, 2000) / 1000) * sr));
 
@@ -142,6 +155,8 @@ export function applyDynamicVocalCarve(
     bandpassInPlace(pres, presenceHz, sr, presenceQ);
     const low = lowMidMaxDb > 0.05 ? new Float32Array(ch.subarray(0, n)) : null;
     if (low) bandpassInPlace(low, lowMidHz, sr, lowMidQ);
+    const mid = midMaxDb > 0.05 ? new Float32Array(ch.subarray(0, n)) : null;
+    if (mid) bandpassInPlace(mid, midHz, sr, midQ);
     for (let i = 0; i < n; i++) {
       const amt = env[i] || 0;
       if (amt <= 0) continue;
@@ -155,11 +170,18 @@ export function applyDynamicVocalCarve(
         y -= (1 - gl) * (low[i] || 0);
         if (lDb > report.maxLowMidDipDb) report.maxLowMidDipDb = lDb;
       }
+      if (mid) {
+        const mDb = amt * (chorus[i] ? chorusMidMaxDb : midMaxDb);
+        const gm = Math.pow(10, -mDb / 20);
+        y -= (1 - gm) * (mid[i] || 0);
+        if (mDb > report.maxMidDipDb) report.maxMidDipDb = mDb;
+      }
       ch[i] = y;
     }
   }
   report.applied = report.maxPresenceDipDb > 0.05;
   report.maxPresenceDipDb = Math.round(report.maxPresenceDipDb * 100) / 100;
   report.maxLowMidDipDb = Math.round(report.maxLowMidDipDb * 100) / 100;
+  report.maxMidDipDb = Math.round(report.maxMidDipDb * 100) / 100;
   return report;
 }

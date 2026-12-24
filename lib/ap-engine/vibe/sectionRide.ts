@@ -72,9 +72,11 @@ export function applyVibeSectionRide(
       break;
     case "chorus":
       // Open the stage: air + width + support outward
-      airDb = 1.0 + Math.min(0.5, opts.vibe.leadAirShelfDb * 0.15);
+      // Bounded (round 2): role shelf + vibe shelf + this ride + master air
+      // stacked past +3 dB at 10 kHz in choruses — phone-mic fizz, not lift.
+      airDb = 0.6 + Math.min(0.3, opts.vibe.leadAirShelfDb * 0.15);
       if (opts.vibe.vibeKey === "punchy_forward" || opts.vibe.vibeKey === "polished_pop") {
-        airDb += 0.35;
+        airDb += 0.2;
       }
       widthAdd =
         0.12 * opts.vibe.stereoWidthMultiplier +

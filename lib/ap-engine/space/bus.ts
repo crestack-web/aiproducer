@@ -212,7 +212,101 @@ export type SpaceBusReport = {
   platePreDelayMs: number;
   delayMs: number;
   errors: string[];
+  /** Deepest return duck applied under the dry vocal, dB (0 = no ducking). */
+  maxDuckDb?: number;
 };
+
+/**
+ * Section space envelope (round 2): scale send buffers by the arrangement
+ * treatment so choruses open up and verses stay intimate — including
+ * full-song takes, whose per-layer space decision is static because they
+ * carry no section label. Treatment reverb/delay values (verse 0.14/0.03,
+ * chorus 0.34/0.11, outro 0.38/0.12) map to bounded send scales with
+ * ~250 ms smoothing so section boundaries never step. Mutates the send
+ * buffers in place; returns the applied scale range for diagnostics.
+ */
+export function applySectionSpaceEnvelope(
+  sends: SpaceBusSendBuffers,
+  sections: { startMs: number; endMs: number }[],
+  treatments: { reverb: number; delay: number }[],
+  sampleRate: number
+): { reverbScaleMin: number; reverbScaleMax: number; delayScaleMin: number; delayScaleMax: number } | null {
+  const sr = sampleRate;
+  if (!sections.length || sections.length !== treatments.length || !(sr > 0)) return null;
+  const n = Math.max(sends.plate?.length || 0, sends.hall?.length || 0, sends.delay?.length || 0);
+  if (n < 16) return null;
+  const revScale = (t: { reverb: number }) => clamp(0.55 + t.reverb * 2.2, 0.7, 1.5);
+  const delScale = (t: { delay: number }) => clamp(0.7 + t.delay * 4, 0.75, 1.45);
+  const revEnv = new Float32Array(n);
+  const delEnv = new Float32Array(n);
+  let cur = 0;
+  for (let i = 0; i < n; i++) {
+    const ms = (i / sr) * 1000;
+    while (cur < sections.length - 1 && ms >= sections[cur]!.endMs) cur++;
+    const t = treatments[cur]!;
+    revEnv[i] = revScale(t);
+    delEnv[i] = delScale(t);
+  }
+  // ~250 ms one-pole smoothing (forward+backward so boundaries centre).
+  const smooth = Math.exp(-1 / (0.25 * sr));
+  for (const env of [revEnv, delEnv]) {
+    let v = env[0] || 1;
+    for (let i = 0; i < n; i++) { v = v * smooth + (env[i] || 1) * (1 - smooth); env[i] = v; }
+    v = env[n - 1] || 1;
+    for (let i = n - 1; i >= 0; i--) { v = v * smooth + (env[i] || 1) * (1 - smooth); env[i] = v; }
+  }
+  const apply = (buf: Float32Array | null, env: Float32Array) => {
+    if (!buf) return;
+    const m = Math.min(buf.length, n);
+    for (let i = 0; i < m; i++) buf[i] = (buf[i] || 0) * (env[i] || 1);
+  };
+  apply(sends.plate, revEnv);
+  apply(sends.hall, revEnv);
+  apply(sends.delay, delEnv);
+  const range = (env: Float32Array) => {
+    let lo = Infinity, hi = -Infinity;
+    for (let i = 0; i < n; i += 64) { const v = env[i] || 1; if (v < lo) lo = v; if (v > hi) hi = v; }
+    return { lo, hi };
+  };
+  const r = range(revEnv); const d = range(delEnv);
+  return {
+    reverbScaleMin: Math.round(r.lo * 100) / 100,
+    reverbScaleMax: Math.round(r.hi * 100) / 100,
+    delayScaleMin: Math.round(d.lo * 100) / 100,
+    delayScaleMax: Math.round(d.hi * 100) / 100,
+  };
+}
+
+/**
+ * Dry-vocal-keyed duck gain for space returns (round 2): returns sit ~4 dB
+ * lower while the singer is actually singing and bloom back in the gaps,
+ * instead of washing over the next phrase at full level. Envelope from the
+ * summed dry bus (the target before returns are added): 25 ms attack,
+ * 180 ms release, amount mapped from -40..-18 dBFS smoothed level.
+ */
+export function spaceReturnDuckGain(dry: PcmStereo, depthDb = 4): { gain: Float32Array; maxDuckDb: number } {
+  const sr = dry.sampleRate;
+  const n = Math.min(dry.left.length, dry.right.length);
+  const gain = new Float32Array(n).fill(1);
+  if (n < 16 || !(sr > 0) || depthDb <= 0) return { gain, maxDuckDb: 0 };
+  const atk = Math.exp(-1 / (0.025 * sr));
+  const rel = Math.exp(-1 / (0.18 * sr));
+  const floorGain = Math.pow(10, -depthDb / 20);
+  let env = 0;
+  let maxDuckDb = 0;
+  for (let i = 0; i < n; i++) {
+    const a = Math.max(Math.abs(dry.left[i] || 0), Math.abs(dry.right[i] || 0));
+    const c = a > env ? atk : rel;
+    env = c * env + (1 - c) * a;
+    const envDb = env > 1e-9 ? 20 * Math.log10(env) : -120;
+    const amt = clamp((envDb + 40) / 22, 0, 1);
+    const g = 1 - amt * (1 - floorGain);
+    gain[i] = g;
+    const duckDb = -20 * Math.log10(Math.max(g, 1e-9));
+    if (duckDb > maxDuckDb) maxDuckDb = duckDb;
+  }
+  return { gain, maxDuckDb: Math.round(maxDuckDb * 100) / 100 };
+}
 
 /**
  * Render each bus return (wet only) and ADD it into `target` (the summed dry vocal bus).
@@ -221,7 +315,7 @@ export type SpaceBusReport = {
 export function addSpaceBusReturns(
   target: PcmStereo,
   sends: SpaceBusSendBuffers,
-  opts: { bpm?: number | null; delayMs: number }
+  opts: { bpm?: number | null; delayMs: number; duckDepthDb?: number }
 ): SpaceBusReport {
   const sr = target.sampleRate;
   const n = Math.min(target.left.length, target.right.length);
@@ -233,12 +327,20 @@ export function addSpaceBusReturns(
     delayMs: opts.delayMs,
     errors: [],
   };
+  // Duck returns under the dry vocal (target is still dry-only here).
+  // AP_SPACE_DUCK=0 restores unducked returns.
+  const duck =
+    process.env.AP_SPACE_DUCK === "0"
+      ? null
+      : spaceReturnDuckGain(target, opts.duckDepthDb ?? 4);
+  if (duck) report.maxDuckDb = duck.maxDuckDb;
   const addInto = (ret: { left: Float32Array; right: Float32Array } | null): boolean => {
     if (!ret) return false;
     const m = Math.min(n, ret.left.length, ret.right.length);
     for (let i = 0; i < m; i++) {
-      target.left[i] = (target.left[i] || 0) + (ret.left[i] || 0);
-      target.right[i] = (target.right[i] || 0) + (ret.right[i] || 0);
+      const g = duck ? duck.gain[i] || 1 : 1;
+      target.left[i] = (target.left[i] || 0) + (ret.left[i] || 0) * g;
+      target.right[i] = (target.right[i] || 0) + (ret.right[i] || 0) * g;
     }
     return true;
   };

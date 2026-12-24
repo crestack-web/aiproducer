@@ -107,6 +107,7 @@ export function analyzePitch(mono: Float32Array, sampleRate: number): PitchAnaly
     notes,
     keyMidiRoot: key.keyMidiRoot,
     scale: key.scale,
+    keyConfidence: key.confidence,
     voicedRatio,
     meanConfidence,
     meanStability,
