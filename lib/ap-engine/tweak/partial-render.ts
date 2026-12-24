@@ -10,6 +10,9 @@ import {
   dbToGain,
 } from "../dsp";
 import type { PcmStereo } from "../types";
+import { monoLowEnd } from "../master/agent-core";
+import { truePeakLimit } from "../master/loudness";
+import { measureIntegratedLufs } from "../master/lufs";
 import type { InterpretedEdit, SectionAdjustment } from "./types";
 import type { SectionHint } from "./interpreter";
 
@@ -73,6 +76,12 @@ export function applyAdjustmentsToMaster(
 ): PcmStereo {
   const out = cloneStereo(master);
   const sr = out.sampleRate;
+  // A tweak re-renders the paid master (it replaces kind=master), so it
+  // must leave at the same loudness/ceiling Produce delivered — before,
+  // section gains + a static peak trim silently drifted LUFS and could
+  // leave inter-sample overs. Loudness-match to the original integrated
+  // LUFS after adjustments, then TP-limit.
+  const originalLufs = measureIntegratedLufs(master);
 
   for (const adj of adjustments) {
     if (Math.abs(adj.gainDb) < 0.05 && Math.abs(adj.presenceDb) < 0.05) continue;
@@ -81,9 +90,20 @@ export function applyAdjustmentsToMaster(
     if (end <= start + 8) continue;
 
     const g = dbToGain(adj.gainDb);
+    // 15 ms raised-cosine ramps at section boundaries: hard gain steps
+    // clicked where sections met.
+    const ramp = Math.min(Math.floor(sr * 0.015), Math.floor((end - start) / 2));
     for (let i = start; i < end; i++) {
-      out.left[i] = (out.left[i] || 0) * g;
-      out.right[i] = (out.right[i] || 0) * g;
+      let gi = g;
+      if (ramp > 0 && i - start < ramp) {
+        const t = (i - start) / ramp;
+        gi = 1 + (g - 1) * (0.5 - 0.5 * Math.cos(Math.PI * t));
+      } else if (ramp > 0 && end - i <= ramp) {
+        const t = (end - i) / ramp;
+        gi = 1 + (g - 1) * (0.5 - 0.5 * Math.cos(Math.PI * t));
+      }
+      out.left[i] = (out.left[i] || 0) * gi;
+      out.right[i] = (out.right[i] || 0) * gi;
     }
 
     if (Math.abs(adj.presenceDb) >= 0.05) {
@@ -101,10 +121,35 @@ export function applyAdjustmentsToMaster(
     }
   }
 
-  // True-peak safety on full buffer
+  // Keep the low end mono like the Produce master, loudness-match to the
+  // original master (bounded, so an intentional "make it louder" section
+  // ride still reads as relative movement), then true-peak limit at the
+  // Produce ceiling instead of a static sample-peak trim.
+  monoLowEnd(out);
+  const afterLufs = measureIntegratedLufs(out);
+  if (Number.isFinite(originalLufs) && Number.isFinite(afterLufs) && afterLufs > -60) {
+    const matchDb = Math.max(-3, Math.min(3, originalLufs - afterLufs));
+    if (Math.abs(matchDb) > 0.05) applyGainStereo(out, dbToGain(matchDb));
+  }
+  truePeakLimit(out, -1.0, 0.35);
   const peak = Math.max(peakOf(out.left), peakOf(out.right));
   if (peak > TRUE_PEAK_CEILING) {
     applyGainStereo(out, TRUE_PEAK_CEILING / peak);
+  }
+  // Head/tail micro-fades, same as the master agent (5 ms / 50 ms).
+  const n = Math.min(out.left.length, out.right.length);
+  const fin = Math.min(Math.floor(sr * 0.005), Math.floor(n / 2));
+  const fout = Math.min(Math.floor(sr * 0.05), Math.floor(n / 2));
+  for (let i = 0; i < fin; i++) {
+    const g = 0.5 - 0.5 * Math.cos((Math.PI * i) / fin);
+    out.left[i] = (out.left[i] || 0) * g;
+    out.right[i] = (out.right[i] || 0) * g;
+  }
+  for (let i = 0; i < fout; i++) {
+    const g = 0.5 - 0.5 * Math.cos((Math.PI * i) / fout);
+    const j = n - 1 - i;
+    out.left[j] = (out.left[j] || 0) * g;
+    out.right[j] = (out.right[j] || 0) * g;
   }
 
   return out;

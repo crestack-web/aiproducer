@@ -45,7 +45,8 @@
     "test:hook-rules": "node scripts/test-hook-rules.mjs",
     "test:vocals-guidance": "node scripts/test-vocals-guidance.mjs",
     "test:produce-mix-quality": "tsx scripts/test-produce-mix-quality.mts",
-    "test:produce-mix-quality-round2": "tsx scripts/test-produce-mix-quality-round2.mts"
+    "test:produce-mix-quality-round2": "tsx scripts/test-produce-mix-quality-round2.mts",
+    "test:export-parity": "tsx scripts/test-export-parity.mts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.5.2",

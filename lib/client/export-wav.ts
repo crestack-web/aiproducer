@@ -62,7 +62,12 @@ function encodePcm16MonoWav(samples: Float32Array, sampleRate: number): Blob {
   view.setUint32(40, dataSize, true);
   let o = 44;
   for (let i = 0; i < samples.length; i++) {
-    const s = Math.max(-1, Math.min(1, samples[i] || 0));
+    // TPDF dither: this 16-bit WAV is the take quality ceiling Produce
+    // starts from; undithered truncation grits quiet phrase tails.
+    const s = Math.max(
+      -1,
+      Math.min(1, (samples[i] || 0) + (Math.random() - Math.random()) / 32768)
+    );
     const v = s < 0 ? Math.round(s * 32768) : Math.round(s * 32767);
     view.setInt16(o, Math.max(-32768, Math.min(32767, v)), true);
     o += 2;

@@ -20,7 +20,6 @@ import {
   applyGainStereo,
   peakOf,
   rmsOf,
-  limitStereo,
   compressStereo,
   applyEqStereo,
   highPassInPlace,
@@ -41,6 +40,14 @@ import {
   type MasterLoudnessReport,
 } from "@/lib/ap-engine/master/master-loudness";
 import { measureIntegratedLufs, truePeakDbtp } from "@/lib/ap-engine/master/lufs";
+import {
+  clampUnit,
+  finalTruePeakSafety,
+  glueV2Enabled,
+  mixBusPeakSafety,
+  mixGlueParams,
+  trimTrailingDeadAir,
+} from "@/lib/ap-engine/master/master-bus";
 import {
   applyConsoleFxWithAutomation,
   applyConsoleTrackFx as applyConsoleTrackFxShared,
@@ -121,81 +128,6 @@ import {
 function toneV2Enabled(): boolean {
   return process.env.AP_TONE_V2 !== "0";
 }
-/** AP_GLUE_V2=0 restores the -14 dB / 1.2-2.2:1 / 10-60 ms mix glue. */
-function glueV2Enabled(): boolean {
-  return process.env.AP_GLUE_V2 !== "0";
-}
-
-/** Mix-bus glue settings (shared by the first pass and the QC re-master). */
-function mixGlueParams(vibe: { busCompressionRatio: number; busAttackMs: number }): {
-  thresholdDb: number;
-  ratio: number;
-  attackMs: number;
-  releaseMs: number;
-  makeupDb: number;
-  detectorHighPassHz: number;
-} {
-  // Detector HPF 130 Hz + no makeup: full-band peak detection let kick/sub
-  // duck the vocal on every beat; makeup just pushed peaks into the limiter.
-  if (glueV2Enabled()) {
-    return {
-      thresholdDb: -10,
-      ratio: Math.max(1.2, Math.min(1.5, vibe.busCompressionRatio)),
-      attackMs: Math.max(30, Math.min(60, vibe.busAttackMs)),
-      releaseMs: 220,
-      makeupDb: 0,
-      detectorHighPassHz: 130,
-    };
-  }
-  return {
-    thresholdDb: -14,
-    ratio: Math.max(1.2, Math.min(2.2, vibe.busCompressionRatio)),
-    attackMs: Math.max(10, Math.min(60, vibe.busAttackMs)),
-    releaseMs: 180,
-    makeupDb: 0.6,
-    detectorHighPassHz: 130,
-  };
-}
-
-/**
- * Mix-bus peak safety. AP_LOUDNESS_V2: a clean static trim so the peak sits at -1.5 dBFS
- * (no limiting) when it is above -1 dBFS. Legacy: limitStereo(-1.0).
- * Returns the trim in dB (0 when nothing was done; NaN when the legacy limiter ran).
- */
-function mixBusPeakSafety(mix: PcmStereo): number {
-  const pk = Math.max(peakOf(mix.left), peakOf(mix.right), 1e-9);
-  if (pk <= dbToGain(-1.0)) return 0;
-  if (loudnessV2Enabled()) {
-    const g = dbToGain(-1.5) / pk;
-    applyGainStereo(mix, g);
-    return 20 * Math.log10(g);
-  }
-  limitStereo(mix, -1.0);
-  return Number.NaN;
-}
-
-/** Clamp any numerical overshoot to ±1 before encode. */
-function clampUnit(pcm: PcmStereo): void {
-  for (let i = 0; i < pcm.left.length; i++) {
-    if (pcm.left[i]! > 1) pcm.left[i] = 1;
-    if (pcm.left[i]! < -1) pcm.left[i] = -1;
-    if (pcm.right[i]! > 1) pcm.right[i] = 1;
-    if (pcm.right[i]! < -1) pcm.right[i] = -1;
-  }
-}
-
-/**
- * Post-agent true-peak safety. AP_LOUDNESS_V2: ONE truePeakLimit(-1) (the agent already
- * limited; this is a no-op unless something overshot). Legacy: -1 then -1.2 if hot.
- */
-function finalTruePeakSafety(master: PcmStereo, ceilingDb: number): void {
-  truePeakLimit(master, ceilingDb, 0.35);
-  if (loudnessV2Enabled()) return;
-  if (Math.max(peakOf(master.left), peakOf(master.right), 1e-9) > dbToGain(-0.8)) {
-    truePeakLimit(master, -1.2, 0.2);
-  }
-}
-
 /** Append trailing silence so reverb/delay tails ring out (in place). */
 function padVocalTail(pcm: PcmStereo): void {
   const tailPad = Math.floor(VOCAL_TAIL_PAD_SEC * pcm.sampleRate);
@@ -1695,40 +1627,25 @@ export async function runFastArrangement(opts: {
   // above -58 dBFS plus a 1 s ring-out, only when that saves over a second.
   // Conservative threshold keeps quiet musical outros intact.
   let trailingTrimMs = 0;
-  if (process.env.AP_TRAILING_TRIM !== "0") {
-    try {
-      const block = Math.max(64, Math.floor(sampleRate * 0.05));
-      const thrSq = Math.pow(10, -58 / 10);
-      let lastActive = -1;
-      for (let s0 = mix.left.length - block; s0 >= 0; s0 -= block) {
-        let acc = 0;
-        for (let i = s0; i < s0 + block; i++) {
-          const m = 0.5 * ((mix.left[i] || 0) + (mix.right[i] || 0));
-          acc += m * m;
-        }
-        if (acc / block > thrSq) {
-          lastActive = s0 + block;
-          break;
-        }
+  try {
+    // Shared with Console export (master-bus.ts) so both end the song the
+    // same way; QC buses are sliced to the same keep length here.
+    const trimmed = trimTrailingDeadAir(mix);
+    if (trimmed.trimmedMs > 0) {
+      trailingTrimMs = trimmed.trimmedMs;
+      mix.left = trimmed.pcm.left;
+      mix.right = trimmed.pcm.right;
+      const keep = trimmed.pcm.left.length;
+      vocalBus.left = vocalBus.left.slice(0, keep);
+      vocalBus.right = vocalBus.right.slice(0, keep);
+      if (beatBusForQc) {
+        beatBusForQc.left = beatBusForQc.left.slice(0, keep);
+        beatBusForQc.right = beatBusForQc.right.slice(0, keep);
       }
-      if (lastActive > 0) {
-        const keep = Math.min(mix.left.length, lastActive + Math.floor(sampleRate * 1.0));
-        if (mix.left.length - keep > sampleRate * 1.0 && keep > sampleRate * 2) {
-          trailingTrimMs = Math.round(((mix.left.length - keep) / sampleRate) * 1000);
-          mix.left = mix.left.slice(0, keep);
-          mix.right = mix.right.slice(0, keep);
-          vocalBus.left = vocalBus.left.slice(0, keep);
-          vocalBus.right = vocalBus.right.slice(0, keep);
-          if (beatBusForQc) {
-            beatBusForQc.left = beatBusForQc.left.slice(0, keep);
-            beatBusForQc.right = beatBusForQc.right.slice(0, keep);
-          }
-          totalSamples = keep;
-        }
-      }
-    } catch {
-      trailingTrimMs = 0;
+      totalSamples = keep;
     }
+  } catch {
+    trailingTrimMs = 0;
   }
 
   // --- MIX bus (pre-master): light glue only — preserve headroom; avoid pumping on vocal peaks ---

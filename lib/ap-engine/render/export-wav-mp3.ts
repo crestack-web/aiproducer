@@ -6,8 +6,11 @@ import { tmpdir } from "os";
 import { randomBytes } from "crypto";
 import { FFMPEG_MAX_DURATION_SEC, resolveFfmpegBin, runFfmpeg } from "@/lib/audio/convert-to-wav";
 
-export function exportWav(pcm: PcmStereo): Buffer {
-  return encodeStereoWav(pcm);
+export function exportWav(pcm: PcmStereo, bitDepth: 16 | 24 = 24): Buffer {
+  // Default 24-bit like the Produce master. The old 16-bit default silently
+  // downgraded every tweak render (which replaces the paid master) and the
+  // full-engine master; 16-bit remains available explicitly (dithered).
+  return encodeStereoWav(pcm, bitDepth);
 }
 
 /**
@@ -41,10 +44,8 @@ export async function wavBufferToMp3(wav: Buffer): Promise<Buffer | null> {
         "libmp3lame",
         "-b:a",
         "320k",
-        "-q:a",
-        "0",
-        "-ar",
-        "44100",
+        // No -q:a (conflicts with CBR bitrate) and no forced 44.1 kHz
+        // resample: a 48 kHz master stays 48 kHz in MP3.
         outPath,
       ],
       { timeoutMs: 180_000 }
