@@ -1,7 +1,14 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import Link from "next/link";
 import { IconBack, IconMore } from "./booth-icons";
+
+function fmtElapsed(totalSec: number): string {
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${m}:${s.toString().padStart(2, "0")}`;
+}
 
 /** Step 4 — "Make my song": preview, one button, then a progress screen. */
 export function BoothMakeStep({
@@ -25,16 +32,80 @@ export function BoothMakeStep({
   onBack: () => void;
   onMore: () => void;
 }) {
+  const [elapsedSec, setElapsedSec] = useState(0);
+  useEffect(() => {
+    if (!producing) return;
+    setElapsedSec(0);
+    const startedAt = Date.now();
+    const id = window.setInterval(
+      () => setElapsedSec(Math.floor((Date.now() - startedAt) / 1000)),
+      1000
+    );
+    return () => window.clearInterval(id);
+  }, [producing]);
+
   if (producing) {
+    const pct = Math.max(0, Math.min(100, Math.round(progress)));
+    const heading = stageText ? stageText.replace(/…$/, "") : "Mixing and mastering";
     return (
       <div className="bx">
         <div className="bx-make" aria-live="polite">
           <p className="bx-eyebrow">Making your song</p>
           <div className="bx-orb" aria-hidden />
-          <div className="bx-pct">{progress > 0 ? `${Math.round(progress)}%` : "…"}</div>
-          <h1 className="bx-h1">Mixing and mastering</h1>
-          <p className="bx-sub">{stageText || "This takes a minute or two."} Your song will land in your Library.</p>
+          <div className="bx-pct">{progress > 0 ? `${pct}%` : "…"}</div>
+          <h1 className="bx-h1">{heading}</h1>
+          <p className="bx-sub">This takes a minute or two. Your song will land in your Library.</p>
+          <div
+            role="progressbar"
+            aria-label="Produce progress"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={pct}
+            style={{
+              width: "100%",
+              maxWidth: 360,
+              height: 8,
+              borderRadius: 999,
+              background: "rgba(244,241,236,0.12)",
+              overflow: "hidden",
+              margin: "4px auto 12px",
+            }}
+          >
+            <div
+              style={{
+                width: `${pct}%`,
+                height: "100%",
+                borderRadius: 999,
+                background: "linear-gradient(90deg, #FFB089, #E7A961)",
+                transition: "width 600ms ease",
+              }}
+            />
+          </div>
+          <p style={{ margin: "0 0 18px", fontSize: 13, opacity: 0.75, fontVariantNumeric: "tabular-nums" }}>
+            {fmtElapsed(elapsedSec)} elapsed
+          </p>
           {error ? <p className="bx-error">{error}</p> : null}
+          <p className="bx-sub" style={{ marginBottom: 12 }}>
+            Safe to leave — find it in your Library when it&apos;s ready.
+          </p>
+          <Link
+            href="/app?tab=library"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              minHeight: 48,
+              padding: "0 24px",
+              borderRadius: 999,
+              border: "1px solid rgba(123,235,212,0.55)",
+              color: "#7BEBD4",
+              fontWeight: 600,
+              fontSize: 14,
+              textDecoration: "none",
+            }}
+          >
+            Go to Library
+          </Link>
         </div>
       </div>
     );

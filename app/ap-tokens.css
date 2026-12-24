@@ -1,0 +1,29 @@
+/* AP Studio design tokens — single source for brand colour/type.
+   Surfaces should reference these instead of inventing hex values. */
+:root{
+  --ap-bg:#050508;
+  --ap-surface:rgba(255,255,255,.055);
+  --ap-surface-2:rgba(255,255,255,.09);
+  --ap-border:rgba(255,255,255,.09);
+  --ap-border-hi:rgba(255,255,255,.16);
+  --ap-ink:#F4F1EC;
+  --ap-muted:#9B96A3;
+  --ap-faint:#8A8494; /* ≥4.5:1 on --ap-bg; #5C5866 was 2.95:1 */
+  --ap-brass:#E7A961;
+  --ap-mint:#7BEBD4;
+  --ap-peach:#FFB089;
+  --ap-cta:linear-gradient(180deg,#FFB089,#E7A961);
+  --ap-cta-ink:#1A1208;
+  --ap-danger:#F87171;
+  --ap-serif:Fraunces,Georgia,serif;
+  --ap-sans:Inter,system-ui,-apple-system,sans-serif;
+  --ap-radius:16px;
+  --ap-radius-lg:24px;
+  --ap-pill:999px;
+  --ap-shadow:0 8px 32px rgba(0,0,0,.35);
+}
+/* Visible keyboard focus everywhere, brand mint. */
+:focus-visible{outline:2px solid var(--ap-mint);outline-offset:2px;border-radius:4px}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
+}

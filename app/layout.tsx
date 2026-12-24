@@ -5,6 +5,7 @@ import { ThemeProvider } from "@/lib/theme";
 import { PwaRegister } from "@/components/pwa-install";
 import { TikTokPixel } from "@/components/tiktok-pixel";
 import { TikTokIdentify, TikTokPurchaseReturn } from "@/components/tiktok-conversions";
+import "./ap-tokens.css";
 
 export const metadata: Metadata = {
   title: "AP Studio",

@@ -29,7 +29,6 @@ import { forceDownloadFromApi } from "@/lib/download-audio";
 import { ApPaywall } from "@/components/ap-paywall";
 import { ArtistAvatar, IconSettingsCog, stableAvatarSeed } from "@/components/artist-avatar";
 import { FeatureBanner } from "@/components/feature-banner";
-import { SONG_PATH_CREDITS } from "@/lib/credits/catalog";
 import { trackTikTokEvent } from "@/components/tiktok-pixel";
 import { ActivationChecklistCard } from "@/components/activation-checklist";
 import type { ActivationChecklist } from "@/lib/activation/checklist";
@@ -114,6 +113,8 @@ function AppInner() {
   }, []);
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [loadNonce, setLoadNonce] = useState(0);
   const [tab, setTab] = useState<Tab>(() => {
     const initialTab = searchParams.get("tab");
     return initialTab === "library" || initialTab === "profile" ? initialTab : "home";
@@ -202,14 +203,22 @@ function AppInner() {
     }
   }
 
+  // Mini player lives on Home + Library: keep audio playing across that
+  // switch (full player stays Library-only). Profile has no player, so stop.
   useEffect(() => {
-    if (tab !== "library") {
-      setFullPlayerOpen(false);
+    if (tab !== "library") setFullPlayerOpen(false);
+    if (tab === "profile") {
       stop();
       setBeatMenu(null);
       setProjectMenu(null);
     }
   }, [tab, stop]);
+
+  function retryLoad() {
+    setLoadError(false);
+    if (projects.length === 0) setLoading(true);
+    setLoadNonce((n) => n + 1);
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -279,7 +288,9 @@ function AppInner() {
 
         const res = await fetch("/api/projects", { cache: "no-store" });
         if (cancelled) return;
+        if (!res.ok) setLoadError(true);
         if (res.ok) {
+          setLoadError(false);
           const json = await res.json();
           const list: Project[] = (json.projects || [])
             .filter((p: Project) => p.status !== "draft")
@@ -311,6 +322,7 @@ function AppInner() {
         // A failed refresh deliberately leaves the last verified list untouched.
       } catch {
         // Auth/network failures must not replace visible real projects with empty/demo content.
+        if (!cancelled) setLoadError(true);
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -335,7 +347,7 @@ function AppInner() {
     return () => {
       cancelled = true;
     };
-  }, [router]);
+  }, [router, loadNonce]);
 
   function isFinishedSong(p: Project) {
     if (p.has_master) return true;
@@ -633,7 +645,7 @@ function AppInner() {
     background: `linear-gradient(180deg, #D9962E, ${C.brass})`,
     color: "#0B0A0F",
     fontWeight: 650,
-    boxShadow: "inset 0 1px 0 rgba(255,255,255,0.35), 0 10px 24px -10px rgba(193,122,18,0.7)",
+    boxShadow: "inset 0 1px 0 rgba(255,255,255,0.35), 0 10px 24px -10px rgba(231,169,97,0.7)",
     fontSize: 15,
     cursor: "pointer",
     fontFamily: "inherit",
@@ -986,7 +998,7 @@ function AppInner() {
             style={{
               marginTop: 2,
               fontSize: 12,
-              color: C.textFaint,
+              color: "#8E92A0",
               overflow: "hidden",
               textOverflow: "ellipsis",
               whiteSpace: "nowrap",
@@ -1010,7 +1022,7 @@ function AppInner() {
   }
 
   const HOME_GRADS: [string, string, string][] = [
-    ["#C17A12", "#0E8F6E", "#06342A"],
+    ["#E7A961", "#0E8F6E", "#06342A"],
     ["#FF6F91", "#C2560F", "#2A1210"],
     ["#FF8A4C", "#7A6A10", "#1E1A08"],
     ["#8A93FF", "#A02E8A", "#1C1530"],
@@ -1165,8 +1177,8 @@ function AppInner() {
           @media (hover: hover) {
             .dash-project-grid a[href^="/app/studio/"]:hover {
               transform: translateY(-3px);
-              border-color: rgba(193,122,18,0.35) !important;
-              box-shadow: 0 16px 36px -14px rgba(0,0,0,0.7), 0 0 0 1px rgba(193,122,18,0.15) !important;
+              border-color: rgba(231,169,97,0.35) !important;
+              box-shadow: 0 16px 36px -14px rgba(0,0,0,0.7), 0 0 0 1px rgba(231,169,97,0.15) !important;
             }
           }
           .dash-project-grid {
@@ -1185,8 +1197,8 @@ function AppInner() {
         `}</style>
 
         <style>{`
-              .ap-home, .ap-tracks { --hl-lime: #C17A12; --hl-lime-ink: #0B0A0F; --hl-orange: #C17A12; --hl-card: #13141B; --hl-card-hi: #1A1B24; --hl-line: rgba(255,255,255,0.08); --hl-text: #F5F6FA; --hl-muted: #8E92A0; --hl-display: "Archivo", "Inter", system-ui, sans-serif; color: var(--hl-text); }
-              .ap-home-title { font-family: var(--hl-display); font-stretch: 125%; font-weight: 800; font-size: clamp(1.35rem, 5.6vw, 1.75rem); letter-spacing: -0.01em; line-height: 1.1; margin: 0; }
+              .ap-home, .ap-tracks { --hl-lime: #E7A961; --hl-lime-ink: #1A1208; --hl-orange: #E7A961; --hl-card: #13141B; --hl-card-hi: #1A1B24; --hl-line: rgba(255,255,255,0.08); --hl-text: #F4F1EC; --hl-muted: #8E92A0; --hl-display: "Fraunces", Georgia, serif; color: var(--hl-text); }
+              .ap-home-title { font-family: var(--hl-display); font-weight: 600; font-size: clamp(1.35rem, 5.6vw, 1.75rem); letter-spacing: -0.01em; line-height: 1.1; margin: 0; }
               .ap-home { padding-bottom: calc(112px + env(safe-area-inset-bottom, 0px)); }
               .ap-home-create-copy { min-width: 0; }
               .ap-home-create-action { flex-shrink: 0; }
@@ -1201,7 +1213,7 @@ function AppInner() {
               .ap-home-press:active { transform: scale(0.96); }
               .ap-home-card { position: relative; display: block; width: 100%; aspect-ratio: 1 / 1; border-radius: 28px; overflow: hidden; text-decoration: none; color: inherit; isolation: isolate; box-shadow: 0 18px 40px -22px rgba(0,0,0,0.8); transition: transform 240ms ease; }
               @media (hover: hover) { .ap-home-card:hover { transform: translateY(-3px); } }
-              .ap-home-card-initials { position: absolute; left: 7%; bottom: 7%; font-family: var(--hl-display); font-stretch: 125%; font-weight: 900; font-size: clamp(2.2rem, 11vw, 3.4rem); line-height: 1; letter-spacing: -0.02em; color: rgba(255,255,255,0.16); mix-blend-mode: overlay; pointer-events: none; text-transform: uppercase; }
+              .ap-home-card-initials { position: absolute; left: 7%; bottom: 7%; font-family: var(--hl-display); font-weight: 600; font-size: clamp(2.2rem, 11vw, 3.4rem); line-height: 1; letter-spacing: -0.02em; color: rgba(255,255,255,0.16); mix-blend-mode: overlay; pointer-events: none; text-transform: uppercase; }
               .ap-home-pill { position: absolute; top: 5%; left: 5%; padding: 5px 10px; border-radius: 999px; background: rgba(20,20,26,0.55); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); font-size: 11.5px; font-weight: 550; color: var(--hl-text); z-index: 2; }
               .ap-home-play { position: absolute; right: 6%; bottom: 6%; width: 22%; min-width: 40px; max-width: 48px; aspect-ratio: 1; border-radius: 999px; border: none; display: grid; place-items: center; background: #FFFFFF; color: #0B0A0F; cursor: pointer; z-index: 2; box-shadow: 0 8px 18px -6px rgba(0,0,0,0.55); padding: 0; }
               .ap-home-play:disabled { opacity: 0.55; cursor: default; }
@@ -1216,6 +1228,23 @@ function AppInner() {
               .ap-track-card-title { display: block; font-size: 16px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--hl-text); }
               .ap-track-card-meta { display: block; margin-top: 2px; font-size: 13.5px; color: var(--hl-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
             `}</style>
+        {loadError && !loading && (
+          <div
+            role="alert"
+            style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", marginBottom: 18, padding: "12px 14px", borderRadius: 16, border: "1px solid rgba(231,169,97,0.35)", background: "rgba(231,169,97,0.08)", color: "#F4F1EC" }}
+          >
+            <span style={{ flex: 1, minWidth: 200, fontSize: 13.5, lineHeight: 1.45 }}>
+              Couldn&rsquo;t load your projects. Check your connection and try again.
+            </span>
+            <button
+              type="button"
+              onClick={retryLoad}
+              style={{ minHeight: 40, padding: "10px 18px", borderRadius: 999, border: "none", background: "linear-gradient(180deg, #FFB089, #E7A961)", color: "#1A1208", fontFamily: "inherit", fontSize: 13.5, fontWeight: 700, cursor: "pointer" }}
+            >
+              Retry
+            </button>
+          </div>
+        )}
         {tab === "home" && (
           <>
 
@@ -1242,7 +1271,7 @@ function AppInner() {
               </button>
               {creditBalance != null && (
                 <button type="button" onClick={() => setSubscribeOpen(true)} aria-label={`Buy credits; ${creditBalance.toLocaleString()} available`} style={{ flexShrink: 0, display: "inline-flex", alignItems: "center", gap: 7, padding: "8px 12px 8px 14px", borderRadius: 999, border: "1px solid var(--hl-line)", background: "rgba(255,255,255,0.02)", color: "inherit", fontFamily: "inherit", fontSize: 13, fontWeight: 550, cursor: "pointer" }}>
-                  <span aria-hidden style={{ width: 9, height: 9, borderRadius: 99, background: "var(--hl-lime)", boxShadow: "0 0 8px rgba(193,122,18,0.6)" }} />
+                  <span aria-hidden style={{ width: 9, height: 9, borderRadius: 99, background: "var(--hl-lime)", boxShadow: "0 0 8px rgba(231,169,97,0.6)" }} />
                   {creditBalance.toLocaleString()} credits
                   <span aria-hidden style={{ marginLeft: 2, width: 18, height: 18, borderRadius: 99, background: "rgba(255,255,255,0.1)", display: "grid", placeItems: "center", fontSize: 14, lineHeight: 1 }}>+</span>
                 </button>
@@ -1274,7 +1303,7 @@ function AppInner() {
                     href={`/app/studio/${projects[0].id}`}
                     aria-label={`Resume ${projects[0].title}`}
                     className="ap-home-press"
-                    style={{ width: 50, height: 50, borderRadius: 999, display: "grid", placeItems: "center", background: "var(--hl-orange)", color: "var(--hl-lime-ink)", flexShrink: 0, boxShadow: "0 10px 24px -10px rgba(193,122,18,0.7)" }}
+                    style={{ width: 50, height: 50, borderRadius: 999, display: "grid", placeItems: "center", background: "var(--hl-orange)", color: "var(--hl-lime-ink)", flexShrink: 0, boxShadow: "0 10px 24px -10px rgba(231,169,97,0.7)" }}
                   >
                     <IconPlay size={20} color="currentColor" />
                   </Link>
@@ -1292,11 +1321,11 @@ function AppInner() {
                 padding: "26px 22px 24px",
                 border: "1px solid var(--hl-line)",
                 background:
-                  "radial-gradient(110% 120% at 100% 100%, rgba(214,51,108,0.55), transparent 60%), radial-gradient(80% 90% at 0% 0%, rgba(193,122,18,0.10), transparent 60%), linear-gradient(135deg, #15161E 0%, #1A1520 55%, #3A1626 100%)",
+                  "radial-gradient(110% 120% at 100% 100%, rgba(214,51,108,0.55), transparent 60%), radial-gradient(80% 90% at 0% 0%, rgba(231,169,97,0.10), transparent 60%), linear-gradient(135deg, #15161E 0%, #1A1520 55%, #3A1626 100%)",
               }}
             >
               <div className="ap-home-create-copy">
-              <span className="ap-home-create-badge" style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "5px 11px", borderRadius: 999, background: "rgba(193,122,18,0.12)", color: "var(--hl-lime)", fontSize: 11, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase" }}>
+              <span className="ap-home-create-badge" style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "5px 11px", borderRadius: 999, background: "rgba(231,169,97,0.12)", color: "var(--hl-lime)", fontSize: 11, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase" }}>
                 AI Producer
               </span>
               <h1 className="ap-home-title" style={{ marginTop: 14, maxWidth: 260 }}>
@@ -1311,11 +1340,11 @@ function AppInner() {
                 type="button"
                 className="ap-home-press"
                 onClick={() => router.push("/app/studio")}
-                style={{ marginTop: 20, display: "inline-flex", alignItems: "center", gap: 8, border: "none", borderRadius: 999, padding: "14px 26px", background: "var(--hl-lime)", color: "var(--hl-lime-ink)", fontFamily: "inherit", fontSize: 15, fontWeight: 700, cursor: "pointer", boxShadow: "0 10px 26px -10px rgba(193,122,18,0.6)" }}
+                style={{ marginTop: 20, display: "inline-flex", alignItems: "center", gap: 8, border: "none", borderRadius: 999, padding: "14px 26px", background: "var(--hl-lime)", color: "var(--hl-lime-ink)", fontFamily: "inherit", fontSize: 15, fontWeight: 700, cursor: "pointer", boxShadow: "0 10px 26px -10px rgba(231,169,97,0.6)" }}
               >
                 <span aria-hidden style={{ fontSize: 18, lineHeight: 1 }}>+</span> Start a song
               </button>
-              <p style={{ margin: "8px 0 0", fontSize: 12, color: "var(--hl-muted)" }}>Song unlock · {SONG_PATH_CREDITS} credits</p>
+              <p style={{ margin: "8px 0 0", fontSize: 12, color: "var(--hl-muted)" }}>Free to start · preview before you unlock</p>
               </div>
             </div>
 
@@ -1329,7 +1358,7 @@ function AppInner() {
             </div>
             <div className="dash-project-grid ap-tracks-grid" style={{ marginTop: 16 }}>
               {loading && <SkeletonCardGrid count={4} />}
-              {!loading && projects.length === 0 && (
+              {!loading && !loadError && projects.length === 0 && (
                 <div style={{ gridColumn: "1 / -1" }}>
                   <EmptyState
                     scene="home"
@@ -1488,7 +1517,7 @@ function AppInner() {
                   <p style={{ color: "#E07070", fontSize: 13, margin: 0 }}>{beatPlayError}</p>
                 )}
                 {loading && <SkeletonRows count={4} />}
-                {!loading && projects.filter((p) => isFinishedSong(p) && matchesLibraryQuery(p)).length === 0 && (
+                {!loading && !loadError && projects.filter((p) => isFinishedSong(p) && matchesLibraryQuery(p)).length === 0 && (
                   libraryQuery.trim() ? (
                     <p style={{ color: C.textMuted, fontSize: 14, textAlign: "center", padding: "24px 12px" }}>
                       No songs match “{libraryQuery.trim()}”
@@ -1582,7 +1611,7 @@ function AppInner() {
             {libraryTab === "beats" && (
               <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                 {loading && <SkeletonRows count={4} />}
-                {!loading && projects.filter((p) => p.has_beat && matchesLibraryQuery(p)).length === 0 && (
+                {!loading && !loadError && projects.filter((p) => p.has_beat && matchesLibraryQuery(p)).length === 0 && (
                   libraryQuery.trim() ? (
                     <p style={{ color: C.textMuted, fontSize: 14, textAlign: "center", padding: "24px 12px" }}>
                       No beats match “{libraryQuery.trim()}”
@@ -1654,6 +1683,7 @@ function AppInner() {
               <div className="dash-project-grid ap-tracks ap-tracks-grid">
                 {loading && <SkeletonCardGrid count={4} />}
                 {!loading &&
+                  !loadError &&
                   projects.filter(
                     (p) =>
                       !isFinishedSong(p) &&
@@ -1981,7 +2011,7 @@ function AppInner() {
                 );
               }
 
-              // —— Main profile (Suno-style) ——
+              // —— Main profile ——
               return (
                 <>
                   <div
@@ -2477,7 +2507,7 @@ function AppInner() {
 
       
       <LibraryMiniPlayer
-        open={tab === "library" && Boolean(activeId) && !fullPlayerOpen}
+        open={(tab === "library" || tab === "home") && Boolean(activeId) && !fullPlayerOpen}
         title={trackMeta?.title || "Now playing"}
         subtitle={
           trackMeta?.subtitle ||
@@ -2497,7 +2527,7 @@ function AppInner() {
           setFullPlayerOpen(false);
           stop();
         }}
-        onExpand={() => setFullPlayerOpen(true)}
+        onExpand={() => { if (tab !== "library") selectTab("library"); setFullPlayerOpen(true); }}
       />
 
       <LibraryFullPlayer

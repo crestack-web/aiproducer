@@ -1222,6 +1222,9 @@ function StudioPageInner() {
 
 
   const chip = (on: boolean): CSSProperties => ({
+    minHeight: 40,
+    display: "inline-flex",
+    alignItems: "center",
     padding: "7px 12px",
     borderRadius: 999,
     border: on ? "1px solid #FFFFFF" : "1px solid rgba(255,255,255,0.10)",
@@ -1253,12 +1256,13 @@ function StudioPageInner() {
     background: C.bgDeep,
     color: C.text,
     padding: "8px 10px",
-    fontSize: 12.5,
+    fontSize: 16,
     fontFamily: "inherit",
   };
 
   const panelTab = (on: boolean): CSSProperties => ({
     flex: 1,
+    minHeight: 40,
     padding: "8px 6px",
     border: "none",
     borderRadius: 999,
@@ -1273,6 +1277,7 @@ function StudioPageInner() {
 
   const modeTab = (on: boolean): CSSProperties => ({
     flex: 1,
+    minHeight: 40,
     padding: "8px 12px",
     borderRadius: 999,
     border: "none",
@@ -1312,7 +1317,11 @@ function StudioPageInner() {
           alignItems: "stretch",
         }}
       >
-        <h1 style={{ fontFamily: '"Archivo", "Inter", system-ui, sans-serif', fontStretch: "125%", fontSize: "clamp(1.6rem, 6vw, 2.1rem)", fontWeight: 800, letterSpacing: "-0.01em", lineHeight: 1.05, margin: "0 0 8px", color: "#F5F6FA" }}>
+        <style>{`
+          .ap-studio-cta-bar { position: sticky; bottom: 16px; z-index: 35; margin: 14px -16px -18px; padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid rgba(255,255,255,0.08); border-radius: 0 0 28px 28px; background: rgba(10,11,16,0.72); backdrop-filter: blur(14px) saturate(140%); -webkit-backdrop-filter: blur(14px) saturate(140%); }
+          @media (max-width: 899px) { .ap-studio-cta-bar { bottom: calc(94px + env(safe-area-inset-bottom, 0px)); } }
+        `}</style>
+        <h1 style={{ fontFamily: '"Fraunces", Georgia, serif', fontSize: "clamp(1.6rem, 6vw, 2.1rem)", fontWeight: 600, letterSpacing: "-0.01em", lineHeight: 1.05, margin: "0 0 8px", color: "#F4F1EC" }}>
           Create your beat
         </h1>
         <p style={{ color: "#8E92A0", fontSize: 14, lineHeight: 1.45, margin: "0 0 18px", maxWidth: "100%" }}>
@@ -1374,7 +1383,7 @@ function StudioPageInner() {
                   background: "rgba(0,0,0,0.25)",
                   color: "#F5F6FA",
                   padding: "14px 16px",
-                  fontSize: 15,
+                  fontSize: 16,
                   fontFamily: "inherit",
                   resize: "none",
                   lineHeight: 1.45,
@@ -1441,6 +1450,7 @@ function StudioPageInner() {
                     type="button"
                     onClick={() => setCreatePanel(panel)}
                     style={{
+                      minHeight: 40,
                       padding: "6px 11px",
                       borderRadius: 999,
                       border: "1px solid rgba(255,255,255,0.10)",
@@ -1528,7 +1538,7 @@ function StudioPageInner() {
                         if (e.key === "Escape") { setPresetSaving(false); setPresetName(""); }
                       }}
                       placeholder="Preset name"
-                      style={{ ...textField, width: 130, padding: "5px 8px", fontSize: 11.5 }}
+                      style={{ ...textField, width: 150, padding: "5px 8px" }}
                     />
                     <button type="button" style={{ ...chip(true), padding: "5px 10px", fontSize: 11 }} onClick={savePreset}>
                       Save
@@ -2012,19 +2022,20 @@ function StudioPageInner() {
             </div>
           ) : null}
 
+          <div className="ap-studio-cta-bar">
           <button
             type="button"
             style={{
               width: "100%",
-              marginTop: 14,
+              minHeight: 52,
               padding: "11px 16px",
               borderRadius: 999,
               border: "none",
-              background: "#C17A12",
-              color: "#0B0A0F",
+              background: "linear-gradient(180deg, #FFB089, #E7A961)",
+              color: "#1A1208",
               fontWeight: 750,
               fontSize: 15,
-              boxShadow: "0 12px 28px -12px rgba(193,122,18,0.5)",
+              boxShadow: "0 12px 28px -12px rgba(231,169,97,0.5)",
               cursor: "pointer",
               fontFamily: "inherit",
               opacity: creating || (beatMode === "upload" && !beatFile) ? 0.55 : 1,
@@ -2045,8 +2056,19 @@ function StudioPageInner() {
                 ? "Upload & preview beat"
                 : beatMode === "create"
                   ? "Open Beat Studio"
-                  : "Create beat"}
+                  : `Create beat \u00b7 ${
+                      isPaidPlan
+                        ? "included in your plan"
+                        : beatDurationSec > FREE_MAX_SEC
+                          ? `${beatCreditCost} credits`
+                          : beatQuota && !beatQuota.isPaid && beatQuota.remaining > 0
+                            ? "free beat"
+                            : beatQuota && !beatQuota.isPaid
+                              ? `${beatCreditCost} credits`
+                              : "free to start"
+                    }`}
           </button>
+          </div>
         </div>
 
         {readyBeat && !creating && beatMode !== readyBeat.source && (
@@ -2308,7 +2330,7 @@ function StudioPageInner() {
                   border: `1px solid ${C.border}`,
                   background: C.bgDeep || "transparent",
                   color: C.text,
-                  fontSize: 13,
+                  fontSize: 16,
                   fontFamily: "inherit",
                   marginBottom: 8,
                 }}

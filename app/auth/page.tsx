@@ -70,7 +70,8 @@ const authCss = `
 }
 .auth-card-title{
   margin:0 0 6px;
-  font-size:1.45rem;font-weight:700;letter-spacing:-0.02em;
+  font-family:'Fraunces',Georgia,serif;
+  font-size:1.45rem;font-weight:600;letter-spacing:-0.02em;
   color:#F4F1EC;text-align:center;
 }
 .auth-card-sub{
@@ -131,7 +132,7 @@ const authCss = `
 }
 .auth-pw-toggle:hover{color:#F4F1EC}
 .auth-submit{
-  margin-top:4px;width:100%;padding:13px 16px;border:none;border-radius:14px;
+  margin-top:4px;width:100%;padding:13px 16px;border:none;border-radius:999px;
   background:linear-gradient(180deg,#FFB089,var(--auth-brass));
   color:#1a1208;font-size:15px;font-weight:700;cursor:pointer;
   box-shadow:0 8px 24px rgba(231,169,97,.25);
@@ -164,6 +165,14 @@ const authCss = `
 .auth-form-panel{width:100%;display:flex;justify-content:center}
 .auth-form-inner{width:100%;max-width:400px}
 
+.auth-context-chips{display:flex;flex-direction:column;gap:8px;margin:0 0 18px}
+.auth-context-chip{
+  font-size:13px;line-height:1.4;color:#F4F1EC;text-align:center;
+  background:rgba(231,169,97,.1);border:1px solid rgba(231,169,97,.3);
+  border-radius:999px;padding:8px 14px;overflow-wrap:anywhere;
+}
+.auth-pw-hint{font-size:12px;color:var(--auth-muted);font-weight:400}
+.auth-coupon-toggle{align-self:flex-start}
 @media (min-width:640px){
   .auth-card{padding:32px 28px 28px}
   .auth-card-title{font-size:1.55rem}
@@ -188,6 +197,24 @@ export default function AuthPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [coupon, setCoupon] = useState("");
+  const [showCoupon, setShowCoupon] = useState(false);
+  const intentParam = search.get("intent")?.trim() || null;
+  const intentLabel = intentParam
+    ? intentParam.length > 80
+      ? `${intentParam.slice(0, 80)}…`
+      : intentParam
+    : null;
+  const planParam = search.get("plan")?.trim().toLowerCase() || null;
+  const planLabel =
+    planParam === "creator"
+      ? "Artist"
+      : planParam === "band"
+        ? "Band"
+        : planParam === "label"
+          ? "Label"
+          : planParam === "session"
+            ? "This song"
+            : null;
   const [confirm, setConfirm] = useState("");
   const [showPw, setShowPw] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -405,11 +432,32 @@ export default function AuthPage() {
           <div className="auth-form-panel">
             <div className="auth-form-inner">
               <div className="auth-card">
-                <h2 className="auth-card-title">{title}</h2>
+                <h1 className="auth-card-title">{title}</h1>
                 <p className="auth-card-sub">{subtitle}</p>
 
-                {error && <div className="auth-error">{error}</div>}
-                {info && <div className="auth-success">{info}</div>}
+                {(intentLabel || planLabel) && (
+                  <div className="auth-context-chips">
+                    {intentLabel && (
+                      <div className="auth-context-chip">Your track: &ldquo;{intentLabel}&rdquo;</div>
+                    )}
+                    {planLabel && (
+                      <div className="auth-context-chip">
+                        Plan: {planLabel} — you&rsquo;ll confirm after signup
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {error && (
+                  <div className="auth-error" role="alert">
+                    {error}
+                  </div>
+                )}
+                {info && (
+                  <div className="auth-success" role="status" aria-live="polite">
+                    {info}
+                  </div>
+                )}
 
                 {(mode === "login" || mode === "signup") && (
                   <>
@@ -465,7 +513,18 @@ export default function AuthPage() {
                     </label>
                   )}
 
-                  {mode === "signup" && (
+                  {mode === "signup" && !showCoupon && (
+                    <button
+                      type="button"
+                      className="auth-text-btn auth-coupon-toggle"
+                      aria-expanded={false}
+                      onClick={() => setShowCoupon(true)}
+                    >
+                      Have a code?
+                    </button>
+                  )}
+
+                  {mode === "signup" && showCoupon && (
                     <label className="auth-label">
                       Coupon code (optional)
                       <input
@@ -504,6 +563,9 @@ export default function AuthPage() {
                           {showPw ? "Hide" : "Show"}
                         </button>
                       </div>
+                      {mode === "signup" && (
+                        <span className="auth-pw-hint">At least 8 characters.</span>
+                      )}
                     </label>
                   )}
 
@@ -537,7 +599,7 @@ export default function AuthPage() {
                       : mode === "login"
                         ? "Log in"
                         : mode === "signup"
-                          ? "Continue"
+                          ? "Create account"
                           : mode === "forgot"
                             ? "Send reset link"
                             : "Update password"}

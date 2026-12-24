@@ -8,6 +8,7 @@ import { WelcomeAnalytics } from "@/components/product-analytics";
 import { TikTokProductLink, TikTokViewProduct } from "@/components/tiktok-conversions";
 
 const START_HREF = "/auth?mode=signup&next=/onboarding";
+const planHref = (plan: string) => `${START_HREF}&plan=${plan}`;
 
 export default function WelcomePage() {
   return (
@@ -163,7 +164,7 @@ export default function WelcomePage() {
               <div className="cost-sub">Session: $4.99/song · Artist: $2.50 · Band: ~$2.27 · Label: ~$2.08</div>
               <ul className="cost-list">
                 <li>AI beat + structure plan <em>included</em></li>
-                <li>Guided recording (unlimited takes*) <em>included</em></li>
+                <li>Guided recording (unlimited takes) <em>included</em></li>
                 <li>Pro mix & master <em>included</em></li>
                 <li>WAV / MP3 export <em>included</em></li>
                 <li>Record from home, any time <em>$0 room fee</em></li>
@@ -196,6 +197,9 @@ export default function WelcomePage() {
             
             <p className="vs-intro">
               Suno sings for you. BandLab and Voloco leave you to produce it. AP Studio keeps your voice <em>and</em> produces the song.
+            </p>
+            <p className="vs-intro-m">
+              Suno sings for you. AP Studio keeps your voice <em>and</em> produces the song.
             </p>
           </div>
           <div className="vs-wrap">
@@ -370,13 +374,13 @@ export default function WelcomePage() {
                 <li>Mix, master &amp; export</li>
               </ul>
               <TikTokProductLink
-                href={START_HREF}
+                href={planHref("session")}
                 className="secondary block"
                 contentId="session"
                 contentName="Session — 1 song"
                 value={4.99}
               >
-                Buy session
+                Start with one song
               </TikTokProductLink>
             </div>
             <div className="price-card featured">
@@ -390,13 +394,13 @@ export default function WelcomePage() {
                 <li>Commercial license</li>
               </ul>
               <TikTokProductLink
-                href={START_HREF}
+                href={planHref("creator")}
                 className="primary block"
                 contentId="creator"
                 contentName="Artist credit pack"
                 value={25}
               >
-                Start Artist
+                Start with Artist — $25
               </TikTokProductLink>
             </div>
             <div className="price-card">
@@ -409,13 +413,13 @@ export default function WelcomePage() {
                 <li>Stem export</li>
               </ul>
               <TikTokProductLink
-                href={START_HREF}
+                href={planHref("band")}
                 className="secondary block"
                 contentId="band"
                 contentName="Band credit pack"
                 value={59}
               >
-                Start Band
+                Start with Band — $59
               </TikTokProductLink>
             </div>
             <div className="price-card">
@@ -428,19 +432,24 @@ export default function WelcomePage() {
                 <li>Multi-artist workflow</li>
               </ul>
               <TikTokProductLink
-                href={START_HREF}
+                href={planHref("label")}
                 className="secondary block"
                 contentId="pro"
                 contentName="Record Label credit pack"
                 value={129}
               >
-                Start Label
+                Start with Label — $129
               </TikTokProductLink>
             </div>
           </div>
           <p className="price-note">
             Finished songs include guided recording plus professional mix & master.
             Packs are one-time purchases: credits never expire, and bigger packs include bonus credits.
+          </p>
+          <p className="price-note">
+            How credits work: 25 credits unlock one finished song, including 5 produces (extra produces 5 credits each).
+            Your first 3 AP beats are free; after that, a new AP beat is 10 credits — always shown before you pay.
+            Uploading your own beat is free. Free to start, preview free, download from $4.99.
           </p>
         </section>
 
@@ -483,7 +492,8 @@ export default function WelcomePage() {
               <summary>How does pricing work?</summary>
               <p>
                 Pay per finished song with a single session, or buy a one-time credit pack for more songs.
-                Credits never expire, and bigger packs cost less per song.
+                Credits never expire, and bigger packs cost less per song. Your first 3 AP beats are free;
+                after that a new AP beat adds 10 credits, shown before checkout — uploading your own beat is free.
               </p>
             </details>
             <details className="faq-item">
@@ -543,7 +553,7 @@ export default function WelcomePage() {
           </Link>
           <p className="footer-headline">Your voice isn&apos;t going to produce itself.</p>
           <Link href={START_HREF} className="footer-cta">
-            Start creating free
+            Start creating — free to start
           </Link>
           <p className="footer-join">Join artists shipping real songs with their voice</p>
 
@@ -580,28 +590,6 @@ export default function WelcomePage() {
                 <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-2.88 2.5 2.89 2.89 0 0 1-2.89-2.89 2.89 2.89 0 0 1 2.89-2.89c.28 0 .56.04.82.12v-3.4a6.22 6.22 0 0 0-.82-.05A6.34 6.34 0 0 0 3.15 15.4 6.34 6.34 0 0 0 9.49 21.7a6.34 6.34 0 0 0 6.34-6.34V8.92a8.2 8.2 0 0 0 4.76 1.52V7.02a4.84 4.84 0 0 1-1-.33z" />
               </svg>
             </a>
-            <a
-              href="https://x.com"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="social-link"
-              aria-label="X"
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-4.714-6.231-5.401 6.231H2.746l7.73-8.835L1.254 2.25H8.08l4.253 5.622L18.244 2.25zm-1.161 17.52h1.833L7.084 4.126H5.117L17.083 19.77z" />
-              </svg>
-            </a>
-            <a
-              href="https://www.youtube.com"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="social-link"
-              aria-label="YouTube"
-            >
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.5 12 3.5 12 3.5s-7.5 0-9.4.6A3 3 0 0 0 .5 6.2 31.5 31.5 0 0 0 0 12a31.5 31.5 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.6 9.4.6 9.4.6s7.5 0 9.4-.6a3 3 0 0 0 2.1-2.1A31.5 31.5 0 0 0 24 12a31.5 31.5 0 0 0-.5-5.8zM9.75 15.5v-7l6.5 3.5-6.5 3.5z" />
-              </svg>
-            </a>
           </div>
         </div>
 
@@ -634,7 +622,8 @@ const css = `
     --border-hi:rgba(255,255,255,.14);
     --text:#F4F1EC;
     --muted:#9B96A3;
-    --faint:#5C5866;
+    --faint:#8A8494;
+    --serif:Fraunces,Georgia,serif;
     --signal:#7BEBD4;
     --brass:#E7A961;
     --brass-soft:rgba(231,169,97,.15);
@@ -663,6 +652,7 @@ const css = `
     --header-bg:#FFFBF6;
   }
   *{box-sizing:border-box}
+  html{scroll-padding-top:104px}
   html,body{margin:0;padding:0;background:var(--bg);color:var(--text);max-width:100%}
   body{overflow-x:clip}
   body{min-width:0}

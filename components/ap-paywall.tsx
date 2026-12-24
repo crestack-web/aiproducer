@@ -11,6 +11,7 @@ import {
   type BillingInterval,
   type PlanId,
 } from "@/lib/plans";
+import { SONG_PATH_CREDITS } from "@/lib/credits/catalog";
 
 type Props = {
   open: boolean;
@@ -82,7 +83,7 @@ export function ApPaywall({
   }, [open, showSessionUnlock, projectIdProp]);
 
   // Pack holder who ran low: lead with topping up, keep $4.99 as the fallback.
-  const songCost = creditInfo?.songPathCredits ?? 250;
+  const songCost = creditInfo?.songPathCredits ?? SONG_PATH_CREDITS;
   const knownBalance = creditInfo?.balance ?? creditBalance ?? null;
   const canUseCredits =
     showSessionUnlock && !!projectIdProp && knownBalance != null && knownBalance >= songCost;
@@ -110,6 +111,15 @@ export function ApPaywall({
       currency: "USD",
     });
   }, [open, showSessionUnlock]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -146,7 +156,7 @@ export function ApPaywall({
       const j = await res.json().catch(() => ({}));
       if (!res.ok || !j.ok) {
         if (j.error === "insufficient_credits") {
-          setCreditInfo({ balance: typeof j.balance === "number" ? j.balance : 0, songPathCredits: songCost });
+          setCreditInfo({ balance: typeof j.balance === "number" ? j.balance : 0, songPathCredits: typeof j.songPathCredits === "number" ? j.songPathCredits : songCost });
           throw new Error("Not enough credits. Top up or pay once below.");
         }
         throw new Error(j.error || "Could not unlock with credits");
@@ -290,8 +300,8 @@ export function ApPaywall({
             aria-label="Close"
             style={{
               flexShrink: 0,
-              width: 32,
-              height: 32,
+              width: 44,
+              height: 44,
               borderRadius: 999,
               border: "none",
               background: "rgba(255,255,255,0.08)",
@@ -336,13 +346,13 @@ export function ApPaywall({
                 width: "100%",
                 padding: "15px 18px",
                 border: "none",
-                borderRadius: 14,
+                borderRadius: 999,
                 fontWeight: 650,
                 fontSize: 16,
                 fontFamily: FONT,
                 cursor: creditBusy ? "wait" : "pointer",
-                color: "#111113",
-                background: accent,
+                color: "#1A1208",
+                background: "linear-gradient(180deg, #FFB089, #E7A961)",
                 opacity: creditBusy ? 0.7 : 1,
               }}
             >
@@ -412,7 +422,7 @@ export function ApPaywall({
           {plans.map((plan) => {
             const price = priceFor(plan);
             const active = selected === plan.id;
-            const highlights = plan.features.slice(0, 3);
+            const highlights = plan.features.slice(0, active ? 3 : 2);
             const cartName =
               plan.id === "session" ? "AP Studio song unlock" : `${plan.name} credit pack`;
             const cartValue =
@@ -508,8 +518,8 @@ export function ApPaywall({
                     </div>
                   </div>
                 </div>
-                {active && (
-                  <ul style={{ listStyle: "none", padding: "12px 0 0 32px", margin: "12px 0 0", borderTop: `1px solid ${line}`, display: "flex", flexDirection: "column", gap: 7 }}>
+                {highlights.length > 0 && (
+                  <ul style={{ listStyle: "none", padding: active ? "12px 0 0 32px" : "10px 0 0 32px", margin: active ? "12px 0 0" : "10px 0 0", borderTop: `1px solid ${line}`, display: "flex", flexDirection: "column", gap: active ? 7 : 5 }}>
                     {highlights.map((f) => (
                       <li key={f} style={{ fontSize: 13, color: muted, display: "flex", gap: 8, alignItems: "flex-start" }}>
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={text} strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" style={{ marginTop: 2, flexShrink: 0 }}><path d="M5 12.5l4.5 4.5L19 7" /></svg>
@@ -536,13 +546,13 @@ export function ApPaywall({
             marginTop: 18,
             padding: "15px 18px",
             border: "none",
-            borderRadius: 14,
+            borderRadius: 999,
             fontWeight: 650,
             fontSize: 16,
             fontFamily: FONT,
             cursor: busy ? "wait" : "pointer",
-            color: canUseCredits ? text : "#111113",
-            background: canUseCredits ? "transparent" : accent,
+            color: canUseCredits ? text : "#1A1208",
+            background: canUseCredits ? "transparent" : "linear-gradient(180deg, #FFB089, #E7A961)",
             boxShadow: canUseCredits ? `inset 0 0 0 1.5px ${line}` : "none",
             opacity: busy ? 0.7 : 1,
           }}

@@ -55,7 +55,12 @@ export default function TryItPage() {
   const beatAudioRef = useRef<HTMLAudioElement | null>(null);
   const vocalAudioRef = useRef<HTMLAudioElement | null>(null);
   const rafRef = useRef(0);
+  const lastGoodPhaseRef = useRef<Phase>("idle");
   const recTimerRef = useRef(0);
+
+  useEffect(() => {
+    if (phase !== "error") lastGoodPhaseRef.current = phase;
+  }, [phase]);
 
   // Ambient bar animation
   useEffect(() => {
@@ -371,7 +376,7 @@ export default function TryItPage() {
     if (!sessionId) return;
     if (quotaRemaining !== null && quotaRemaining <= 0) {
       setPhase("error");
-      setMsg("You've used your free Try It previews. Finish the full song in Booth in Booth.");
+      setMsg("You've used your free Try It previews. Finish the full song in Booth.");
       return;
     }
     stopPreview();
@@ -518,8 +523,10 @@ export default function TryItPage() {
           <span style={{ flex: 1, textAlign: "center", fontWeight: 800, fontSize: 16, letterSpacing: "-0.02em" }}>
             Try It
           </span>
-          <span style={{ width: 48, textAlign: "right", fontSize: 11, color: muted, fontWeight: 600 }}>
-            {quotaRemaining != null ? `${quotaRemaining} left` : ""}
+          <span style={{ minWidth: 48, textAlign: "right", fontSize: 11, color: muted, fontWeight: 600 }}>
+            {quotaRemaining != null
+              ? `${quotaRemaining} free preview${quotaRemaining === 1 ? "" : "s"} left`
+              : ""}
           </span>
         </div>
 
@@ -703,8 +710,9 @@ export default function TryItPage() {
                 padding: "14px 16px",
                 borderRadius: 999,
                 border: "none",
-                background: isDark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.06)",
-                color: text,
+                background: "linear-gradient(180deg, #FFB089, #E7A961)",
+                color: "#1A1208",
+                boxShadow: "0 8px 24px rgba(231,169,97,0.3)",
                 fontWeight: 800,
                 fontSize: 14,
                 cursor: "pointer",
@@ -743,8 +751,9 @@ export default function TryItPage() {
                   border: `1px solid ${border}`,
                   background: isDark ? "rgba(0,0,0,0.25)" : "rgba(255,255,255,0.8)",
                   color: text,
-                  fontSize: 15,
+                  fontSize: 16,
                   fontFamily: "inherit",
+                  boxSizing: "border-box",
                 }}
               />
               <label style={{ fontSize: 11, fontWeight: 700, color: muted, letterSpacing: "0.04em" }}>
@@ -762,8 +771,9 @@ export default function TryItPage() {
                   border: `1px solid ${border}`,
                   background: isDark ? "rgba(0,0,0,0.25)" : "rgba(255,255,255,0.8)",
                   color: text,
-                  fontSize: 14,
+                  fontSize: 16,
                   fontFamily: "inherit",
+                  boxSizing: "border-box",
                   resize: "none",
                 }}
               />
@@ -944,8 +954,23 @@ export default function TryItPage() {
           <button
             type="button"
             onClick={() => {
-              setPhase("idle");
               setMsg(null);
+              if (!sessionId) {
+                // Session never started — only a reload can retry it.
+                window.location.reload();
+                return;
+              }
+              const prev = lastGoodPhaseRef.current;
+              if (prev === "generating" || prev === "ready") {
+                // Take is already saved; back to setup so they can regenerate.
+                setShowSetup(true);
+                setPhase("ready");
+              } else if (prev === "preview") {
+                setPhase("preview");
+              } else {
+                // idle / recording / uploading / cloning: take not saved yet.
+                setPhase("idle");
+              }
             }}
             style={{
               marginTop: 16,

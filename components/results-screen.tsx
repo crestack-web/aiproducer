@@ -7,7 +7,7 @@
  * - Streaming quality badge measured on the actual master (BS.1770 LUFS, true peak, clipping).
  * - $4.99 unlock card; downloads only after payment.
  */
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { SESSION_PRICE_USD } from "@/lib/plans";
 import {
   loudnessMatchGain,
@@ -30,7 +30,9 @@ export type ResultsScreenProps = {
   onDownload: () => void;
 };
 
-const GOLD = "#CD8921";
+const BRASS = "#E7A961";
+const PEACH_PILL = "linear-gradient(90deg, #FFB089, #E7A961)";
+const PILL_INK = "#1A1208";
 const CROSSFADE_S = 0.08;
 
 function fmtTime(s: number): string {
@@ -111,6 +113,8 @@ export function ResultsScreen(props: ResultsScreenProps) {
   const [badge, setBadge] = useState<QualityBadge | null>(null);
   const [badgeOpen, setBadgeOpen] = useState(false);
   const [showHint, setShowHint] = useState(false);
+  const [shareMsg, setShareMsg] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   const stopSources = useCallback(() => {
     for (const s of sourcesRef.current) {
@@ -191,7 +195,7 @@ export function ResultsScreen(props: ResultsScreenProps) {
       stopSources();
       void ctx.close().catch(() => undefined);
     };
-  }, [masterUrl, projectId, stopSources]);
+  }, [masterUrl, projectId, stopSources, reloadKey]);
 
   const tick = useCallback(() => {
     const ctx = ctxRef.current;
@@ -289,14 +293,88 @@ export function ResultsScreen(props: ResultsScreenProps) {
     return () => window.clearTimeout(id);
   }, [playing, rawReady]);
 
+  const seekTo = (sec: number) => {
+    if (!duration) return;
+    const clamped = Math.max(0, Math.min(duration, sec));
+    offsetRef.current = clamped;
+    setPosition(clamped);
+    if (playing) void play(clamped);
+  };
+
   const seek = (e: MouseEvent<HTMLDivElement>) => {
     if (!duration) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const sec = ((e.clientX - rect.left) / rect.width) * duration;
-    offsetRef.current = sec;
-    setPosition(sec);
-    if (playing) void play(sec);
+    seekTo(((e.clientX - rect.left) / rect.width) * duration);
   };
+
+  const seekKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    seekTo(position + (e.key === "ArrowRight" ? 5 : -5));
+  };
+
+  // No public song route exists yet, so this honestly shares AP Studio itself,
+  // not a private song URL.
+  const share = async () => {
+    const url = window.location.origin;
+    const text = "I made this with my real voice on AP Studio";
+    if (typeof navigator !== "undefined" && "share" in navigator) {
+      try {
+        await navigator.share({ title, text, url });
+        return;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        // fall through to clipboard
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      setShareMsg("Link copied");
+      window.setTimeout(() => setShareMsg(null), 2500);
+    } catch {
+      setShareMsg(url);
+    }
+  };
+
+  const shareButton = (
+    <button
+      type="button"
+      onClick={() => void share()}
+      style={{
+        background: "transparent",
+        border: "1px solid rgba(123,235,212,0.55)",
+        color: "#7BEBD4",
+        borderRadius: 999,
+        padding: "12px 20px",
+        fontWeight: 700,
+        cursor: "pointer",
+        whiteSpace: "nowrap",
+      }}
+    >
+      {shareMsg || "Share"}
+    </button>
+  );
+
+  const makeAnother = (
+    <a
+      href="/app/studio"
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        background: "transparent",
+        border: "1px solid rgba(244,241,236,0.3)",
+        color: "inherit",
+        borderRadius: 999,
+        padding: "12px 20px",
+        fontWeight: 600,
+        textDecoration: "none",
+        whiteSpace: "nowrap",
+      }}
+    >
+      Make another song
+    </a>
+  );
 
   const pct = duration ? Math.min(100, (position / duration) * 100) : 0;
   const cuePct = duration ? (cue.startSec / duration) * 100 : 0;
@@ -305,15 +383,15 @@ export function ResultsScreen(props: ResultsScreenProps) {
     <div style={{ display: "flex", flexDirection: "column", gap: 16, width: "100%" }}>
       {/* Header + badge */}
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-        <div style={{ fontWeight: 700, fontSize: 20 }}>{title}</div>
+        <div style={{ fontFamily: "Fraunces, Georgia, serif", fontWeight: 600, fontSize: 24, letterSpacing: "-0.01em" }}>{title}</div>
         {badge?.passed ? (
           <button
             type="button"
             onClick={() => setBadgeOpen((v) => !v)}
             style={{
-              border: `1px solid ${GOLD}`,
-              color: GOLD,
-              background: "rgba(205,137,33,0.08)",
+              border: `1px solid ${BRASS}`,
+              color: BRASS,
+              background: "rgba(231,169,97,0.08)",
               borderRadius: 999,
               padding: "6px 12px",
               fontSize: 12,
@@ -322,7 +400,7 @@ export function ResultsScreen(props: ResultsScreenProps) {
             }}
             aria-expanded={badgeOpen}
           >
-            Streaming ready · {badge.lufs.toFixed(1)} LUFS · No clipping
+            Streaming ready · No clipping
           </button>
         ) : null}
       </div>
@@ -342,21 +420,37 @@ export function ResultsScreen(props: ResultsScreenProps) {
         {loading ? (
           <div style={{ padding: 24, textAlign: "center", opacity: 0.7 }}>Loading your song…</div>
         ) : error ? (
-          <div style={{ padding: 24, textAlign: "center", color: "#d33" }}>{error}</div>
+          <div style={{ padding: 24, textAlign: "center" }}>
+            <div style={{ color: "#F07167", marginBottom: 14 }}>{error}</div>
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setLoading(true);
+                setReloadKey((k) => k + 1);
+              }}
+              style={{ background: PEACH_PILL, color: PILL_INK, border: 0, borderRadius: 999, padding: "10px 20px", fontWeight: 700, cursor: "pointer" }}
+            >
+              Retry
+            </button>
+          </div>
         ) : (
           <>
             <div
               onClick={seek}
+              onKeyDown={seekKey}
+              tabIndex={0}
               role="slider"
               aria-label="Seek"
               aria-valuemin={0}
               aria-valuemax={Math.round(duration)}
               aria-valuenow={Math.round(position)}
+              aria-valuetext={`${fmtTime(position)} of ${fmtTime(duration)}`}
               style={{ position: "relative", height: 44, borderRadius: 8, background: "rgba(127,127,127,0.15)", cursor: "pointer", overflow: "hidden" }}
             >
-              <div style={{ position: "absolute", inset: 0, width: `${pct}%`, background: "rgba(205,137,33,0.35)" }} />
+              <div style={{ position: "absolute", inset: 0, width: `${pct}%`, background: "rgba(231,169,97,0.35)" }} />
               {cue.from === "chorus" ? (
-                <div title="Chorus" style={{ position: "absolute", top: 0, bottom: 0, left: `${cuePct}%`, width: 3, background: GOLD }} />
+                <div title="Chorus" style={{ position: "absolute", top: 0, bottom: 0, left: `${cuePct}%`, width: 3, background: BRASS }} />
               ) : null}
             </div>
             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, opacity: 0.7, marginTop: 6 }}>
@@ -367,7 +461,7 @@ export function ResultsScreen(props: ResultsScreenProps) {
               <button
                 type="button"
                 onClick={() => (playing ? pause() : void play())}
-                style={{ background: GOLD, color: "#111", border: 0, borderRadius: 999, padding: "12px 22px", fontWeight: 700, cursor: "pointer" }}
+                style={{ background: PEACH_PILL, color: PILL_INK, border: 0, borderRadius: 999, padding: "12px 22px", fontWeight: 700, cursor: "pointer" }}
               >
                 {playing ? "Pause" : hasPlayed ? "Play" : cue.from === "chorus" ? "Hear your chorus" : "Play your song"}
               </button>
@@ -400,8 +494,8 @@ export function ResultsScreen(props: ResultsScreenProps) {
                         padding: "10px 12px",
                         fontWeight: 600,
                         cursor: "pointer",
-                        background: mode === m ? GOLD : "transparent",
-                        color: mode === m ? "#111" : "inherit",
+                        background: mode === m ? BRASS : "transparent",
+                        color: mode === m ? PILL_INK : "inherit",
                         transition: "background 120ms",
                       }}
                     >
@@ -410,7 +504,7 @@ export function ResultsScreen(props: ResultsScreenProps) {
                   ))}
                 </div>
                 {showHint ? (
-                  <div style={{ marginTop: 8, fontSize: 12, color: GOLD, textAlign: "center" }}>
+                  <div style={{ marginTop: 8, fontSize: 12, color: BRASS, textAlign: "center" }}>
                     Flip to hear your raw take
                   </div>
                 ) : null}
@@ -426,13 +520,15 @@ export function ResultsScreen(props: ResultsScreenProps) {
           <button
             type="button"
             onClick={onDownload}
-            style={{ flex: 1, background: GOLD, color: "#111", border: 0, borderRadius: 12, padding: "14px 18px", fontWeight: 700, cursor: "pointer" }}
+            style={{ flex: 1, minWidth: 180, background: PEACH_PILL, color: PILL_INK, border: 0, borderRadius: 999, padding: "14px 18px", fontWeight: 700, cursor: "pointer" }}
           >
             Download MP3 / WAV
           </button>
+          {shareButton}
+          {makeAnother}
         </div>
       ) : (
-        <div style={{ border: `1px solid ${GOLD}`, borderRadius: 16, padding: 16 }}>
+        <div style={{ border: `1px solid ${BRASS}`, borderRadius: 16, padding: 16 }}>
           <div style={{ fontWeight: 700, fontSize: 18 }}>Keep this song</div>
           <div style={{ fontSize: 28, fontWeight: 800, marginTop: 4 }}>
             ${SESSION_PRICE_USD.toFixed(2)} <span style={{ fontSize: 13, fontWeight: 500, opacity: 0.7 }}>one-time</span>
@@ -442,20 +538,17 @@ export function ResultsScreen(props: ResultsScreenProps) {
             <li>Use it anywhere: streaming, socials, shows</li>
             <li>No subscription</li>
           </ul>
-          <button
-            type="button"
-            onClick={onUnlock}
-            style={{ width: "100%", background: GOLD, color: "#111", border: 0, borderRadius: 12, padding: "14px 18px", fontWeight: 700, cursor: "pointer" }}
-          >
-            Pay ${SESSION_PRICE_USD.toFixed(2)} and download
-          </button>
-          <button
-            type="button"
-            onClick={onUnlock}
-            style={{ marginTop: 10, width: "100%", background: "transparent", border: 0, color: "inherit", opacity: 0.75, fontSize: 13, cursor: "pointer", textDecoration: "underline" }}
-          >
-            Making more songs? Credit packs from $25
-          </button>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              onClick={onUnlock}
+              style={{ flex: 1, minWidth: 200, background: PEACH_PILL, color: PILL_INK, border: 0, borderRadius: 999, padding: "14px 18px", fontWeight: 700, cursor: "pointer" }}
+            >
+              Pay ${SESSION_PRICE_USD.toFixed(2)} and download
+            </button>
+            {shareButton}
+          </div>
+          <div style={{ marginTop: 12, display: "flex", justifyContent: "center" }}>{makeAnother}</div>
         </div>
       )}
     </div>
