@@ -242,6 +242,11 @@ export function decodeWav(buffer: Buffer | ArrayBuffer | Uint8Array): PcmAudio {
   return { samples: mono, sampleRate, channels: 1 };
 }
 
+/** TPDF dither (±1 LSB) for 16-bit quantization, matching dsp.ts. */
+function dither16(s: number): number {
+  return Math.max(-1, Math.min(1, s + (Math.random() - Math.random()) / 32768));
+}
+
 /** Encode mono Float32 PCM as 16-bit LE WAV. */
 export function encodeWavMono(samples: Float32Array, sampleRate: number): Buffer {
   const channels = 1;
@@ -265,7 +270,7 @@ export function encodeWavMono(samples: Float32Array, sampleRate: number): Buffer
   buffer.writeUInt32LE(dataSize, 40);
   let o = 44;
   for (let i = 0; i < samples.length; i++) {
-    const s = Math.max(-1, Math.min(1, samples[i] || 0));
+    const s = dither16(samples[i] || 0);
     const v = s < 0 ? Math.round(s * 32768) : Math.round(s * 32767);
     buffer.writeInt16LE(Math.max(-32768, Math.min(32767, v)), o);
     o += 2;
@@ -302,7 +307,7 @@ export function encodeWavStereoFromMono(samples: Float32Array, sampleRate: numbe
   buffer.writeUInt32LE(dataSize, 40);
   let o = 44;
   for (let i = 0; i < samples.length; i++) {
-    const s = Math.max(-1, Math.min(1, samples[i] || 0));
+    const s = dither16(samples[i] || 0);
     const v = s < 0 ? Math.round(s * 32768) : Math.round(s * 32767);
     const clipped = Math.max(-32768, Math.min(32767, v));
     buffer.writeInt16LE(clipped, o);
@@ -346,7 +351,8 @@ export function encodeWavStereo(
       const v = s < 0 ? Math.round(s * 8388608) : Math.round(s * 8388607);
       buffer.writeIntLE(Math.max(-8388608, Math.min(8388607, v)), at, 3);
     } else {
-      const v = s < 0 ? Math.round(s * 32768) : Math.round(s * 32767);
+      const d = dither16(s);
+      const v = d < 0 ? Math.round(d * 32768) : Math.round(d * 32767);
       buffer.writeInt16LE(Math.max(-32768, Math.min(32767, v)), at);
     }
   };

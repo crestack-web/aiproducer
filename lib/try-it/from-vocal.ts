@@ -5,10 +5,10 @@
 import { normalizeToInternalPcm } from "@/lib/ap-engine/ingestion/normalize";
 import { generateStack } from "@/lib/ap-engine/fullness";
 import { mixVocalAndBeat } from "@/lib/ap-engine/mix/engine";
-import { applyGainStereo, cloneStereo, peakOf, rmsOf, stereoToMono } from "@/lib/ap-engine/dsp";
+import { applyGainStereo, cloneStereo, encodeStereoWav, peakOf, rmsOf, stereoToMono } from "@/lib/ap-engine/dsp";
 import { extractSongFingerprint } from "@/lib/ap-engine/master/song-fingerprint";
 import type { MixDecision, PcmStereo } from "@/lib/ap-engine/types";
-import { encodeWavStereoFromMono } from "@/lib/audio/wav";
+import { applyMasterBus } from "@/lib/ap-engine/master/master-bus";
 import { getMusicProvider } from "@/lib/music-generation/service";
 import { buildInstrumentalPrompt } from "@/lib/music-generation/provider";
 import {
@@ -240,12 +240,17 @@ export async function produceFromVocalTake(opts: {
 
   const mix = mixVocalAndBeat(vocal, beatAligned, decision);
 
-  // Soft peak limit
-  const peak = Math.max(peakOf(mix.left), peakOf(mix.right));
-  if (peak > 0.95) applyGainStereo(mix, 0.95 / peak);
-
-  const monoOut = stereoToMono(mix);
-  const mixWav = encodeWavStereoFromMono(monoOut, mix.sampleRate);
+  // First impression must sound like the product: run the same master bus
+  // as Produce/Console export (genre LUFS target, TP ceiling, mono low
+  // end, edge fades) and keep stereo. Before, the demo was dual-mono,
+  // peak-trimmed and hard-cut — the beat width and duck image destroyed.
+  let mastered = mix;
+  try {
+    mastered = applyMasterBus(mix, { genre, bpm, trailingTrim: false }).pcm;
+  } catch {
+    mastered = mix;
+  }
+  const mixWav = encodeStereoWav(mastered, 16);
 
   return {
     mixWav,

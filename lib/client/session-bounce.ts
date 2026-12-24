@@ -9,7 +9,7 @@
  */
 "use client";
 
-import { closePhraseGapsMono } from "@/lib/audio/phrase-cleanup";
+import { closePhraseGapsStereo } from "@/lib/audio/phrase-cleanup";
 import {
   createLiveTrackFxGraph,
   trackFxToLiveParams,
@@ -74,9 +74,15 @@ export type BounceResult = {
   };
 };
 
-export function encodeWavStereo(left: Float32Array, right: Float32Array, sampleRate: number): Blob {
+export function encodeWavStereo(
+  left: Float32Array,
+  right: Float32Array,
+  sampleRate: number,
+  bitDepth: 16 | 24 = 16
+): Blob {
   const n = Math.min(left.length, right.length);
-  const dataSize = n * 4;
+  const bytesPerSample = bitDepth / 8;
+  const dataSize = n * 2 * bytesPerSample;
   const buffer = new ArrayBuffer(44 + dataSize);
   const view = new DataView(buffer);
   const u8 = new Uint8Array(buffer);
@@ -91,21 +97,31 @@ export function encodeWavStereo(left: Float32Array, right: Float32Array, sampleR
   view.setUint16(20, 1, true);
   view.setUint16(22, 2, true);
   view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 4, true);
-  view.setUint16(32, 4, true);
-  view.setUint16(34, 16, true);
+  view.setUint32(28, sampleRate * 2 * bytesPerSample, true);
+  view.setUint16(32, 2 * bytesPerSample, true);
+  view.setUint16(34, bitDepth, true);
   str(36, "data");
   view.setUint32(40, dataSize, true);
   let o = 44;
   for (let i = 0; i < n; i++) {
     for (const s of [left[i] || 0, right[i] || 0]) {
-      // TPDF dither (±1 LSB) before 16-bit quantization, matching
-      // lib/ap-engine/dsp.ts encodeStereoWav — undithered truncation made
-      // quiet tails/reverb decay gritty and correlated with the signal.
-      const dither = (Math.random() - Math.random()) / 32768;
-      const v = Math.max(-1, Math.min(1, s + dither));
-      view.setInt16(o, v < 0 ? Math.round(v * 32768) : Math.round(v * 32767), true);
-      o += 2;
+      if (bitDepth === 24) {
+        // 24-bit like the Produce master WAV; no dither needed at this depth.
+        const v = Math.max(-1, Math.min(1, s));
+        const q = Math.round(v * 8388607);
+        u8[o] = q & 0xff;
+        u8[o + 1] = (q >> 8) & 0xff;
+        u8[o + 2] = (q >> 16) & 0xff;
+        o += 3;
+      } else {
+        // TPDF dither (±1 LSB) before 16-bit quantization, matching
+        // lib/ap-engine/dsp.ts encodeStereoWav — undithered truncation made
+        // quiet tails/reverb decay gritty and correlated with the signal.
+        const dither = (Math.random() - Math.random()) / 32768;
+        const v = Math.max(-1, Math.min(1, s + dither));
+        view.setInt16(o, v < 0 ? Math.round(v * 32768) : Math.round(v * 32767), true);
+        o += 2;
+      }
     }
   }
   return new Blob([buffer], { type: "audio/wav" });
@@ -268,9 +284,10 @@ export async function bounceSessionToWavDetailed(opts: {
           const fx = layer.fx || {};
           const nr = Number(fx.noiseReduce) || 0;
           const gt = Number(fx.gate) || 0;
-          const de = Number(fx.deEss) || 0;
+          // No de-ess in pre-clean: the live FX graph already de-esses, and
+          // Produce applies it once. Double de-ess dulled every "S".
           const pc = layer.phraseCleanup || Number(fx.phraseCleanup) || 0;
-          if (nr > 0.02 || gt > 0.02 || de > 0.04 || pc > 0.02) {
+          if (nr > 0.02 || gt > 0.02 || pc > 0.02) {
             const ch0 = buf.getChannelData(0);
             const ch1 = buf.numberOfChannels > 1 ? buf.getChannelData(1) : ch0;
             const left = new Float32Array(ch0);
@@ -278,22 +295,21 @@ export async function bounceSessionToWavDetailed(opts: {
             cleanVocalChannelInPlace(left, buf.sampleRate, {
               noiseReduce: nr,
               gate: gt,
-              deEss: de,
+              deEss: 0,
             });
             cleanVocalChannelInPlace(right, buf.sampleRate, {
               noiseReduce: nr,
               gate: gt,
-              deEss: de,
+              deEss: 0,
             });
             if (pc > 0.02) {
-              const mono = new Float32Array(left.length);
-              for (let s = 0; s < left.length; s++) {
-                mono[s] = 0.5 * ((left[s] || 0) + (right[s] || 0));
-              }
-              const cleaned = closePhraseGapsMono(mono, buf.sampleRate, { amount: pc });
-              const monoBuf = decodeCtx.createBuffer(1, cleaned.length, buf.sampleRate);
-              monoBuf.copyToChannel(toArrayBufferF32(cleaned), 0);
-              buf = monoBuf;
+              // Stereo phrase cleanup (Produce keeps stereo too); the old
+              // mono collapse destroyed the vocal image in export only.
+              const cleaned = closePhraseGapsStereo(left, right, buf.sampleRate, pc);
+              const out = decodeCtx.createBuffer(2, cleaned.left.length, buf.sampleRate);
+              out.copyToChannel(toArrayBufferF32(cleaned.left), 0);
+              out.copyToChannel(toArrayBufferF32(cleaned.right), 1);
+              buf = out;
             } else {
               const out = decodeCtx.createBuffer(2, left.length, buf.sampleRate);
               out.copyToChannel(toArrayBufferF32(left), 0);
@@ -436,6 +452,11 @@ export async function bounceSessionToWavDetailed(opts: {
 
   opts.onProgress?.(1);
   const blob = encodeWavStereo(outL, outR, sr);
+  // Mastering gets the unscaled float mix: the master bus does its own
+  // peak-safety trim to -1.5 dBFS like Produce, so pre-scaling to 0.99
+  // here only changed glue/fingerprint behaviour vs the produced song.
+  const rawL = new Float32Array(left);
+  const rawR = new Float32Array(right);
   // WAV header alone is 44 bytes; allow short intentional silence clips
   if (blob.size < 44 + 64) {
     throw new Error("Export file is invalid (too small). Please try again.");
@@ -447,7 +468,7 @@ export async function bounceSessionToWavDetailed(opts: {
     notes,
     durationMs,
     sampleRate: sr,
-    pcm: { left: outL, right: outR, sampleRate: sr },
+    pcm: { left: rawL, right: rawR, sampleRate: sr },
   };
 }
 

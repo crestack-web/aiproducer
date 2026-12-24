@@ -108,7 +108,21 @@ export async function GET(req: Request, ctx: Ctx) {
     meta = { ...meta, ...(song.metadata as AudioMeta) };
   }
 
-  if ((!audioPath || audioPath.startsWith("mock://")) && song?.audio_path) {
+  // kind=mix/preview_mix must serve the mix, never silently substitute the
+  // master (songs/job fallbacks below are master paths). Prefer the stored
+  // mix path from metadata when no mix version row exists.
+  if (kind !== "master" && (!audioPath || audioPath.startsWith("mock://"))) {
+    if (meta.mix_storage_path && isStoragePath(meta.mix_storage_path)) {
+      audioPath = meta.mix_storage_path;
+      source = "metadata.mix_storage_path";
+    }
+  }
+
+  if (
+    kind === "master" &&
+    (!audioPath || audioPath.startsWith("mock://")) &&
+    song?.audio_path
+  ) {
     if (!String(song.audio_path).startsWith("mock://")) {
       audioPath = song.audio_path;
       source = "songs";
@@ -116,7 +130,10 @@ export async function GET(req: Request, ctx: Ctx) {
   }
 
   // Prefer explicit job master (Library version row) or latest complete job
-  if (jobIdParam || !audioPath || audioPath.startsWith("mock://") || versionParam) {
+  if (
+    kind === "master" &&
+    (jobIdParam || !audioPath || audioPath.startsWith("mock://") || versionParam)
+  ) {
     let jobsQuery = service
       .from("jobs")
       .select("id, output_data, status, completed_at, created_at")
@@ -164,7 +181,9 @@ export async function GET(req: Request, ctx: Ctx) {
   // Prefer stored MP3; otherwise convert master WAV → MP3 on the fly (ffmpeg) so Download MP3 works
   let onDemandMp3: Buffer | null = null;
   if (format === "mp3") {
-    const mp3Path = meta.master_mp3_path;
+    // Stored MP3 is the master encode; only serve it for kind=master.
+    // kind=mix transcodes from the mix WAV below instead.
+    const mp3Path = kind === "master" ? meta.master_mp3_path : undefined;
     if (mp3Path && isStoragePath(mp3Path) && !mp3Path.startsWith("mock://")) {
       const signed = await resolveAudioUrl(mp3Path, 60);
       if (signed) {

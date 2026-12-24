@@ -158,6 +158,7 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [title, setTitle] = useState("Session");
   const [tempo, setTempo] = useState<number | null>(null);
+  const [genre, setGenre] = useState<string | null>(null);
   const [beatUrl, setBeatUrl] = useState<string | null>(null);
   const [beatDurationMs, setBeatDurationMs] = useState<number | null>(null);
   const [layers, setLayers] = useState<ProducerLayer[]>([]);
@@ -252,6 +253,17 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
         const p = j.project || j;
         setTitle(p?.title || "Session");
         setTempo(typeof p?.tempo === "number" ? p.tempo : null);
+        // Same genre normalization Produce uses (tick.ts) so Console export
+        // masters to the same genre loudness target as the produced song.
+        setGenre(
+          typeof p?.genre === "string"
+            ? p.genre
+            : Array.isArray(p?.genre)
+              ? p.genre.filter((x: unknown) => typeof x === "string").join(" ") || null
+              : p?.genre && typeof p.genre === "object" && typeof p.genre.name === "string"
+                ? p.genre.name
+                : null
+        );
         const st = String(p?.status || "").toLowerCase();
         setHasMaster(
           st === "complete" ||
@@ -665,6 +677,7 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
       sections={sections}
       layers={layers}
       tempoBpm={tempo}
+      projectGenre={genre}
       boothHref={`/app/studio/${projectId}`}
       libraryHref="/app"
       onClose={() => router.push(`/app/studio/${projectId}`)}

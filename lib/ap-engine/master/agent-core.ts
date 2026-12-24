@@ -89,7 +89,9 @@ function correctiveEq(
   const notes: string[] = [];
   const issues = ctx.knownIssues.map((s) => s.toLowerCase());
   const carve = 0.7 + fp.density * 0.6; // denser → more surgical
-  if (process.env.AP_MONO_LOW_END !== "0") {
+  // Browser-safe flag read: this chain also runs in Console export, where
+  // `process` may not exist — an unguarded read threw and killed the export.
+  if (apEnvFlagEnabled("AP_MONO_LOW_END")) {
     monoLowEnd(out);
     notes.push("mono low end <130 Hz");
   }

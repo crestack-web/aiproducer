@@ -487,6 +487,8 @@ type Props = {
   layers: ProducerLayer[];
   /** BPM from project analysis when available — never invent a number */
   tempoBpm?: number | null;
+  /** Project genre — Console export masters to its loudness target, like Produce */
+  projectGenre?: string | null;
   boothHref?: string | null;
   libraryHref?: string | null;
   onClose?: () => void;
@@ -1325,6 +1327,7 @@ export function ProducerView({
   tweaksGateMessage = "Add a beat or take to direct AP",
   onLayersChanged,
   tempoBpm = null,
+  projectGenre = null,
   boothHref = null,
   libraryHref = "/app",
 }: Props) {
@@ -7981,13 +7984,26 @@ export function ProducerView({
         setEditMsg("Mastering your mix…");
         // Let the "Mastering…" message paint before the synchronous DSP pass.
         await new Promise((r) => setTimeout(r, 30));
-        const master = masterSessionPcm(result.pcm, { bpm: tempoBpm ?? null });
-        exportBlob = encodeWavStereo(
-          master.pcm.left,
-          master.pcm.right,
-          master.pcm.sampleRate || result.pcm.sampleRate
-        );
-        mastered = true;
+        try {
+          // Same master bus + genre loudness target as Produce; 24-bit WAV
+          // like the produced master (was 16-bit, genre-blind −10 LUFS).
+          const master = masterSessionPcm(result.pcm, {
+            bpm: tempoBpm ?? null,
+            genre: projectGenre ?? null,
+          });
+          exportBlob = encodeWavStereo(
+            master.pcm.left,
+            master.pcm.right,
+            master.pcm.sampleRate || result.pcm.sampleRate,
+            24
+          );
+          mastered = true;
+        } catch (masterErr) {
+          // Never lose the export to a mastering failure: fall back to the
+          // unmastered bounce and say so.
+          console.warn("[console-export] mastering failed, exporting bounce", masterErr);
+          result.notes.push("mastering unavailable — exported unmastered mix");
+        }
       }
       const name = `${(titleDraft || projectTitle || "session").replace(/[^\w\-]+/g, "_")}-export.wav`;
       downloadBlob(exportBlob, name);

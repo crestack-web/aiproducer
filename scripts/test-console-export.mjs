@@ -19,18 +19,27 @@ const bounceSrc = src("../lib/client/session-bounce.ts");
 assert.ok(bounceSrc.includes("export function encodeWavStereo"));
 assert.ok(/pcm\?:/.test(bounceSrc), "BounceResult must declare pcm");
 assert.ok(
-  /pcm: \{ left: outL, right: outR, sampleRate: sr \},/.test(bounceSrc),
-  "bounceSessionToWavDetailed must return the mix PCM"
+  /pcm: \{ left: rawL, right: rawR, sampleRate: sr \},/.test(bounceSrc),
+  "bounceSessionToWavDetailed must return the unscaled mix PCM for mastering"
 );
 assert.ok(bounceSrc.includes("bounceSessionToWavDetailed"));
 
 // --- session-master: client-side mastering entry (AP mastering agent) ---
 const masterSrc = src("../lib/client/session-master.ts");
-assert.ok(masterSrc.includes("runMasteringAgent"));
 assert.ok(masterSrc.includes("masterSessionPcm"));
-assert.ok(masterSrc.includes("resolveMasterContext"));
-// The client import must avoid agent.ts (server-only reference-matching dynamic import).
-assert.ok(masterSrc.includes('agent-core'));
+// Export masters through the shared master bus Produce uses — not a
+// parallel approximation. The bus must stay browser-safe (agent-core,
+// never the server-only reference-matching agent.ts).
+assert.ok(masterSrc.includes("applyMasterBus"));
+assert.ok(masterSrc.includes("master/master-bus"));
+const busSrc = src("../lib/ap-engine/master/master-bus.ts");
+assert.ok(busSrc.includes("runMasteringAgent"));
+assert.ok(busSrc.includes("master/agent-core") || busSrc.includes("./agent-core"));
+assert.ok(!busSrc.includes('from "./agent"'), "master bus must not import server-only agent.ts");
+// Produce uses the same shared helpers (single source of truth).
+const fastSrc = src("../lib/ap-engine/jobs/fast-produce.ts");
+assert.ok(fastSrc.includes("master/master-bus"));
+assert.ok(fastSrc.includes("trimTrailingDeadAir"));
 
 // --- producer-view: unlock gate + mastering wiring inside exportSessionBounce ---
 const viewSrc = src("../components/producer-view.tsx");
@@ -58,6 +67,14 @@ assert.ok(
 assert.ok(
   exportFnSrc.includes("result.pcm"),
   "mastering must run on the bounced mix PCM"
+);
+assert.ok(
+  exportFnSrc.includes("genre: projectGenre"),
+  "export master must receive the project genre (genre LUFS target)"
+);
+assert.ok(
+  /encodeWavStereo\([\s\S]*?,\s*24\s*\)/.test(exportFnSrc),
+  "export WAV must be 24-bit like the Produce master"
 );
 assert.ok(
   exportFnSrc.includes("ensureSongUnlocked"),
@@ -92,6 +109,14 @@ assert.ok(
 // only the pure re-export + the server-only reference-matching wrapper.
 const agentCoreSrc = src("../lib/ap-engine/master/agent-core.ts");
 assert.ok(agentCoreSrc.includes('apEnvFlagEnabled("AP_TONE_V2")'));
+assert.ok(
+  agentCoreSrc.includes('apEnvFlagEnabled("AP_MONO_LOW_END")'),
+  "mono low-end flag must use the browser-safe env read"
+);
+assert.ok(
+  !/process\.env\.AP_MONO_LOW_END/.test(agentCoreSrc),
+  "unguarded process.env in agent-core kills browser export"
+);
 assert.ok(agentCoreSrc.includes('apEnvFlagEnabled("AP_GLUE_V2")'));
 const loudSrc = src("../lib/ap-engine/master/master-loudness.ts");
 assert.ok(loudSrc.includes('apEnvFlagEnabled("AP_LOUDNESS_V2")'));

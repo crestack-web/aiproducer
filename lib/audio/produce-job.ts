@@ -68,7 +68,9 @@ export type JobOutput = {
  */
 export function getPipelineMode(): "ap" | "mock" | "roex" {
   const m = (process.env.AUDIO_PIPELINE_MODE || "").toLowerCase().trim();
-  if (m === "mock") return "mock";
+  // Mock returns the raw beat/vocal as the "master" — never in production,
+  // where that file is what a paying artist downloads.
+  if (m === "mock" && process.env.NODE_ENV !== "production") return "mock";
   if (m === "roex" && process.env.ROEX_ALLOW_PRODUCE === "true") return "roex";
   // ap, internal, empty, roex-without-allow, or anything else → internal AP
   return "ap";
