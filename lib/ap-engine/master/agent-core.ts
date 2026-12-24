@@ -51,6 +51,34 @@ export type MasterAgentOptions = {
   targetLufs?: number | null;
 };
 
+/**
+ * Low-end mono (round 2): remove side energy below ~110 Hz. AI beats often
+ * carry stereo/anti-phase sub that cancels on phone speakers and mono
+ * playback while still eating limiter headroom in stereo. Mid is untouched;
+ * side keeps everything above the crossover (side - lowpass(side)).
+ */
+export function monoLowEnd(out: PcmStereo, crossoverHz = 130): void {
+  const n = Math.min(out.left.length, out.right.length);
+  if (n < 16) return;
+  const side = new Float32Array(n);
+  for (let i = 0; i < n; i++) side[i] = 0.5 * ((out.left[i] || 0) - (out.right[i] || 0));
+  const sideLow = new Float32Array(side);
+  // Zero-phase (forward-backward) low-pass: a plain biquad's phase lag at
+  // 50 Hz stops side - LP(side) from cancelling (measured |L-R| still 1.24
+  // on anti-phase 50 Hz). Filtfilt squares the magnitude, so the effective
+  // crossover sits a little below crossoverHz.
+  applyBiquadInPlace(sideLow, "lowpass", crossoverHz, out.sampleRate, 0, 0.7);
+  sideLow.reverse();
+  applyBiquadInPlace(sideLow, "lowpass", crossoverHz, out.sampleRate, 0, 0.7);
+  sideLow.reverse();
+  for (let i = 0; i < n; i++) {
+    const mid = 0.5 * ((out.left[i] || 0) + (out.right[i] || 0));
+    const sideHigh = (side[i] || 0) - (sideLow[i] || 0);
+    out.left[i] = mid + sideHigh;
+    out.right[i] = mid - sideHigh;
+  }
+}
+
 function correctiveEq(
   out: PcmStereo,
   before: MasterAnalysis,
@@ -61,6 +89,10 @@ function correctiveEq(
   const notes: string[] = [];
   const issues = ctx.knownIssues.map((s) => s.toLowerCase());
   const carve = 0.7 + fp.density * 0.6; // denser → more surgical
+  if (process.env.AP_MONO_LOW_END !== "0") {
+    monoLowEnd(out);
+    notes.push("mono low end <130 Hz");
+  }
 
   if (before.bands.low > 0.4 || issues.some((i) => i.includes("mud"))) {
     const cut = -1.4 * carve - (1 - style) * 0.3;
@@ -95,7 +127,9 @@ function correctiveEq(
   applyBiquadInPlace(out.right, "peak", 3000, out.sampleRate, presence, 1.05);
   applyBiquadInPlace(out.left, "peak", 5200, out.sampleRate, upperBell, 1.2);
   applyBiquadInPlace(out.right, "peak", 5200, out.sampleRate, upperBell, 1.2);
-  const air = 0.55 + style * 0.45;
+  // Bounded: tonalEq adds its own air shelf later; the two stacked to ~+2 dB
+  // on top of role/vibe/chorus shelves (phone-mic fizz). Total master air ~+1 dB.
+  const air = 0.35 + style * 0.3;
   applyBiquadInPlace(out.left, "highshelf", 10000, out.sampleRate, air, 0.7);
   applyBiquadInPlace(out.right, "highshelf", 10000, out.sampleRate, air, 0.7);
   if (presence > 0.4) notes.push("lifted vocal presence + air");
@@ -147,7 +181,7 @@ function tonalEq(out: PcmStereo, before: MasterAnalysis, style: StyleAxis): stri
     applyBiquadInPlace(out.right, "peak", 90, out.sampleRate, 0.7, 0.8);
     notes.push("warmed sub");
   }
-  const air = 0.25 + style * 0.75;
+  const air = 0.15 + style * 0.35; // see correctiveEq air bound (stacked shelves)
   applyBiquadInPlace(out.left, "highshelf", 11000, out.sampleRate, air, 0.7);
   applyBiquadInPlace(out.right, "highshelf", 11000, out.sampleRate, air, 0.7);
   notes.push(style > 0.6 ? "commercial air" : "natural top");

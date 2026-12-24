@@ -74,6 +74,7 @@ import {
   clipRatio,
   measureQcState,
   decideQcAction,
+  isQcImprovement,
   buildQualitySummary,
   type QcActState,
   type QcActDecision,
@@ -81,7 +82,8 @@ import {
 } from "@/lib/ap-engine/qc/act";
 import { processLeadDynamics } from "@/lib/ap-engine/production/lead-dynamics";
 import { applyVocalSpaceDry } from "@/lib/ap-engine/space/apply";
-import { addSpaceBusReturns, type SpaceSends } from "@/lib/ap-engine/space/bus";
+import { addSpaceBusReturns, applySectionSpaceEnvelope, type SpaceSends } from "@/lib/ap-engine/space/bus";
+import { estimateKeyFromBeat } from "@/lib/ap-engine/fullness/key-detect";
 import type { VocalSpaceDecision } from "@/lib/ap-engine/space/decide";
 import { applyDynamicVocalCarve } from "@/lib/ap-engine/mix/dynamic-carve";
 import {
@@ -298,7 +300,7 @@ export type FastVocalLayer = {
 };
 
 /** Fast path engine id — bump when mix/master separation or loudness changes. */
-export const FAST_ENGINE_VERSION = "ap-fast-space-11-loud-master";
+export const FAST_ENGINE_VERSION = "ap-fast-space-12-mix-round2";
 
 /**
  * Post level-match fader from role hierarchy (linear).
@@ -712,10 +714,16 @@ function levelMatchToBeat(vocal: PcmStereo, beatRms: number, role: VocalRole): v
   }
 }
 
-/** Light noise floor control before any boost stack. */
+/**
+ * Light noise floor control before any boost stack. Rumble-only HPF (55 Hz):
+ * the role EQ applies the musical high-pass (80-150 Hz by role) later.
+ * Round 2: this was 80 Hz one-pole stacked under the role biquad (plus
+ * restoration 60 Hz / restored-path 70 Hz) — measured -4.7 dB at 100 Hz vs
+ * -1.6 dB for the role filter alone, thinning baritone phone vocals.
+ */
 function lightCleanVocal(pcm: PcmStereo): void {
-  highPassInPlace(pcm.left, pcm.sampleRate, 80);
-  highPassInPlace(pcm.right, pcm.sampleRate, 80);
+  highPassInPlace(pcm.left, pcm.sampleRate, 55);
+  highPassInPlace(pcm.right, pcm.sampleRate, 55);
   gateInPlace(pcm.left, pcm.sampleRate, -42);
   gateInPlace(pcm.right, pcm.sampleRate, -42);
 }
@@ -798,6 +806,23 @@ export async function runFastArrangement(opts: {
   }
 
   const beatRms = Math.max(rmsOf(beat.left), rmsOf(beat.right), 1e-6);
+  // Beat key hint for pitch polish (round 2): key was guessed from the vocal
+  // alone, which fails on sparse/one-note takes. The hint only rescues a
+  // weak/chromatic vocal estimate (pitch/scale.ts) and never overrides a
+  // Console Auto-Tune key. AP_BEAT_KEY=0 disables.
+  let beatKeyHint: { root: number; scale: "major" | "minor"; confidence: "high" | "medium" | "low" | "none" } | null = null;
+  let beatKeyDiag: Record<string, unknown> | null = null;
+  if (process.env.AP_BEAT_KEY !== "0") {
+    try {
+      const est = estimateKeyFromBeat(beat);
+      beatKeyDiag = { root: est.root, mode: est.mode, confidence: est.confidence, notes: est.notes };
+      if (est.mode === "major" || est.mode === "minor") {
+        beatKeyHint = { root: est.root, scale: est.mode, confidence: est.confidence };
+      }
+    } catch {
+      beatKeyHint = null;
+    }
+  }
   const vibeDeltas = resolveVibeDeltas(opts.productionDirection || null);
   const beatPeak = Math.max(peakOf(beat.left), peakOf(beat.right));
   const sampleRate = beat.sampleRate;
@@ -897,21 +922,23 @@ export async function runFastArrangement(opts: {
       } else if (v.restored === true) {
         // Already restored (noise/level/gate) in the restoring phase — a second gate
         // would chop soft tails. Minimal rumble HPF only; role EQ adds its own HPF.
-        highPassInPlace(pcm.left, pcm.sampleRate, 70);
-        highPassInPlace(pcm.right, pcm.sampleRate, 70);
+        highPassInPlace(pcm.left, pcm.sampleRate, 55);
+        highPassInPlace(pcm.right, pcm.sampleRate, 55);
       } else if (!artistCleanup) {
         lightCleanVocal(pcm);
         // Choir / background: tighter gate so room noise isn't amplified into the master
         if (role === "background" || role.startsWith("harmony")) {
           gateInPlace(pcm.left, pcm.sampleRate, -38);
           gateInPlace(pcm.right, pcm.sampleRate, -38);
-          highPassInPlace(pcm.left, pcm.sampleRate, role === "background" ? 160 : 120);
-          highPassInPlace(pcm.right, pcm.sampleRate, role === "background" ? 160 : 120);
+          // Rumble only — role EQ (150/125 Hz) is the musical stack HPF;
+          // the old extra 160/120 Hz one-pole double-filtered the stack body.
+          highPassInPlace(pcm.left, pcm.sampleRate, role === "background" ? 100 : 90);
+          highPassInPlace(pcm.right, pcm.sampleRate, role === "background" ? 100 : 90);
         }
       } else {
         // Minimal rumble only — full cleanup owned by console FX path
-        highPassInPlace(pcm.left, pcm.sampleRate, 70);
-        highPassInPlace(pcm.right, pcm.sampleRate, 70);
+        highPassInPlace(pcm.left, pcm.sampleRate, 55);
+        highPassInPlace(pcm.right, pcm.sampleRate, 55);
       }
       const rmsAfterClean = Math.max(rmsOf(pcm.left), rmsOf(pcm.right));
 
@@ -945,6 +972,10 @@ export async function runFastArrangement(opts: {
             genre: opts.genre ?? null,
             leadReference: leadRef,
             ...atOpts,
+            // User Auto-Tune key/scale wins; otherwise the beat hint may
+            // rescue a weak vocal-only key estimate.
+            beatKey:
+              atOpts.keyRoot !== null && atOpts.keyRoot >= 0 ? null : beatKeyHint,
           });
           if (polished.applied && polished.pcm) {
             pcm.left = polished.pcm.left;
@@ -1388,6 +1419,7 @@ export async function runFastArrangement(opts: {
   sumLayersIntoVocalBus();
 
   let spaceMode: "bus" | "legacy" = layers.some((L) => L.sends) ? "bus" : "legacy";
+  let sectionSpaceDiag: ReturnType<typeof applySectionSpaceEnvelope> = null;
   const sendsByRole: Record<string, { plate: number; hall: number; delay: number; layers: number }> = {};
   let spaceBus: ReturnType<typeof addSpaceBusReturns> | null = null;
   if (spaceMode === "bus") {
@@ -1426,6 +1458,24 @@ export async function runFastArrangement(opts: {
           plateSend[j] += m * gp;
           hallSend[j] += m * gh;
           delaySend[j] += m * gd;
+        }
+      }
+      // Section space envelope: choruses open, verses stay intimate —
+      // including full-song takes whose per-layer space is static.
+      if (arrangement && process.env.AP_SECTION_SPACE !== "0") {
+        try {
+          sectionSpaceDiag = applySectionSpaceEnvelope(
+            {
+              plate: anyPlate ? plateSend : null,
+              hall: anyHall ? hallSend : null,
+              delay: anyDelay ? delaySend : null,
+            },
+            arrangement.sections,
+            arrangement.treatments,
+            sampleRate
+          );
+        } catch {
+          sectionSpaceDiag = null;
         }
       }
       const delaySrc = leadSends || firstSends;
@@ -1562,6 +1612,7 @@ export async function runFastArrangement(opts: {
   let carveMode = "static";
   let carveMaxDb = 0;
   let carveLowMidMaxDb = 0;
+  let carveMidMaxDb = 0;
   let carved = false;
   if (dynamicCarveEnabled()) {
     try {
@@ -1596,6 +1647,7 @@ export async function runFastArrangement(opts: {
         : `dynamic_skipped:${carve.skippedReason || "no_dip"}`;
       carveMaxDb = carve.maxPresenceDipDb;
       carveLowMidMaxDb = carve.maxLowMidDipDb;
+      carveMidMaxDb = carve.maxMidDipDb;
       carved = true;
     } catch (carveErr) {
       console.warn(
@@ -1634,6 +1686,48 @@ export async function runFastArrangement(opts: {
       preMixClipRatio = leadArrangementEnabled() ? floatBusClipRatio(mix) : clipRatio(mix);
     } catch {
       preMixClipRatio = 0;
+    }
+  }
+
+  // Trailing dead-air trim (round 2): each vocal carries a 3 s tail pad, so
+  // when the last take ends near the beat end the master ended with seconds
+  // of near-silence (dead loop gap on socials). Trim to the last 50 ms block
+  // above -58 dBFS plus a 1 s ring-out, only when that saves over a second.
+  // Conservative threshold keeps quiet musical outros intact.
+  let trailingTrimMs = 0;
+  if (process.env.AP_TRAILING_TRIM !== "0") {
+    try {
+      const block = Math.max(64, Math.floor(sampleRate * 0.05));
+      const thrSq = Math.pow(10, -58 / 10);
+      let lastActive = -1;
+      for (let s0 = mix.left.length - block; s0 >= 0; s0 -= block) {
+        let acc = 0;
+        for (let i = s0; i < s0 + block; i++) {
+          const m = 0.5 * ((mix.left[i] || 0) + (mix.right[i] || 0));
+          acc += m * m;
+        }
+        if (acc / block > thrSq) {
+          lastActive = s0 + block;
+          break;
+        }
+      }
+      if (lastActive > 0) {
+        const keep = Math.min(mix.left.length, lastActive + Math.floor(sampleRate * 1.0));
+        if (mix.left.length - keep > sampleRate * 1.0 && keep > sampleRate * 2) {
+          trailingTrimMs = Math.round(((mix.left.length - keep) / sampleRate) * 1000);
+          mix.left = mix.left.slice(0, keep);
+          mix.right = mix.right.slice(0, keep);
+          vocalBus.left = vocalBus.left.slice(0, keep);
+          vocalBus.right = vocalBus.right.slice(0, keep);
+          if (beatBusForQc) {
+            beatBusForQc.left = beatBusForQc.left.slice(0, keep);
+            beatBusForQc.right = beatBusForQc.right.slice(0, keep);
+          }
+          totalSamples = keep;
+        }
+      }
+    } catch {
+      trailingTrimMs = 0;
     }
   }
 
@@ -1825,7 +1919,10 @@ export async function runFastArrangement(opts: {
           Number.isFinite(after.loudnessLufs) &&
           after.loudnessLufs > -60 &&
           master2Peak > 0.001 &&
-          master2.left.length === master.left.length
+          master2.left.length === master.left.length &&
+          // Round 2: accept only a measurably better master (balance/clip/
+          // true-peak/loudness score), not merely a finite one.
+          isQcImprovement(qcBefore, after, masterCtx.targetLufs)
         ) {
           master = master2;
           mixWav = encodeStereoWav(mix2, 24);
@@ -1938,6 +2035,10 @@ export async function runFastArrangement(opts: {
     carve_mode: carveMode,
     carve_max_depth_db: Math.round(carveMaxDb * 100) / 100,
     carve_low_mid_max_depth_db: Math.round(carveLowMidMaxDb * 100) / 100,
+    carve_mid_max_depth_db: Math.round(carveMidMaxDb * 100) / 100,
+    beat_key: beatKeyDiag,
+    section_space: sectionSpaceDiag,
+    trailing_trim_ms: trailingTrimMs,
     duckDb,
     spaceCharacter,
     spaceNotes,

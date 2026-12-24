@@ -200,13 +200,17 @@ export function resolveGenreProfile(genre?: string | null): GenreProfile {
     raw = o.name ?? o.label ?? o.value ?? o.id ?? "";
   }
   const g = (typeof raw === "string" && raw.trim() ? raw : "rnb").toLowerCase();
-  if (g.includes("trap")) return PROFILES.trap;
-  if (g.includes("hip") || g.includes("rap")) return PROFILES.hiphop;
-  if (g.includes("amapiano") || g.includes("piano")) return PROFILES.amapiano;
+  // Round 2: substring traps fixed ("worship" contains "hip" and resolved to
+  // hip-hop; bare "afro"/"afro fusion" fell through to R&B) and the common
+  // AP-adjacent genres mapped instead of silently defaulting to R&B.
+  if (/gospel|worship|hymn/.test(g)) return PROFILES.ballad;
+  if (g.includes("trap") || g.includes("drill")) return PROFILES.trap;
+  if (/hip[\s-]?hop|\brap\b|boom[\s-]?bap/.test(g)) return PROFILES.hiphop;
+  if (/amapiano|gqom|afro[\s-]?house|\bpiano\b/.test(g)) return PROFILES.amapiano;
   if (g.includes("afro") && (g.includes("r&b") || g.includes("rnb") || g.includes("soul"))) return enhanceRnbProfile(PROFILES.afro_rnb);
-  if (g.includes("afrobeat") || g.includes("afropop") || g.includes("afro pop")) return PROFILES.afrobeats;
-  if (g.includes("ballad") || g.includes("slow")) return PROFILES.ballad;
-  if (g.includes("pop")) return PROFILES.pop;
+  if (/afro|dancehall|reggaeton|reggae|highlife|bongo|genge|azonto/.test(g)) return PROFILES.afrobeats;
+  if (/ballad|slow|acoustic|folk|country|singer/.test(g)) return PROFILES.ballad;
+  if (/pop|edm|house|dance|electronic/.test(g)) return PROFILES.pop;
   if (g.includes("hausa")) return enhanceRnbProfile(PROFILES.afro_rnb);
   if (g.includes("r&b") || g.includes("rnb") || g.includes("soul") || g.includes("neo")) {
     return enhanceRnbProfile(PROFILES.rnb);

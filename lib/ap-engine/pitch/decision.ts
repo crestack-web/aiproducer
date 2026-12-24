@@ -60,14 +60,19 @@ function roleStrengthMul(role: VocalRole): number {
 }
 
 /**
- * Timing quantize by role — choir relies on micro-timing variation for size.
+ * Timing alignment by role — choir relies on micro-timing variation for size.
+ * Only doubles are actually shifted (pitch/timing.ts, confidence-gated
+ * onset cross-correlation vs the lead, max shift 40 ms * tightness); the
+ * lead has no beat-grid reference in this path and adlibs stay off-grid.
+ * Round 2: double was 0.12, below polishTiming's old 0.2 gate, so no role
+ * ever received timing correction.
  */
 function roleTiming(role: VocalRole): number {
   switch (role) {
     case "lead":
       return 0.28;
     case "double":
-      return 0.12;
+      return 0.65;
     case "harmony_high":
     case "harmony_mid":
     case "harmony_low":

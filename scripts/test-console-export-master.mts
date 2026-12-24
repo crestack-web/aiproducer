@@ -65,7 +65,8 @@ async function main() {
       Math.abs(decoded.right[i] - res.pcm.right[i])
     );
   }
-  assert.ok(maxDiff <= 1.5 / 32768, `WAV round-trip drift ${maxDiff.toExponential(2)}`);
+  // 16-bit quantization (0.5 LSB) + TPDF dither (±1 LSB, round 2) + decode scale.
+  assert.ok(maxDiff <= 2.5 / 32768, `WAV round-trip drift ${maxDiff.toExponential(2)}`);
 
   console.log("test-console-export-master: ok");
   console.log(

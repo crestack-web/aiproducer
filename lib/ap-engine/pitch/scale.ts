@@ -69,3 +69,41 @@ export function nearestScaleMidi(
   }
   return best;
 }
+
+export type BeatKeyHint = {
+  root: number;
+  scale: "major" | "minor";
+  confidence: "high" | "medium" | "low" | "none";
+};
+
+/**
+ * Decide the correction key from the vocal estimate + an optional beat key
+ * hint (round 2). The vocal histogram is usually right about the pitch set
+ * (relative major/minor share one, so that ambiguity is harmless); the beat
+ * hint only rescues takes where the vocal estimate is chromatic or weak
+ * (sparse/one-note takes), and only when the beat estimate itself is
+ * medium/high confidence. A confident vocal key is never overridden by the
+ * cruder beat chroma.
+ */
+export function resolveKeyWithBeatHint(opts: {
+  vocalRoot: number | null;
+  vocalScale: "major" | "minor" | "chromatic";
+  vocalConfidence?: number;
+  beatKey?: BeatKeyHint | null;
+}): { root: number | null; scale: "major" | "minor" | "chromatic"; source: "vocal" | "beat" } {
+  const beat = opts.beatKey;
+  const beatUsable =
+    beat &&
+    Number.isFinite(beat.root) &&
+    beat.root >= 0 &&
+    beat.root <= 11 &&
+    (beat.confidence === "medium" || beat.confidence === "high");
+  const vocalWeak =
+    opts.vocalScale === "chromatic" ||
+    opts.vocalRoot === null ||
+    (typeof opts.vocalConfidence === "number" && opts.vocalConfidence < 0.35);
+  if (beatUsable && vocalWeak) {
+    return { root: Math.round(beat.root), scale: beat.scale, source: "beat" };
+  }
+  return { root: opts.vocalRoot, scale: opts.vocalScale, source: "vocal" };
+}

@@ -72,6 +72,8 @@ export type PitchAnalysisResult = {
   notes: DetectedNote[];
   keyMidiRoot: number | null;
   scale: "major" | "minor" | "chromatic";
+  /** Confidence of the vocal-only key estimate (0-1), when measured. */
+  keyConfidence?: number;
   voicedRatio: number;
   meanConfidence: number;
   meanStability: number;
