@@ -79,6 +79,8 @@ export type CompressorParams = {
   attackMs: number;
   releaseMs: number;
   makeupDb: number;
+  /** High-pass the detector only (bus glue: stop kick/sub pumping the vocal). */
+  detectorHighPassHz?: number;
 };
 
 export type VocalDecision = {

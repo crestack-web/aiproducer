@@ -41,6 +41,8 @@ export async function wavBufferToMp3(wav: Buffer): Promise<Buffer | null> {
         "libmp3lame",
         "-b:a",
         "320k",
+        "-q:a",
+        "0",
         "-ar",
         "44100",
         outPath,
@@ -60,6 +62,7 @@ export async function wavBufferToMp3(wav: Buffer): Promise<Buffer | null> {
 }
 
 export async function exportMp3(pcm: PcmStereo): Promise<Buffer | null> {
-  const wav = exportWav(pcm);
+  // 24-bit intermediate (was 16-bit dithered — pointless generation loss).
+  const wav = encodeStereoWav(pcm, 24);
   return wavBufferToMp3(wav);
 }

@@ -21,10 +21,12 @@ export const LEGACY_MASTER_TARGET_LUFS = -10.5;
 /** Default cap on limiter gain reduction for typical (p95) transient peaks (legacy, AP_LOUDNESS_V2=0). */
 export const DEFAULT_MAX_LIMITER_GR_DB = 6;
 /** Default GR cap with AP_LOUDNESS_V2 (env AP_MASTER_MAX_LIMIT_GR_DB still overrides). */
-export const DEFAULT_MAX_LIMITER_GR_DB_V2 = 10;
+export const DEFAULT_MAX_LIMITER_GR_DB_V2 = 6;
 /**
- * Default integrated master target with AP_LOUDNESS_V2 (env AP_MASTER_TARGET_LUFS overrides;
- * AP_LOUDNESS_V2=0 restores the genre table: R&B -10, pop/afro -9, acoustic -11, default -9.5).
+ * Legacy flat loud target. No longer the default: forcing every genre to -8 LUFS
+ * (worship ballad = amapiano) cost crest factor for zero loudness advantage after
+ * streaming/social normalization, and broke the genre-target tests on main.
+ * Genre table below is the default again (env AP_MASTER_TARGET_LUFS still overrides).
  */
 export const LOUD_MASTER_TARGET_LUFS = -8.0;
 
@@ -127,7 +129,6 @@ function envNumber(name: string): number | null {
 export function genreTargetLufs(genre?: string | null): number {
   const env = envNumber("AP_MASTER_TARGET_LUFS");
   if (env != null) return Math.max(-16, Math.min(-6, env));
-  if (loudnessV2Enabled()) return LOUD_MASTER_TARGET_LUFS;
   const g = String(genre ?? "").toLowerCase();
   if (!g.trim()) return DEFAULT_MASTER_TARGET_LUFS;
   for (const group of GENRE_TARGETS) {
@@ -148,8 +149,6 @@ export function resolveMasterTargetLufs(opts: {
 }): number {
   const base = genreTargetLufs(opts.genre);
   if (envNumber("AP_MASTER_TARGET_LUFS") != null) return base;
-  // AP_LOUDNESS_V2: the loud default target is used as-is (no genre/vibe nudges).
-  if (loudnessV2Enabled()) return base;
   let nudge = 0;
   const m = String(opts.mood ?? "").toLowerCase();
   if (m.includes("spacious") || m.includes("soft") || m.includes("dynamic")) nudge -= 1;

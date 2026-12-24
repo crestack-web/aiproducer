@@ -131,8 +131,11 @@ export function smartDeess(opts: {
       duckN++;
       qc.maxDuck = Math.max(qc.maxDuck, 1 - duck);
     }
-    out.left[i] = (out.left[i] || 0) * duck;
-    out.right[i] = (out.right[i] || 0) * duck;
+    // Band-split: subtract only the ducked sibilance-band residual. Broadband
+    // ducking (old) dipped the whole voice on every "S" — lispy/pumping.
+    const depth = 1 - duck;
+    out.left[i] = (out.left[i] || 0) - (sibL[i] || 0) * depth;
+    out.right[i] = (out.right[i] || 0) - (sibR[i] || 0) * depth;
   }
 
   qc.meanDuck = duckN ? duckSum / duckN : 0;

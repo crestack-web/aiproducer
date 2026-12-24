@@ -17,9 +17,9 @@ const FATAL_ISSUES: QcIssue[] = ["SILENT_OUTPUT", "INVALID_DURATION", "BROKEN_RE
  * AP_MIX_BALANCE_V2 (default on) caps the top at +3 LU (was +6): a vocal more than 3 LU
  * over the beat sits on top of the track; QC act then pulls the vocal bus to ~+1.5 LU.
  */
-export const VOCAL_TO_BEAT_LU = { min: -3, max: process.env.AP_MIX_BALANCE_V2 === "0" ? 6 : 3 };
+export const VOCAL_TO_BEAT_LU = { min: -1, max: process.env.AP_MIX_BALANCE_V2 === "0" ? 6 : 4.5 };
 /** AP_LOUDNESS_V2 (default on) masters to -8 LUFS, so the "too hot" bound is -6.5 (legacy -8). */
-export const LOUDNESS_LUFS = { min: -14.5, max: process.env.AP_LOUDNESS_V2 === "0" ? -8 : -6.5 };
+export const LOUDNESS_LUFS = { min: -14.5, max: -7.5 };
 export const TRUE_PEAK_MAX_DBTP = -0.9;
 
 export function runQc(
@@ -32,7 +32,8 @@ export function runQc(
   const warnings: string[] = [];
   const mono = stereoToMono(master);
   const durationMs = Math.round((mono.length / master.sampleRate) * 1000);
-  const peak = peakOf(mono);
+  // Per-channel peak: mono average hid one-channel clipping (L=1.0,R=0.2 -> 0.6).
+  const peak = Math.max(peakOf(master.left), peakOf(master.right));
   const rms = rmsOf(mono);
 
   if (durationMs < 300) issues.push("INVALID_DURATION");

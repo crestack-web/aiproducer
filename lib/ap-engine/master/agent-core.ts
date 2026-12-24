@@ -133,6 +133,7 @@ function busGlue(
     attackMs: atk,
     releaseMs: rel,
     makeupDb: makeup,
+    detectorHighPassHz: 130,
   });
   return `bus glue style=${styleLabel(style)} ratio=${ratio.toFixed(1)} atk=${attackMs.toFixed(0)}ms`;
 }
@@ -267,6 +268,25 @@ export function runMasteringAgent(
   );
   // Safety only: a no-op when the loudness stage already met the ceiling.
   truePeakLimit(out, ceiling, 0.35);
+  // Head/tail micro-fades: masters hard-cut at buffer end (last sample could
+  // sit at 0.2+ = audible click, worse on loop/social). 5 ms in, 50 ms out.
+  {
+    const sr = out.sampleRate;
+    const n = Math.min(out.left.length, out.right.length);
+    const fin = Math.min(Math.floor(sr * 0.005), Math.floor(n / 2));
+    const fout = Math.min(Math.floor(sr * 0.05), Math.floor(n / 2));
+    for (let i = 0; i < fin; i++) {
+      const g = 0.5 - 0.5 * Math.cos((Math.PI * i) / fin);
+      out.left[i] = (out.left[i] || 0) * g;
+      out.right[i] = (out.right[i] || 0) * g;
+    }
+    for (let i = 0; i < fout; i++) {
+      const g = 0.5 - 0.5 * Math.cos((Math.PI * i) / fout);
+      const j = n - 1 - i;
+      out.left[j] = (out.left[j] || 0) * g;
+      out.right[j] = (out.right[j] || 0) * g;
+    }
+  }
 
   const after = analyzeMasterInput(out);
 
