@@ -114,3 +114,14 @@
  .ap-track-guidance-body{grid-template-columns:minmax(0,1fr)}
  .ap-guidance-hear{width:100%}
 }
+
+/* Shared vocal examples: compact playback only, no native download menu. */
+.ap-example-player{display:flex;align-items:center;gap:10px;max-width:100%;min-width:0;padding:10px;border:1px solid var(--ap-panel-border);border-radius:12px;background:var(--ap-panel-surface);color:var(--ap-panel-text);box-sizing:border-box}
+.ap-example-player audio{display:none}
+.ap-example-toggle{flex-shrink:0;width:40px;height:40px;border:0;border-radius:999px;background:var(--ap-panel-accent);color:var(--ap-panel-surface);cursor:pointer;font-size:16px}
+.ap-example-main{flex:1;min-width:0;display:grid;gap:4px;font-size:12px}
+.ap-example-label{overflow-wrap:anywhere;font-weight:650}
+.ap-example-main input{width:100%;min-width:0;margin:0;accent-color:var(--ap-panel-accent)}
+.ap-example-time{flex-shrink:0;font-size:10px;font-variant-numeric:tabular-nums;color:var(--ap-panel-muted)}
+.ap-example-player button:focus-visible,.ap-example-player input:focus-visible{outline:2px solid var(--ap-panel-accent);outline-offset:3px}
+@media(max-width:359px){.ap-example-player{gap:6px;padding:8px}.ap-example-time{font-size:9px}}

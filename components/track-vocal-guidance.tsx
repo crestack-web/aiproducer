@@ -9,9 +9,9 @@
  * project; static PART_COACH shown instantly and kept if the fetch fails),
  * and the "Hear example" Lyria vocal is only requested when the artist taps
  * it — clicking tracks never triggers paid generation. Both are cached in
- * module scope per project/part so switching tracks does not refetch.
+ * project scope for coaching; vocal examples use a durable shared cache.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   staticVocalsGuidance,
   type PartGuidance,
@@ -67,8 +67,44 @@ export function usePartGuidance(
   return parts?.[part] || staticVocalsGuidance()[part];
 }
 
-/** Example-vocal URLs already created this session, per project + part. */
-const exampleCache = new Map<string, string>();
+/** Playback-only controls; audio delivery cannot prevent determined copying. */
+export function ExampleVocalPlayer({ url, part, onExpired }: {
+  url: string; part: VocalGuidancePart; onExpired: () => void;
+}) {
+  const audio = useRef<HTMLAudioElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [time, setTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [playError, setPlayError] = useState(false);
+  const label = `${GUIDANCE_PART_LABEL[part]} example vocal`;
+  const clock = (value: number) => `${Math.floor(value / 60)}:${String(Math.floor(value % 60)).padStart(2, "0")}`;
+  async function toggle() {
+    const el = audio.current;
+    if (!el) return;
+    setPlayError(false);
+    if (!el.paused) el.pause();
+    else try { await el.play(); } catch { setPlayError(true); }
+  }
+  return (
+    <div className="ap-example-player" role="group" aria-label={label} onContextMenu={(event) => event.preventDefault()}>
+      <audio ref={audio} src={url} preload="metadata" controlsList="nodownload noremoteplayback" disableRemotePlayback
+        onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
+        onTimeUpdate={() => setTime(audio.current?.currentTime || 0)}
+        onLoadedMetadata={() => { const value = audio.current?.duration; setDuration(value && Number.isFinite(value) ? value : 0); }}
+        onError={onExpired} />
+      <button type="button" className="ap-example-toggle" onClick={() => void toggle()} aria-label={`${playing ? "Pause" : "Play"} ${label}`}>
+        {playing ? "Ⅱ" : "▶"}
+      </button>
+      <div className="ap-example-main">
+        <span className="ap-example-label">{GUIDANCE_PART_LABEL[part]} · Vocal example</span>
+        <input type="range" aria-label={`Seek ${label}`} min={0} max={duration || 1} step={0.1} value={Math.min(time, duration || 1)} disabled={!duration}
+          onChange={(event) => { const value = Number(event.target.value); if (audio.current) audio.current.currentTime = value; setTime(value); }} />
+        {playError ? <span role="alert">Playback could not start. Tap play to retry.</span> : null}
+      </div>
+      <span className="ap-example-time">{clock(time)} / {clock(duration)}</span>
+    </div>
+  );
+}
 
 export function HearExampleButton({
   projectId,
@@ -79,22 +115,25 @@ export function HearExampleButton({
   part: VocalGuidancePart;
   className?: string;
 }) {
-  const cacheKey = `${projectId}:${part}`;
-  const [url, setUrl] = useState<string | null>(() => exampleCache.get(cacheKey) || null);
+  const [url, setUrl] = useState<string | null>(null);
+  const requestVersion = useRef(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Switching tracks reuses any example already created for that part.
   useEffect(() => {
-    setUrl(exampleCache.get(cacheKey) || null);
+    requestVersion.current += 1;
+    setUrl(null);
     setError(null);
     setLoading(false);
-  }, [cacheKey]);
+    return () => { requestVersion.current += 1; };
+  }, [projectId, part]);
 
   async function hearExample() {
     if (loading || url) return;
     setLoading(true);
     setError(null);
+    const version = requestVersion.current;
     try {
       const r = await fetch(`/api/projects/${projectId}/vocals-guidance/example`, {
         method: "POST",
@@ -103,24 +142,20 @@ export function HearExampleButton({
       });
       const j = (await r.json().catch(() => ({}))) as { url?: string; error?: string };
       if (!r.ok || !j.url) throw new Error(j.error || "Could not create example");
-      exampleCache.set(cacheKey, j.url);
-      setUrl(j.url);
+      if (version === requestVersion.current) setUrl(j.url);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not create example");
+      if (version === requestVersion.current) setError(e instanceof Error ? e.message : "Could not load example");
     } finally {
-      setLoading(false);
+      if (version === requestVersion.current) setLoading(false);
     }
   }
 
   if (url) {
     return (
-      <audio
-        controls
-        autoPlay
-        src={url}
-        className="ap-guidance-audio"
-        aria-label={`${GUIDANCE_PART_LABEL[part]} example vocal`}
-      />
+      <ExampleVocalPlayer key={`${projectId}:${part}:${url}`} url={url} part={part} onExpired={() => {
+        setUrl(null);
+        setError("Playback link expired or unavailable. Tap Hear example to reload the saved example.");
+      }} />
     );
   }
   return (
@@ -132,7 +167,7 @@ export function HearExampleButton({
         onClick={() => void hearExample()}
       >
         {loading
-          ? "Creating example vocal…"
+          ? "Loading shared example…"
           : `▶ Hear ${GUIDANCE_PART_LABEL[part].toLowerCase()} example`}
       </button>
       {error ? <p className="ap-guidance-error">{error}</p> : null}

@@ -106,7 +106,7 @@ for (const k of ["lead", "double", "harmony", "adlib", "background"]) {
 assert(lyriaProvider.includes("lyriaPromptOverride"), "Lyria provider supports prompt override");
 assert(exampleRoute.includes("assertDailyProviderCap"), "example route is daily-capped");
 assert(exampleRoute.includes('kind: "vocals_example"'), "example attempts recorded as jobs");
-assert(exampleRoute.includes("vocals_guidance_examples"), "example audio cached on project");
+assert(exampleRoute.includes("getSharedExample"), "example audio shared across users via durable storage");
 assert(sheet.includes("hearExample"), "panel can request example vocals");
 assert(sheet.includes("<audio"), "panel plays example vocals");
 

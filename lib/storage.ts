@@ -457,3 +457,29 @@ export async function getR2BrowserCors(): Promise<unknown> {
     };
   }
 }
+
+/** Strict read for paid cache decisions: outages are NOT cache misses. */
+export async function sharedStorageObjectExists(path: string): Promise<boolean> {
+  try {
+    const result = await getR2Client().send(new HeadObjectCommand({ Bucket: getStorageBucket(), Key: path }));
+    if (!result.ContentLength || result.ContentLength <= 0) throw new Error("Empty shared example object");
+    return true;
+  } catch (error) {
+    if ((error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode === 404) return false;
+    throw error;
+  }
+}
+
+/** Atomic, durable claim; prevents duplicate paid work across server instances. */
+export async function claimSharedStorageObject(path: string): Promise<boolean> {
+  try {
+    await getR2Client().send(new PutObjectCommand({
+      Bucket: getStorageBucket(), Key: path, Body: "claimed", ContentType: "text/plain", IfNoneMatch: "*",
+    }));
+    return true;
+  } catch (error) {
+    const status = (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
+    if (status === 412 || status === 409) return false;
+    throw error;
+  }
+}

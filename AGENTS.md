@@ -15,3 +15,5 @@
 - Request OpenRouter Lyria audio with `modalities: ["audio", "text"]` and `stream: true` only, and decode each `delta.audio.data` fragment to bytes before concatenating; joined base64 strings stop decoding at the first padding and drop the rest of a billed beat.
 
 - Console exports must use the current playback regions and their recording-specific audio, offsets, and visible lengths; empty lanes must never fetch a task's historical Booth take.
+
+- Keep standard vocal examples in a versioned shared R2 namespace with non-expiring conditional claims before paid submission; this prevents cross-user duplicate generation without exposing personal vocals.
