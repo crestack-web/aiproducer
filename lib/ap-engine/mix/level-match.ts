@@ -50,6 +50,7 @@ function roleOffsetDb(role: VocalRole): number {
   if (role === "background") return -7.5;
   if (role === "adlib") return -4.5;
   if (role === "intro" || role === "outro") return -1.5;
+  if (role === "unknown") return -3.5; // ~double
   return -4;
 }
 

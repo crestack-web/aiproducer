@@ -22,6 +22,15 @@ import {
   type ClipTap,
 } from "@/lib/console-guidance";
 import { TrackVocalGuidancePanel } from "@/components/track-vocal-guidance";
+import { ConsoleTakesPanel } from "@/components/console-takes-panel";
+import {
+  TAKE_PURPOSES,
+  inferTakePurpose,
+  type ConsoleTakeLike,
+  type TakePurposeId,
+} from "@/lib/console-takes";
+import { relabelTake, type RelabelTaskType } from "@/components/console/relabel-take";
+import { ApChat } from "@/components/ap-chat";
 import {
   AI_GUIDANCE_PREF_KEY,
   parseAiGuidancePref,
@@ -385,6 +394,12 @@ export type ProducerLayer = {
   uploadFailed?: boolean;
   /** Section lyric / recording instruction supplied by the song plan. */
   lyric?: string | null;
+  /** True section for purpose (metadata.section_label), not a title fallback. */
+  purposeSection?: string | null;
+  /** metadata.vocal_scope — "full_song" when one take covers the whole song. */
+  vocalScope?: string | null;
+  /** metadata.role_user_set — artist confirmed what this take is for. */
+  purposeConfirmed?: boolean | null;
 };
 
 function clipsForLayer(l: ProducerLayer): ProducerClip[] {
@@ -471,15 +486,8 @@ function mergeTakeOntoLayer(
 }
 
 
-type ConsoleTake = {
-  id: string;
-  take_number?: number | null;
-  created_at?: string | null;
-  duration_ms?: number | null;
-  is_selected?: boolean | null;
-  audio_url?: string | null;
-  metadata?: Record<string, unknown> | null;
-};
+/** Wire shape from GET /recordings (status, placement, analysis metadata included). */
+type ConsoleTake = ConsoleTakeLike;
 
 export type ProducerSection = {
   id: string;
@@ -509,6 +517,8 @@ type Props = {
   tweaksEnabled?: boolean;
   tweaksGateMessage?: string;
   onLayersChanged?: () => void;
+  /** Open the detailed "What is this take?" picker (section / full song) for a track. */
+  onRelabelTrack?: (taskId: string) => void;
 };
 
 
@@ -1342,6 +1352,7 @@ export function ProducerView({
   projectGenre = null,
   boothHref = null,
   libraryHref = "/app",
+  onRelabelTrack,
 }: Props) {
   const { colors: C } = useTheme();
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -1553,6 +1564,11 @@ export function ProducerView({
     takes: ConsoleTake[];
     busy: boolean;
     choosingBest: boolean;
+    /** In-panel error/empty message — the panel stays open with Retry. */
+    error: string | null;
+    /** Fresh Best-take winner (never auto-applied). undefined = derive from analysis; null = compared, no winner yet. */
+    bestTakeId: string | null | undefined;
+    applyingId: string | null;
   } | null>(null);
   const [takeUndoDepth, setTakeUndoDepth] = useState(0);
   const [retakeTarget, setRetakeTarget] = useState<{
@@ -4730,9 +4746,9 @@ export function ProducerView({
     }
   }
 
-  async function selectTakeForClip(taskId: string, take: ConsoleTake) {
+  async function selectTakeForClip(taskId: string, take: ConsoleTake): Promise<boolean> {
     const layer = layers.find((l) => l.id === taskId);
-    if (!layer) return;
+    if (!layer) return false;
     const audioUrl = `/api/recordings/${take.id}/audio`;
     const existing = clipsForLayer(layer);
     const targetId = selectedClipId && existing.some((c) => c.id === selectedClipId)
@@ -4766,10 +4782,14 @@ export function ProducerView({
       setSelectedClipId(take.id);
       if (nextClips.length > 1) persistLayerStructure(nextLayer);
       else void saveClipGeometry(taskId, { metadata: { media_offset_ms: 0 } });
-      setEditMsg(`Take ${take.take_number || "selected"} is now on the timeline`);
+      setEditMsg(
+        take.take_number ? `Take ${take.take_number} is now on the timeline` : "That take is now on the timeline"
+      );
       onLayersChanged?.();
+      return true;
     } catch (e) {
       setEditMsg(e instanceof Error ? e.message : "Could not select this take");
+      return false;
     } finally {
       setTakeEditBusy(false);
     }
@@ -4780,50 +4800,135 @@ export function ProducerView({
       showLockedMsg();
       return;
     }
-    setTakePicker({ taskId, takes: [], busy: true, choosingBest: chooseBest });
+    // Explicit entry only (menu tile / clip tools) — never on select or drag.
+    setSelectedTrackId(taskId);
+    setArmedTrackId(taskId);
+    setTakePicker({
+      taskId,
+      takes: [],
+      busy: true,
+      choosingBest: chooseBest,
+      error: null,
+      bestTakeId: chooseBest ? null : undefined,
+      applyingId: null,
+    });
     try {
       const res = await fetch(`/api/recording-tasks/${taskId}/recordings`);
-      const j = await res.json().catch(() => ({})) as { recordings?: ConsoleTake[]; error?: string };
-      if (!res.ok) throw new Error(j.error || "Could not load older takes");
+      const j = (await res.json().catch(() => ({}))) as { recordings?: ConsoleTake[]; error?: string };
+      if (!res.ok) throw new Error(j.error || "Could not load takes");
       const takes = (j.recordings || []).filter((take) => take.id && take.audio_url);
-      if (!takes.length) throw new Error("No saved takes on this track yet");
-      setTakePicker({ taskId, takes, busy: false, choosingBest: chooseBest });
-      if (!chooseBest) return;
-      if (takes.length === 1) {
-        await selectTakeForClip(taskId, takes[0]!);
-        setTakePicker(null);
-        return;
-      }
-      const ranked = await Promise.all(takes.map(async (take) => {
-        try {
-          const ar = await fetch(`/api/recording-tasks/${taskId}/recordings/${take.id}/analyze`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({}),
-          });
-          const aj = await ar.json().catch(() => ({})) as {
-            analysis?: { quality?: { clippingDetected?: boolean; silenceDetected?: boolean }; timing?: { onsetDeviationMs?: number } };
-            recommendation?: { action?: string; confidence?: number };
-          };
-          return { take, score: scoreTakeAssessment({
-            action: aj.recommendation?.action,
-            confidence: aj.recommendation?.confidence,
-            clippingDetected: aj.analysis?.quality?.clippingDetected,
-            silenceDetected: aj.analysis?.quality?.silenceDetected,
-            onsetDeviationMs: aj.analysis?.timing?.onsetDeviationMs,
-          }) };
-        } catch {
-          return { take, score: 0 };
-        }
-      }));
+      // Empty is a state, not a failure: panel shows the record next action.
+      setTakePicker({
+        taskId,
+        takes,
+        busy: false,
+        choosingBest: chooseBest && takes.length > 1,
+        error: null,
+        bestTakeId: chooseBest ? null : undefined,
+        applyingId: null,
+      });
+      if (!chooseBest || takes.length <= 1) return;
+      const ranked = await Promise.all(
+        takes.map(async (take) => {
+          try {
+            const ar = await fetch(`/api/recording-tasks/${taskId}/recordings/${take.id}/analyze`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({}),
+            });
+            const aj = (await ar.json().catch(() => ({}))) as {
+              analysis?: { quality?: { clippingDetected?: boolean; silenceDetected?: boolean }; timing?: { onsetDeviationMs?: number } };
+              recommendation?: { action?: string; confidence?: number };
+            };
+            return {
+              take,
+              score: scoreTakeAssessment({
+                action: aj.recommendation?.action,
+                confidence: aj.recommendation?.confidence,
+                clippingDetected: aj.analysis?.quality?.clippingDetected,
+                silenceDetected: aj.analysis?.quality?.silenceDetected,
+                onsetDeviationMs: aj.analysis?.timing?.onsetDeviationMs,
+              }),
+            };
+          } catch {
+            return { take, score: 0 };
+          }
+        })
+      );
       ranked.sort((a, b) => b.score - a.score);
-      const best = ranked[0]?.take;
-      if (best) await selectTakeForClip(taskId, best);
-      setTakePicker(null);
+      // Highlight the winner only — the artist taps Use; nothing auto-applies.
+      const bestId =
+        ranked[0] && ranked[1] && ranked[0].score > ranked[1].score ? ranked[0].take.id : null;
+      setTakePicker((prev) =>
+        prev && prev.taskId === taskId
+          ? { ...prev, choosingBest: false, bestTakeId: bestId }
+          : prev
+      );
+      if (!bestId) setEditMsg("Takes look evenly matched — audition them and tap Use on your favourite");
     } catch (e) {
-      setTakePicker(null);
-      setEditMsg(e instanceof Error ? e.message : "Could not load takes");
+      // Keep the panel open with Retry instead of toast-and-close.
+      setTakePicker((prev) =>
+        prev && prev.taskId === taskId
+          ? {
+              ...prev,
+              busy: false,
+              choosingBest: false,
+              error: e instanceof Error ? e.message : "Could not load takes",
+            }
+          : prev
+      );
     }
+  }
+
+  /** Use from the takes panel: same selectTakeForClip semantics, panel closes on success. */
+  async function useTakeFromPicker(taskId: string, take: ConsoleTake) {
+    setTakePicker((prev) => (prev ? { ...prev, applyingId: take.id } : prev));
+    const ok = await selectTakeForClip(taskId, take);
+    setTakePicker((prev) => {
+      if (!prev || prev.taskId !== taskId) return prev;
+      return ok ? null : { ...prev, applyingId: null };
+    });
+  }
+
+  /**
+   * One-tap purpose correction from the takes panel. Purpose is track-level
+   * metadata AP uses when producing/mixing; writes through the existing
+   * relabel PATCH (type only — section/scope preserved).
+   */
+  async function changeTakePurpose(taskId: string, purpose: TakePurposeId): Promise<boolean> {
+    const layer = layersRef.current.find((l) => l.id === taskId);
+    const option = TAKE_PURPOSES.find((o) => o.id === purpose);
+    if (!layer || !option) return false;
+    // Confirming an inferred harmony keeps low_harmony instead of flipping it high.
+    const type = (
+      purpose === "harmony" && layer.role === "low_harmony" ? "low_harmony" : option.relabelType
+    ) as RelabelTaskType;
+    const result = await relabelTake(taskId, {
+      type,
+      vocalScope: layer.vocalScope === "full_song" ? "full_song" : "section",
+      sectionLabel: layer.purposeSection ?? null,
+      purposeOnly: true,
+    });
+    if (!result.ok) {
+      setEditMsg(result.error);
+      return false;
+    }
+    setLayers((prev) =>
+      prev.map((l) =>
+        l.id === taskId
+          ? {
+              ...l,
+              role: type,
+              purposeConfirmed: true,
+              label: result.title || l.label,
+              sectionLabel:
+                inferTakePurpose(l).fullSong ? "Full song" : l.purposeSection || l.sectionLabel,
+            }
+          : l
+      )
+    );
+    onLayersChanged?.();
+    return true;
   }
 
   function editOlderTake(take: ConsoleTake) {
@@ -10014,6 +10119,48 @@ export function ProducerView({
         );
       })()}
 
+      {/* Takes identification — in-flow beside guidance on desktop, bottom
+          sheet on mobile (producer-panels.css). Explicit entry only. */}
+      {takePicker
+        ? (() => {
+            const layer = layers.find((l) => l.id === takePicker.taskId);
+            if (!layer) return null;
+            return (
+              <ConsoleTakesPanel
+                layer={layer}
+                takes={takePicker.takes}
+                clips={clipsForLayer(layer)}
+                selectedClipId={selectedClipId}
+                highlightBestId={takePicker.bestTakeId}
+                loading={takePicker.busy}
+                comparingBest={takePicker.choosingBest}
+                error={takePicker.error}
+                applyingTakeId={takePicker.applyingId}
+                onUse={(take) => void useTakeFromPicker(takePicker.taskId, take)}
+                onTrim={(take) => editOlderTake(take)}
+                onRetry={() => void openTakePicker(takePicker.taskId)}
+                onClose={() => setTakePicker(null)}
+                onEmptyAction={() => {
+                  setTakePicker(null);
+                  void startConsoleRecord();
+                }}
+                onRelabelTrack={
+                  onRelabelTrack
+                    ? (taskId) => {
+                        setTakePicker(null);
+                        onRelabelTrack(taskId);
+                      }
+                    : undefined
+                }
+                onPurposeChange={(purpose) => changeTakePurpose(takePicker.taskId, purpose)}
+                onAuditionStart={() => {
+                  if (playingRef.current || playing) togglePlay();
+                }}
+              />
+            );
+          })()
+        : null}
+
       {audioSetupOpen && (
         <section
           aria-labelledby="console-audio-setup-title"
@@ -10459,20 +10606,59 @@ export function ProducerView({
                       ))}
                   </button>
                 )}
-                {!sidebarCollapsed && tr.sub && isExpanded && renamingTrackId !== tr.id ? (
+                {!sidebarCollapsed && isExpanded && renamingTrackId !== tr.id && (tr.sub || tr.kind === "vocal") ? (
                   <div
                     style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 6,
                       fontSize: 11,
                       color: faint,
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
                       maxWidth: "100%",
                       paddingLeft: 20,
                       flexShrink: 0,
+                      minWidth: 0,
                     }}
                   >
-                    {tr.sub}
+                    {tr.sub ? (
+                      <span
+                        style={{
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                          minWidth: 0,
+                        }}
+                      >
+                        {tr.sub}
+                      </span>
+                    ) : null}
+                    {tr.kind === "vocal" ? (
+                      <button
+                        type="button"
+                        aria-label={`Takes for ${tr.label || "track"}`}
+                        title="Takes — what each take is for, audition, use or trim"
+                        disabled={takeEditBusy || isTrackLocked(tr.id)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void openTakePicker(tr.id);
+                        }}
+                        style={{
+                          flexShrink: 0,
+                          minHeight: 28,
+                          padding: "3px 10px",
+                          borderRadius: 999,
+                          border: `1px solid ${brass}66`,
+                          background: "transparent",
+                          color: brass,
+                          fontSize: 11,
+                          fontWeight: 700,
+                          fontFamily: "inherit",
+                          cursor: "pointer",
+                        }}
+                      >
+                        Takes
+                      </button>
+                    ) : null}
                   </div>
                 ) : null}
                 {/* rename: double-click title or ⋮ → Rename — keeps expander compact */}
@@ -12432,242 +12618,36 @@ export function ProducerView({
               </button>
             </div>
 
-            {/* Scope chips — scroll when many tracks (choir stacks) */}
-            <div
-              style={{
-                display: "flex",
-                flexWrap: "wrap",
-                gap: 6,
-                marginBottom: 10,
-                alignItems: "center",
-                alignContent: "flex-start",
-                maxHeight: "min(36dvh, 280px)",
-                overflowY: "auto",
-                overflowX: "hidden",
-                flexShrink: 1,
-                WebkitOverflowScrolling: "touch",
-                overscrollBehavior: "contain",
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => setSelectedTrackId(null)}
-                style={{
-                  padding: "4px 10px",
-                  borderRadius: 999,
-                  border:
-                    !selectedTrackId || selectedTrackId === "beat"
-                      ? `1px solid ${brass}`
-                      : "1px solid rgba(255,255,255,0.12)",
-                  background:
-                    !selectedTrackId || selectedTrackId === "beat"
-                      ? "rgba(193,122,18,0.18)"
-                      : "rgba(255,255,255,0.05)",
-                  color:
-                    !selectedTrackId || selectedTrackId === "beat" ? brass : mutedText,
-                  fontSize: 11,
-                  fontWeight: 700,
-                  cursor: "pointer",
-                  fontFamily: "inherit",
-                }}
-              >
-                Whole song
-              </button>
-              {tracks
-                .filter((t) => t.kind === "vocal")
-                .map((t) => {
-                  const on = selectedTrackId === t.id;
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => setSelectedTrackId(t.id)}
-                      title={t.url ? t.label : `${t.label} (no take yet)`}
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: 6,
-                        padding: "4px 10px 4px 6px",
-                        borderRadius: 999,
-                        border: on
-                          ? `1px solid ${t.color}`
-                          : "1px solid rgba(255,255,255,0.12)",
-                        background: on ? `${t.color}33` : "rgba(255,255,255,0.05)",
-                        color: on ? text : mutedText,
-                        fontSize: 11,
-                        fontWeight: 700,
-                        cursor: "pointer",
-                        fontFamily: "inherit",
-                        maxWidth: 140,
-                      }}
-                    >
-                      <span
-                        style={{
-                          width: 8,
-                          height: 8,
-                          borderRadius: 3,
-                          background: t.color,
-                          flexShrink: 0,
-                          opacity: t.url ? 1 : 0.35,
-                        }}
-                      />
-                      <span
-                        style={{
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        {t.label}
-                      </span>
-                      {!t.url ? (
-                        <span style={{ fontSize: 9, opacity: 0.6, flexShrink: 0 }}>·</span>
-                      ) : null}
-                    </button>
-                  );
-                })}
-            </div>
-
-            {selectedTrackId && selectedTrackId !== "beat" ? (
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 8,
-                  marginBottom: 8,
-                  padding: "6px 10px",
-                  borderRadius: 10,
-                  background: "rgba(255,255,255,0.04)",
-                  border: "1px solid rgba(255,255,255,0.08)",
-                }}
-              >
-                <span
-                  style={{
-                    width: 10,
-                    height: 10,
-                    borderRadius: 3,
-                    background:
-                      tracks.find((t) => t.id === selectedTrackId)?.color || brass,
-                    flexShrink: 0,
-                  }}
-                />
-                <span style={{ flex: 1, fontSize: 12, color: text, fontWeight: 600 }}>
-                  Directing{" "}
-                  {tracks.find((t) => t.id === selectedTrackId)?.label || "track"}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setSelectedTrackId(null)}
-                  style={{
-                    background: "none",
-                    border: "none",
-                    color: mutedText,
-                    cursor: "pointer",
-                    fontSize: 14,
-                    padding: 2,
-                  }}
-                  title="Clear track scope"
-                >
-                  ×
-                </button>
-              </div>
-            ) : null}
-
-            {/* Input + suggestions stay pinned under scrollable chips */}
-            <div style={{ flexShrink: 0, minHeight: 0 }}>
-            {editMsg ? (
-              <div
-                style={{
-                  marginBottom: 8,
-                  padding: "8px 10px",
-                  borderRadius: 10,
-                  fontSize: 12,
-                  lineHeight: 1.4,
-                  background:
-                    apLastResult === "err"
-                      ? "rgba(240,113,103,0.12)"
-                      : "rgba(52,211,153,0.1)",
-                  color:
-                    apLastResult === "err" ? "#F07167" : "#6EE7B7",
-                  border: `1px solid ${
-                    apLastResult === "err"
-                      ? "rgba(240,113,103,0.25)"
-                      : "rgba(52,211,153,0.2)"
-                  }`,
-                }}
-              >
-                {editMsg}
-              </div>
-            ) : null}
-
-            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-              <input
-                value={trackPrompt}
-                onChange={(e) => setTrackPrompt(e.target.value)}
-placeholder="Ask AP anything…"
-                disabled={trackPromptBusy}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && trackPrompt.trim() && !trackPromptBusy) {
-                    e.preventDefault();
-                    void submitTrackPrompt();
-                  }
-                }}
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  background: "rgba(255,255,255,0.06)",
-                  border: "1px solid rgba(255,255,255,0.1)",
-                  borderRadius: 10,
-                  color: "#F4F1EC",
-                  padding: "10px 12px",
-                  touchAction: "manipulation",
-                  fontSize: 16, // ≥16px: prevents iOS focus zoom
-                  fontFamily: "inherit",
+            {projectId ? (
+              <ApChat
+                projectId={projectId}
+                tracks={tracks.map((t) => ({
+                  id: t.id,
+                  label: t.label,
+                  kind: t.kind,
+                  role: layers.find((l) => l.id === t.id)?.role || null,
+                  hasAudio: Boolean(t.url),
+                }))}
+                sections={sections.map((sec) => ({
+                  id: sec.id,
+                  label: sec.label,
+                  startMs: sec.startMs,
+                  endMs: sec.endMs,
+                }))}
+                selectedTrackId={selectedTrackId}
+                onSelectTrack={setSelectedTrackId}
+                playbackMs={playheadMs}
+                onDawAction={runDawAction}
+                onChanged={() => {
+                  onLayersChanged?.();
+                  onOpenTweak?.();
                 }}
               />
-              <button
-                type="button"
-                onClick={() => {
-                  void submitTrackPrompt();
-                }}
-                disabled={trackPromptBusy || !trackPrompt.trim()}
-                style={{
-                  width: 34,
-                  height: 34,
-                  borderRadius: 999,
-                  border: "none",
-                  background:
-                    !trackPromptBusy && trackPrompt.trim()
-                      ? "#C17A12"
-                      : "rgba(255,255,255,0.1)",
-                  color:
-                    !trackPromptBusy && trackPrompt.trim()
-                      ? "#1A1208"
-                      : "rgba(255,255,255,0.35)",
-                  fontWeight: 800,
-                  cursor:
-                    !trackPromptBusy && trackPrompt.trim()
-                      ? "pointer"
-                      : "default",
-                  fontSize: 14,
-                  flexShrink: 0,
-                }}
-              >
-                ↑
-              </button>
-            </div>
-
-            <div
-              style={{
-                marginTop: 8,
-                fontSize: 10,
-                color: faint,
-                lineHeight: 1.35,
-              }}
-            >
-              Ask AP anything. Tap a track to scope it.
-            </div>
-            </div>
+            ) : (
+              <p style={{ margin: 0, fontSize: 13, color: mutedText }}>
+                Open a project to talk to AP.
+              </p>
+            )}
           </div>
         </div>
       )}
@@ -13388,32 +13368,6 @@ placeholder="Ask AP anything…"
         );
       })() : null}
 
-      {takePicker ? (
-        <div role="dialog" aria-modal="true" aria-label="Choose an older take" style={{ position: "fixed", inset: 0, zIndex: 260, display: "grid", placeItems: "end center", background: "rgba(0,0,0,0.58)", backdropFilter: "blur(6px)" }} onClick={() => !takePicker.busy && setTakePicker(null)}>
-          <div style={{ width: "min(560px, 100%)", maxHeight: "78dvh", overflowY: "auto", padding: "10px 18px 22px", borderRadius: "24px 24px 0 0", background: surface, border: `1px solid ${border}`, color: text }} onClick={(e) => e.stopPropagation()}>
-            <div style={{ width: 40, height: 4, borderRadius: 99, background: border, margin: "0 auto 16px" }} />
-            <h2 style={{ margin: 0, fontSize: 20 }}>Choose a better take</h2>
-            <p style={{ margin: "7px 0 16px", color: mutedText, fontSize: 13, lineHeight: 1.45 }}>
-              Trim a phrase to highlight the best part, then tap Keep and Done. Or use the whole take immediately.
-            </p>
-            {takePicker.busy || takePicker.choosingBest ? (
-              <p style={{ padding: 20, color: brass }}>{takePicker.choosingBest ? "Comparing takes…" : "Loading takes…"}</p>
-            ) : null}
-            {!takePicker.busy && !takePicker.choosingBest ? takePicker.takes.slice().reverse().map((take) => (
-              <div key={take.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "12px 0", borderTop: `1px solid ${border}` }}>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontWeight: 750 }}>Take {take.take_number || "—"} {take.is_selected ? "· Current" : ""}</div>
-                  <div style={{ color: mutedText, fontSize: 12, marginTop: 3 }}>{take.duration_ms ? `${(take.duration_ms / 1000).toFixed(1)} seconds` : "Saved vocal"}</div>
-                </div>
-                <button type="button" onClick={() => void selectTakeForClip(takePicker.taskId, take).then(() => setTakePicker(null))} style={{ padding: "9px 11px", borderRadius: 999, border: `1px solid ${border}`, background: "transparent", color: text, cursor: "pointer" }}>Use all</button>
-                <button type="button" onClick={() => editOlderTake(take)} style={{ padding: "9px 13px", borderRadius: 999, border: "none", background: brass, color: "#0B0A0F", fontWeight: 750, cursor: "pointer" }}>Trim phrase</button>
-              </div>
-            )) : null}
-            <button type="button" onClick={() => setTakePicker(null)} style={{ width: "100%", marginTop: 12, padding: 12, borderRadius: 14, border: `1px solid ${border}`, background: "transparent", color: mutedText, cursor: "pointer" }}>Cancel</button>
-          </div>
-        </div>
-      ) : null}
-
       {/* Quick edit bar — minimal icon toolbar for the selected vocal clip (opens on double tap) */}
       {(() => {
         const sel = tracks.find((x) => x.id === selectedTrackId);
@@ -13532,6 +13486,7 @@ placeholder="Ask AP anything…"
           fx: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4",
           stack: "M12 3 2 8l10 5 10-5-10-5zM2 13l10 5 10-5",
           rename: "M5 7V5h14v2M12 5v14M9 19h6",
+          takes: "M4 6h16M4 12h16M4 18h10",
           trash: "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3",
           cut: "M5 5l14 14M19 5 5 19",
           close: "M6 6l12 12M18 6 6 18",
@@ -13785,6 +13740,11 @@ placeholder="Ask AP anything…"
 
               <div style={{ ...section, display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 8 }}>
                 {isVocal && tr.url ? tile("Edit take", "edit", () => void beginTakeEdit(tr.id, tr.url)) : null}
+                {isVocal
+                  ? tile("Takes", "takes", () => void openTakePicker(tr.id), {
+                      disabled: takeEditBusy || isTrackLocked(tr.id),
+                    })
+                  : null}
                 {isVocal
                   ? tile("Split", "split", () => {
                       setSelectedTrackId(tr.id);

@@ -24,7 +24,7 @@ import {
   parseAiGuidancePref,
   resolveTrackGuidancePart,
 } from "@/lib/vocals-guidance/track-guidance";
-import { PromptTweakPanel } from "@/components/prompt-tweak-panel";
+import { ApChat } from "@/components/ap-chat";
 import { SongPreviewPlayer, type SongPreviewLayer } from "@/components/song-preview-player";
 import {
   MicInputPicker,
@@ -3796,11 +3796,27 @@ export default function ProjectDetailPage() {
             extras={
               masterUrl ? (
                 <div style={{ marginTop: 24 }}>
-                  <PromptTweakPanel
-                    projectId={id}
-                    colors={{ text: C.text, textMuted: C.textMuted, surface: C.surface, border: C.border, bg: C.bg }}
-                    onMasterUrl={(url) => setMasterUrl(url)}
-                  />
+                  <div
+                    style={{
+                      padding: "16px 16px 14px",
+                      borderRadius: 24,
+                      background: C.surface,
+                      boxShadow: "0 14px 44px rgba(0,0,0,.35)",
+                      textAlign: "left",
+                    }}
+                  >
+                    <div style={{ fontFamily: "var(--ap-serif, Fraunces, Georgia, serif)", fontSize: 18, marginBottom: 4, color: C.text }}>
+                      Talk to AP
+                    </div>
+                    <p style={{ margin: "0 0 12px", fontSize: 13, color: C.textMuted, lineHeight: 1.45 }}>
+                      Tell AP what to change, ask what&apos;s missing, or plan the next take — like a producer in session.
+                    </p>
+                    <ApChat
+                      projectId={id}
+                      compact
+                      onMasterUrl={(url) => setMasterUrl(url)}
+                    />
+                  </div>
                 </div>
               ) : null
             }

@@ -18,7 +18,7 @@ import type { ApVocalLayerInput } from "../index";
 import { normalizeToInternalPcm } from "../ingestion/normalize";
 import { pickBestTake, stitchBestPhrases, scoreTake } from "../production/comping";
 import { encodeStereoWav } from "../dsp";
-import { isChoirTitle } from "../roles";
+import { isChoirTitle, resolveLayerRole } from "../roles";
 import { partitionTasksForProduce } from "@/lib/edit-ownership";
 
 
@@ -380,11 +380,15 @@ export async function collectVocalsForProduce(
       taskById.get(tid) ||
       ({
         id: tid,
-        type: "lead",
+        // Missing task row: purpose is unknown — never fabricate a lead.
+        type: null,
         title: null,
         start_ms: null,
         end_ms: null,
       } as TaskRow);
+    if (!taskById.has(tid)) {
+      diagnostics.push(`missing_task_row task=${tid} purpose=unknown conservative_treatment`);
+    }
 
     // Prefer selected first, then newest — max 3 candidates
     const sorted = [...recs].sort((a, b) => {
@@ -432,6 +436,18 @@ export async function collectVocalsForProduce(
         ? "lead"
         : task.type;
     if (fullSong) diagnostics.push(`full_song task=${tid} type=${String(resolvedTaskType || "")}`);
+    if (
+      resolveLayerRole({
+        taskType: resolvedTaskType,
+        sectionLabel,
+        fullSong,
+        roleLocked,
+      }) === "unknown"
+    ) {
+      diagnostics.push(
+        `unknown_purpose task=${tid} type=${String(resolvedTaskType || "null")} conservative_treatment`
+      );
+    }
 
     // Console clips are what the artist hears in the Console: split pieces, trims, moves,
     // and deleted regions. Render exactly those instead of auto-picking one take per task,

@@ -65,6 +65,7 @@ import {
 import { resolveGenreProfile } from "@/lib/ap-engine/profiles/genre-profiles";
 import {
   resolveLayerRole,
+  envelopeIdenticalToLead,
   DEFAULT_ROLE_GAIN_DB,
   DEFAULT_ROLE_WIDTH,
   DEFAULT_ROLE_PAN,
@@ -241,7 +242,12 @@ export const FAST_ENGINE_VERSION = "ap-fast-space-12-mix-round2";
 function roleGainLinear(role: VocalRole): number {
   // AP_STACK_SPREAD: support faders double -4 / adlib -5 / harmony -8 / background -12 dB
   // (level-match no longer attenuates them first, so the fader alone sets the hierarchy).
-  const spreadDb = stackSpreadEnabled() ? STACK_SPREAD_GAIN_DB[role] : undefined;
+  // Unknown purpose sits at double level in both fader modes.
+  const spreadDb = stackSpreadEnabled()
+    ? role === "unknown"
+      ? STACK_SPREAD_GAIN_DB.double
+      : STACK_SPREAD_GAIN_DB[role]
+    : undefined;
   const db = typeof spreadDb === "number" ? spreadDb : DEFAULT_ROLE_GAIN_DB[role] ?? 0;
   // Lead gets a commercial push on top of 0 dB relative target (AP_MIX_BALANCE_V2: 1.1, was 1.32)
   const leadPush = role === "lead" ? leadPushLinear() : role === "intro" || role === "outro" ? 1.12 : 1.0;
@@ -406,6 +412,15 @@ function applyRoleEq(pcm: PcmStereo, role: VocalRole): void {
         { type: "highshelf", freq: 9000, gainDb: 0.5, q: 0.7 },
       ]);
       break;
+    case "unknown":
+      // Unknown purpose: gentle cleanup only, no presence push.
+      applyEqStereo(pcm, [
+        { type: "highpass", freq: 90, q: 0.7 },
+        { type: "peak", freq: 280, gainDb: -0.6, q: 0.9 },
+        { type: "peak", freq: 3000, gainDb: 0.4, q: 1.0 },
+        { type: "highshelf", freq: 9000, gainDb: -0.3, q: 0.7 },
+      ]);
+      break;
     default:
       applyEqStereo(pcm, [
         { type: "highpass", freq: 80, q: 0.7 },
@@ -432,6 +447,7 @@ function roleHighPassHz(role: VocalRole): number {
       return 150;
     case "intro":
     case "outro":
+    case "unknown":
       return 90;
     default:
       return 80;
@@ -491,6 +507,16 @@ function applyRoleDynamics(pcm: PcmStereo, role: VocalRole): void {
         attackMs: 60,
         releaseMs: 220,
         makeupDb: 0.25,
+      });
+      break;
+    case "unknown":
+      // Unknown purpose: gentle glue only.
+      compressStereo(pcm, {
+        thresholdDb: -20,
+        ratio: 1.6,
+        attackMs: 35,
+        releaseMs: 160,
+        makeupDb: 0.6,
       });
       break;
     default:
@@ -585,7 +611,7 @@ function levelMatchToBeat(vocal: PcmStereo, beatRms: number, role: VocalRole): v
       ? leadRatio
       : role === "intro" || role === "outro"
         ? 1.2
-        : role === "double"
+        : role === "double" || role === "unknown"
           ? 0.72
           : role === "adlib"
             ? 0.65
@@ -615,7 +641,7 @@ function levelMatchToBeat(vocal: PcmStereo, beatRms: number, role: VocalRole): v
         ? 1.15
         : role.startsWith("harmony")
           ? 1.35
-          : role === "double"
+          : role === "double" || role === "unknown"
             ? 2.0
             : 2.4;
   const minG = spread
@@ -828,8 +854,7 @@ export async function runFastArrangement(opts: {
       };
 
       // Canonical role from task type + title/section (uploaded tracks included)
-      const role = layerRole(v);
-      const type = role; // keep string field for diagnostics / arrangement
+      let role = layerRole(v);
 
       // Avoid double-cleaning when Console already has strong cleanup FX
       // (console-fx-offline will apply noiseReduce/gate/phraseCleanup later).
@@ -873,6 +898,29 @@ export async function runFastArrangement(opts: {
         highPassInPlace(pcm.right, pcm.sampleRate, 55);
       }
       const rmsAfterClean = Math.max(rmsOf(pcm.left), rmsOf(pcm.right));
+
+      // Identical-audio guard: a harmony/background layer that IS the lead
+      // take (duplicated audio at the same placement) is treated as a double
+      // instead of being buried at stack level. User-set roles are only logged.
+      let identicalNote: string | null = null;
+      if (role === "background" || role.startsWith("harmony")) {
+        const layerStartMs = Math.max(0, Number(v.startMs) || 0);
+        const ref = leadRefs.find((r) => Math.abs(r.startMs - layerStartMs) <= 100);
+        if (ref) {
+          try {
+            const g = envelopeIdenticalToLead(pcm, ref.pcm, layerStartMs - ref.startMs);
+            if (g.identical) {
+              identicalNote =
+                `identical_to_lead corr=${g.correlation.toFixed(4)} rms_ratio=${g.rmsRatio.toFixed(3)}` +
+                (v.roleLocked === true ? " role_locked_kept" : ` ${role}->double`);
+              if (v.roleLocked !== true) role = "double";
+            }
+          } catch {
+            /* guard optional */
+          }
+        }
+      }
+      const type = role; // keep string field for diagnostics / arrangement
 
       // Pitch polish / soft auto-tune — lead must not stay raw.
       // Choir/harmony stay uncorrected (organic stack). Doubles/adlibs get light tighten.
@@ -934,7 +982,13 @@ export async function runFastArrangement(opts: {
           );
         }
       } else {
-        pitchNotes = [policy.skipPitch ? "pitch_skipped:keep_my_sound" : "pitch_bypass_stack"];
+        pitchNotes = [
+          policy.skipPitch
+            ? "pitch_skipped:keep_my_sound"
+            : role === "unknown"
+              ? "pitch_bypass_unknown_purpose"
+              : "pitch_bypass_stack",
+        ];
       }
       // Keep the processed (pitch-polished) lead as the timing reference for support layers.
       if (role === "lead") {
@@ -1004,6 +1058,7 @@ export async function runFastArrangement(opts: {
           deessNote = "deess_failed";
         }
       }
+      if (!deessNote && role === "unknown") deessNote = "deess_off:unknown_purpose";
       // Vibe chip → lead tone (presence / air / mud). Skipped when Console EQ replaces it.
       // AP_TONE_V2: presence factor ×0.25 (was ×0.45).
       if (role === "lead" && vibeDeltas && !policy.skipVibeEq) {
@@ -1031,7 +1086,7 @@ export async function runFastArrangement(opts: {
       // AP_STACK_SPREAD: alternating L/R pans for doubles/harmonies/adlibs, role-default
       // width for stacks (was 0.08) and a constant-power pan law.
       // AP_CONSOLE_REPLACES: Console pan/width (or Keep my sound) replaces Produce pan+width.
-      const spreadPan = stackPans[inputIdx];
+      const spreadPan = identicalNote && role === "double" ? null : stackPans[inputIdx];
       const pan = policy.skipPanWidth
         ? 0
         : spreadOn && typeof spreadPan === "number"
@@ -1069,7 +1124,8 @@ export async function runFastArrangement(opts: {
           /* padding optional */
         }
         spaceNotes = ["space_skipped:keep_my_sound"];
-        if (role !== "lead") duckDbLayer = Math.min(duckDbLayer, 2.5);
+        if (role === "unknown") duckDbLayer = 0;
+        else if (role !== "lead") duckDbLayer = Math.min(duckDbLayer, 2.5);
       } else {
         try {
         // Analyze the performance on the un-padded take (silence would skew it)
@@ -1112,8 +1168,10 @@ export async function runFastArrangement(opts: {
         spaceNotes = space.notes;
         spaceCharacter = space.character;
         duckDbLayer = space.duckDb;
-        // Support roles duck the beat less than lead (avoid pumping on stacks)
-        if (role !== "lead") duckDbLayer = Math.min(duckDbLayer, 2.5);
+        // Support roles duck the beat less than lead (avoid pumping on stacks);
+        // unknown purpose never ducks the beat.
+        if (role === "unknown") duckDbLayer = 0;
+        else if (role !== "lead") duckDbLayer = Math.min(duckDbLayer, 2.5);
       } catch {
         spaceNotes = ["space_skipped"];
       }
@@ -1208,6 +1266,8 @@ export async function runFastArrangement(opts: {
             }
           : null,
         restored: v.restored === true,
+        purposeKnown: role !== "unknown",
+        identicalGuard: identicalNote,
         consolePolicy: policy.skipped.length ? policy.skipped.slice(0, 16) : null,
         intoBusPeak: Number((peakPreMix * fader).toFixed(4)),
       });
@@ -1288,7 +1348,9 @@ export async function runFastArrangement(opts: {
                 ? 0.38
                 : L.role === "background"
                   ? 0.32
-                  : 0.5;
+                  : L.role === "unknown"
+                    ? 0.35
+                    : 0.5;
       // Scale section automation depth by vibe (raw = gentler rides, polished = bolder)
       const vibeRideScale =
         vibeDeltas.vibeKey === "raw_soulful"
@@ -1525,6 +1587,7 @@ export async function runFastArrangement(opts: {
       L.role === "double" ? 0.2 :
       L.role === "adlib" ? 0.15 :
       L.role === "background" ? 0.06 :
+      L.role === "unknown" ? 0 :
       L.role.startsWith("harmony") ? 0.1 : 0.2;
     for (let i = 0; i < len; i++) {
       const a = Math.abs(L.pcm.left[i] || 0) + Math.abs(L.pcm.right[i] || 0);

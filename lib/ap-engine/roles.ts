@@ -34,7 +34,14 @@ export type VocalRole =
   | "adlib"
   | "background"
   | "intro"
-  | "outro";
+  | "outro"
+  /**
+   * Purpose not identified (custom / audio / instrumental / null / typo /
+   * transition / missing task). Conservative treatment: double-level,
+   * gentle EQ/dynamics, no pitch polish, no timing shift, no beat duck,
+   * no de-ess. Never silently promoted to full lead.
+   */
+  | "unknown";
 
 export type SongSectionKind =
   | "intro"
@@ -56,6 +63,7 @@ export const ROLE_PRIORITY: Record<VocalRole, number> = {
   background: 6,
   intro: 7,
   outro: 8,
+  unknown: 9,
 };
 
 /** Extra role context carried from recording_tasks.metadata. */
@@ -246,7 +254,9 @@ export function resolveVocalRole(
   if (sec.includes("outro") && !t.includes("lead")) return "outro";
   if (sec.includes("intro") && !t.includes("lead")) return "intro";
 
-  return "lead"; // safe default for core takes
+  // Unknown purpose (custom/audio/instrumental/null/typo/transition/…):
+  // conservative "unknown" treatment, never a fabricated full lead.
+  return "unknown";
 }
 
 /** Stereo pan bias by role (−1 left … +1 right). Leads stay center. */
@@ -260,6 +270,7 @@ export const DEFAULT_ROLE_PAN: Record<VocalRole, number> = {
   background: -0.12,
   intro: 0.08,
   outro: -0.08,
+  unknown: -0.1,
 };
 
 export function resolveSectionKind(label: string | null | undefined, type?: string | null): SongSectionKind {
@@ -289,6 +300,8 @@ export const DEFAULT_ROLE_GAIN_DB: Record<VocalRole, number> = {
   background: -20,
   intro: -4,
   outro: -3,
+  // ~Double level (double is -7.5); fast-produce stack-spread matches double's -4.
+  unknown: -7.5,
 };
 
 /**
@@ -305,6 +318,7 @@ export const DEFAULT_ROLE_WIDTH: Record<VocalRole, number> = {
   background: 0.52,
   intro: 0.4,
   outro: 0.5,
+  unknown: 0.18,
 };
 
 export const DEFAULT_ROLE_REVERB: Record<VocalRole, number> = {
@@ -317,4 +331,132 @@ export const DEFAULT_ROLE_REVERB: Record<VocalRole, number> = {
   background: 0.34,
   intro: 0.32,
   outro: 0.36,
+  unknown: 0.12,
 };
+
+/**
+ * Metadata fields that must stay in sync when a take is relabelled
+ * ("What is this take?"). Pure so the PATCH route and tests share one mapping.
+ * `parent_section_label: null` means delete the key (full-song / no section).
+ */
+export type RelabelMetadataSync = {
+  production_type: string;
+  layer_role: string;
+  vocal_part: string;
+  parent_section_label: string | null;
+  category: "song_section" | "production_layer";
+  depends_on_lead: boolean;
+};
+
+const RELABEL_VOCAL_PART: Record<string, string> = {
+  lead: "Lead",
+  emotional_take: "Lead",
+  double: "Double",
+  high_harmony: "Harmony",
+  low_harmony: "Harmony",
+  harmony: "Harmony",
+  background: "Backing",
+  choir: "Backing",
+  texture: "Backing",
+  hum: "Backing",
+  call_response: "Response",
+  adlib: "Adlib",
+  chant: "Adlib",
+  whisper: "Texture",
+  spoken: "Spoken",
+  transition: "Transition",
+  sustain: "Sustain",
+  intro_vocal: "Intro",
+  outro_vocal: "Outro",
+};
+
+export function syncedRelabelMetadata(
+  nextType: string,
+  sectionLabel: string | null | undefined,
+  vocalScope?: string | null
+): RelabelMetadataSync {
+  const t = asStr(nextType).trim().toLowerCase().replace(/-/g, "_") || "custom";
+  const section =
+    vocalScope === "full_song" ? null : asStr(sectionLabel).trim() || null;
+  return {
+    production_type: t.toUpperCase(),
+    layer_role: t,
+    vocal_part: RELABEL_VOCAL_PART[t] || "Vocal",
+    parent_section_label: section,
+    category: t === "lead" ? "song_section" : "production_layer",
+    depends_on_lead: t !== "lead",
+  };
+}
+
+/**
+ * Identical-audio guard (pure): envelope correlation between a candidate
+ * layer and the lead at (about) the same placement. A harmony/background
+ * layer that is sample-for-sample the lead take (duplicated audio) should
+ * be treated as a double, not buried at harmony/background level.
+ * Conservative: 20 ms RMS-envelope Pearson r >= 0.995 AND overall RMS ratio
+ * within ±10% AND >= 2 s of overlapping active audio. A real harmony sung
+ * to the same rhythm does not clear both bars.
+ */
+export function envelopeIdenticalToLead(
+  candidate: { left: Float32Array; right: Float32Array; sampleRate: number },
+  lead: { left: Float32Array; right: Float32Array; sampleRate: number },
+  /** candidate start minus lead start, ms (alignment offset). */
+  startDeltaMs = 0
+): { identical: boolean; correlation: number; rmsRatio: number; overlapMs: number } {
+  const sr = candidate.sampleRate || lead.sampleRate || 48000;
+  const miss = { identical: false, correlation: 0, rmsRatio: 0, overlapMs: 0 };
+  if (candidate.sampleRate !== lead.sampleRate) return miss;
+  const offset = Math.round((startDeltaMs / 1000) * sr); // candidate index = lead index - offset
+  const block = Math.max(64, Math.floor(sr * 0.02));
+  const env = (
+    pcm: { left: Float32Array; right: Float32Array },
+    from: number,
+    to: number
+  ): number[] => {
+    const out: number[] = [];
+    for (let s = from; s + block <= to; s += block) {
+      let acc = 0;
+      for (let i = s; i < s + block; i++) {
+        const m = 0.5 * ((pcm.left[i] || 0) + (pcm.right[i] || 0));
+        acc += m * m;
+      }
+      out.push(Math.sqrt(acc / block));
+    }
+    return out;
+  };
+  // Overlap region in lead coordinates.
+  const leadFrom = Math.max(0, offset);
+  const leadTo = Math.min(lead.left.length, candidate.left.length + offset);
+  if (leadTo - leadFrom < sr * 2) return { ...miss, overlapMs: Math.max(0, ((leadTo - leadFrom) / sr) * 1000) };
+  const a = env(lead, leadFrom, leadTo);
+  const b = env(candidate, leadFrom - offset, leadTo - offset);
+  const n = Math.min(a.length, b.length);
+  if (n < 100) return miss;
+  let ma = 0;
+  let mb = 0;
+  for (let i = 0; i < n; i++) {
+    ma += a[i]!;
+    mb += b[i]!;
+  }
+  ma /= n;
+  mb /= n;
+  let cov = 0;
+  let va = 0;
+  let vb = 0;
+  let active = 0;
+  for (let i = 0; i < n; i++) {
+    const da = a[i]! - ma;
+    const db = b[i]! - mb;
+    cov += da * db;
+    va += da * da;
+    vb += db * db;
+    if (a[i]! > 0.01 || b[i]! > 0.01) active++;
+  }
+  if (va <= 0 || vb <= 0 || active < 50) return miss;
+  const correlation = cov / Math.sqrt(va * vb);
+  const rmsRatio = mb > 0 ? ma / mb : 0; // lead / candidate envelope means
+  const overlapMs = (n * block * 1000) / sr;
+  const identical =
+    correlation >= 0.995 && rmsRatio >= 0.9 && rmsRatio <= 1.11;
+  return { identical, correlation, rmsRatio, overlapMs };
+}

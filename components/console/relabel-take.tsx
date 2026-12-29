@@ -17,13 +17,16 @@ export type RelabelTaskType =
   | "high_harmony"
   | "low_harmony"
   | "adlib"
-  | "background";
+  | "background"
+  | "choir";
 
 export type RelabelScope = "full_song" | "section";
 
 export type RelabelChoice = {
   type: RelabelTaskType;
   vocalScope: RelabelScope;
+  /** One-tap purpose chip: PATCH type only, section/scope stay as saved. */
+  purposeOnly?: boolean;
   /** null = full song (no single section) */
   sectionLabel: string | null;
 };
@@ -45,6 +48,7 @@ const ROLE_NAMES: Record<RelabelTaskType, string> = {
   low_harmony: "Low harmony",
   adlib: "Adlib",
   background: "Background",
+  choir: "Choir",
 };
 
 const WHOLE_SONG = "__whole_song__";
@@ -70,7 +74,10 @@ export function relabelConfirmation(choice: RelabelChoice): string {
   if (choice.vocalScope === "full_song") {
     return `Produce will treat this as the full song ${role}`;
   }
-  return `Produce will treat this as the ${choice.sectionLabel || "section"} ${role}`;
+  if (choice.sectionLabel) {
+    return `Produce will treat this as the ${choice.sectionLabel} ${role}`;
+  }
+  return `Produce will treat this as ${role}`;
 }
 
 /** PATCH the task with a relabel-only body. Returns the server title when available. */
@@ -82,11 +89,15 @@ export async function relabelTake(
     const res = await fetch(`/api/recording-tasks/${taskId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        type: choice.type,
-        vocal_scope: choice.vocalScope,
-        section_label: choice.vocalScope === "full_song" ? null : choice.sectionLabel,
-      }),
+      body: JSON.stringify(
+        choice.purposeOnly
+          ? { type: choice.type }
+          : {
+              type: choice.type,
+              vocal_scope: choice.vocalScope,
+              section_label: choice.vocalScope === "full_song" ? null : choice.sectionLabel,
+            }
+      ),
     });
     const j = (await res.json().catch(() => ({}))) as {
       task?: { title?: string | null } | null;
@@ -115,6 +126,7 @@ const PICKER_OPTIONS: { value: PickerOption; label: string }[] = [
   { value: "low_harmony", label: "Low harmony" },
   { value: "adlib", label: "Adlib" },
   { value: "background", label: "Background" },
+  { value: "choir", label: "Choir" },
 ];
 
 export function RelabelTakePicker(props: {

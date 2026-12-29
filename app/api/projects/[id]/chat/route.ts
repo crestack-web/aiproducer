@@ -1,0 +1,750 @@
+import { NextResponse } from "next/server";
+import { requireUser } from "@/lib/auth";
+import { createServiceClient } from "@/lib/supabase/service";
+import { checkRateLimit } from "@/lib/rate-limit";
+import { getProduceQuota } from "@/lib/produce-quota";
+import { getCreditWallet } from "@/lib/credits/wallet";
+import {
+  getBeatGenQuota,
+  BEAT_CREDIT_COST,
+} from "@/lib/music-generation/beat-quota-core";
+import { isMistralConfigured, mistralChat } from "@/lib/providers/mistral";
+import {
+  mergeProductionDirection,
+  validateDirection,
+  type ProductionDirection,
+} from "@/lib/ap-engine/direction";
+import type {
+  ApChatAction,
+  ApChatContext,
+  ApChatPlan,
+  ApChatRequest,
+  ApChatSectionRef,
+  ApChatTrackRef,
+  ApChatTurn,
+} from "@/lib/ap-chat/types";
+import { routeChatMessage } from "@/lib/ap-chat/router";
+import {
+  validateChatActions,
+  quoteCost,
+  needsConfirmation,
+} from "@/lib/ap-chat/validate";
+import { buildChatContext, suggestionsForContext } from "@/lib/ap-chat/context";
+import {
+  buildChatSystemPrompt,
+  buildChatUserPrompt,
+  parseModelPlan,
+  fallbackPlan,
+} from "@/lib/ap-chat/llm";
+
+type Ctx = { params: Promise<{ id: string }> };
+
+export const maxDuration = 60;
+
+/**
+ * AP Chat — POST/GET /api/projects/:id/chat
+ *
+ * Owner-only (collaborators get the same honest 404 as produce/beat).
+ * Context is built entirely server-side: project row, active beat,
+ * sections, recording tasks + takes, produce/beat quotas, credit balance
+ * and entitlement flags. Client-supplied tracks/sections/selection are
+ * merged only for labels, and only when their ids exist in server rows
+ * (Console track ids are recording_task ids; the beat track is "beat").
+ * Client metadata is never accepted.
+ *
+ * Confirm contract (for the UI):
+ *  - Safe, free, reversible server actions (direction bias, rename,
+ *    save_lyrics) are executed immediately by this route, even when the
+ *    same plan also contains spending work awaiting confirmation. Their
+ *    labels come back in `executedLabels`; the client must NOT re-run
+ *    them. Direction is a reversible bias for the next Produce, so
+ *    holding it hostage to a credit confirm would only lose intent.
+ *  - Spending/destructive actions (generate_beat, produce,
+ *    unlock_download) are NEVER executed here. When
+ *    `plan.needsConfirmation` is true the client shows `plan.cost` and,
+ *    only on confirm, runs those actions through the existing endpoints
+ *    (generate-beat / produce / unlock-with-credits), so every quota,
+ *    credit and entitlement check still applies exactly as in the
+ *    button flows. No re-POST to this route is needed to confirm.
+ *  - Remaining client actions (daw, tweak, tweak_undo, download,
+ *    vocal_guidance) are executed by the client straight away.
+ *
+ * Transcript lives in metadata.ap_chat = { turns (capped 40), lastTarget,
+ * updatedAt }, written via the service client merged over a fresh read of
+ * metadata so entitlement keys (download_unlocked, session_paid, …) are
+ * preserved untouched.
+ */
+
+const MAX_MESSAGE_CHARS = 4000;
+const MAX_TURNS = 40;
+const MAX_LYRICS_CHARS = 8000;
+const HISTORY_TURNS_FOR_MODEL = 8;
+
+type Row = Record<string, unknown>;
+type Service = ReturnType<typeof createServiceClient>;
+
+function asRecord(v: unknown): Row {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Row) : {};
+}
+function str(v: unknown): string | null {
+  return typeof v === "string" && v.trim() ? v.trim() : null;
+}
+function num(v: unknown): number | null {
+  const n = typeof v === "number" ? v : typeof v === "string" ? Number(v) : NaN;
+  return Number.isFinite(n) ? n : null;
+}
+
+type StoredChat = { turns: ApChatTurn[]; lastTarget: string | null };
+
+function readStoredChat(metadata: Row): StoredChat {
+  const raw = asRecord(metadata.ap_chat);
+  const turns: ApChatTurn[] = Array.isArray(raw.turns)
+    ? raw.turns
+        .filter(
+          (t): t is Row =>
+            Boolean(t) &&
+            typeof t === "object" &&
+            ((t as Row).role === "user" || (t as Row).role === "ap") &&
+            typeof (t as Row).text === "string"
+        )
+        .map((t) => ({
+          role: t.role as "user" | "ap",
+          text: String(t.text).slice(0, MAX_MESSAGE_CHARS),
+          at: typeof t.at === "string" ? t.at : new Date(0).toISOString(),
+          ...(typeof t.outcome === "string"
+            ? { outcome: t.outcome as ApChatTurn["outcome"] }
+            : {}),
+          ...(Array.isArray(t.actionLabels)
+            ? {
+                actionLabels: t.actionLabels
+                  .filter((l): l is string => typeof l === "string")
+                  .slice(0, 12),
+              }
+            : {}),
+        }))
+        .slice(-MAX_TURNS)
+    : [];
+  return { turns, lastTarget: str(raw.lastTarget)?.slice(0, 120) ?? null };
+}
+
+type LoadedProject = {
+  project: Row;
+  metadata: Row;
+  stored: StoredChat;
+};
+
+/** Owner-only load. Returns null for missing project AND non-owner (404). */
+async function loadOwnedProject(
+  service: Service,
+  projectId: string,
+  userId: string
+): Promise<LoadedProject | null> {
+  const { data, error } = await service
+    .from("projects")
+    .select("id, user_id, title, genre, mood, tempo, status, metadata")
+    .eq("id", projectId)
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (error) {
+    console.error("[ap-chat] load project", error.message);
+    return null;
+  }
+  if (!data) return null;
+  const project = data as Row;
+  const metadata = asRecord(project.metadata);
+  return { project, metadata, stored: readStoredChat(metadata) };
+}
+
+type ClientHints = {
+  selectedTrackId: string | null;
+  selectedSectionLabel: string | null;
+  tracks: ApChatTrackRef[];
+  sections: ApChatSectionRef[];
+};
+
+const EMPTY_HINTS: ClientHints = {
+  selectedTrackId: null,
+  selectedSectionLabel: null,
+  tracks: [],
+  sections: [],
+};
+
+/** Sanitise client hints; ids are re-validated against server rows later. */
+function sanitizeHints(body: Partial<ApChatRequest>): ClientHints {
+  const tracks: ApChatTrackRef[] = Array.isArray(body.tracks)
+    ? body.tracks
+        .filter((t) => t && typeof t.id === "string" && t.id.length <= 100)
+        .slice(0, 64)
+        .map((t) => ({
+          id: t.id,
+          label: typeof t.label === "string" ? t.label.slice(0, 120) : t.id,
+          kind: t.kind === "beat" ? ("beat" as const) : ("vocal" as const),
+        }))
+    : [];
+  const sections: ApChatSectionRef[] = Array.isArray(body.sections)
+    ? body.sections
+        .filter((s) => s && typeof s.id === "string" && s.id.length <= 100)
+        .slice(0, 64)
+        .map((s) => ({
+          id: s.id,
+          label: typeof s.label === "string" ? s.label.slice(0, 120) : "",
+          type: typeof s.type === "string" ? s.type.slice(0, 64) : null,
+          startMs: num(s.startMs) ?? 0,
+          endMs: num(s.endMs) ?? 0,
+        }))
+    : [];
+  return {
+    selectedTrackId:
+      typeof body.selectedTrackId === "string"
+        ? body.selectedTrackId.slice(0, 100)
+        : null,
+    selectedSectionLabel:
+      typeof body.selectedSectionLabel === "string"
+        ? body.selectedSectionLabel.slice(0, 120)
+        : null,
+    tracks,
+    sections,
+  };
+}
+
+/**
+ * Build the chat context from server rows only. Every source degrades to
+ * null/empty on failure so chat still answers (honestly, with less info)
+ * instead of 500ing when e.g. a quota read hiccups.
+ */
+async function buildServerContext(
+  service: Service,
+  loaded: LoadedProject,
+  userId: string,
+  hints: ClientHints
+): Promise<ApChatContext> {
+  const { project, metadata } = loaded;
+  const projectId = String(project.id);
+
+  const [beatRes, sectionsRes, tasksRes, recordingsRes, produce, wallet, beatQuota] =
+    await Promise.all([
+      (async (): Promise<Row | null> => {
+        try {
+          const activeBeatId = str(metadata.active_beat_id);
+          if (activeBeatId) {
+            const { data } = await service
+              .from("beats")
+              .select("*")
+              .eq("id", activeBeatId)
+              .eq("project_id", projectId)
+              .maybeSingle();
+            if (data) return data as Row;
+          }
+          const { data } = await service
+            .from("beats")
+            .select("*")
+            .eq("project_id", projectId)
+            .order("created_at", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          return (data as Row | null) ?? null;
+        } catch {
+          return null;
+        }
+      })(),
+      (async (): Promise<Row[]> => {
+        try {
+          const { data } = await service
+            .from("song_sections")
+            .select("*")
+            .eq("project_id", projectId)
+            .order("order_index", { ascending: true });
+          return (data as Row[] | null) ?? [];
+        } catch {
+          return [];
+        }
+      })(),
+      (async (): Promise<Row[]> => {
+        try {
+          const { data } = await service
+            .from("recording_tasks")
+            .select("*")
+            .eq("project_id", projectId)
+            .order("start_ms", { ascending: true });
+          return (data as Row[] | null) ?? [];
+        } catch {
+          return [];
+        }
+      })(),
+      (async (): Promise<Row[]> => {
+        try {
+          const { data } = await service
+            .from("recordings")
+            .select("id, task_id, audio_path, is_selected")
+            .eq("project_id", projectId)
+            .limit(1000);
+          return (data as Row[] | null) ?? [];
+        } catch {
+          return [];
+        }
+      })(),
+      getProduceQuota(service, projectId, userId).catch(() => null),
+      getCreditWallet(userId).catch(() => null),
+      getBeatGenQuota(userId).catch(() => null),
+    ]);
+
+  const beat = beatRes;
+  const hasBeat = Boolean(beat && str(beat.audio_path));
+
+  // Takes per task: a task "has audio" when any take has a path; a selected
+  // take counts the same (selection only matters for which take plays).
+  const tasksWithAudio = new Set<string>();
+  for (const rec of recordingsRes) {
+    const taskId = str(rec.task_id);
+    if (taskId && str(rec.audio_path)) tasksWithAudio.add(taskId);
+  }
+
+  const clientTrackLabels = new Map(hints.tracks.map((t) => [t.id, t.label]));
+  const tracks: ApChatTrackRef[] = [];
+  if (beat) {
+    tracks.push({
+      id: "beat",
+      label: clientTrackLabels.get("beat") || "Beat",
+      kind: "beat",
+      role: null,
+      hasAudio: hasBeat,
+    });
+  }
+  let hasVocal = false;
+  for (const task of tasksRes) {
+    const id = str(task.id);
+    if (!id) continue;
+    const status = String(task.status || "").toLowerCase();
+    if (status === "skipped" || status === "cancelled" || task.active === false) {
+      continue;
+    }
+    const type = str(task.type);
+    const hasAudio = tasksWithAudio.has(id);
+    if (hasAudio) hasVocal = true;
+    tracks.push({
+      id,
+      label:
+        clientTrackLabels.get(id) ||
+        str(task.title) ||
+        (type ? type.replace(/_/g, " ") : "Vocal track"),
+      kind: "vocal",
+      role: type,
+      hasAudio,
+    });
+  }
+
+  const clientSectionLabels = new Map(
+    hints.sections.filter((s) => s.label).map((s) => [s.id, s.label])
+  );
+  const sections: ApChatSectionRef[] = [];
+  for (const s of sectionsRes) {
+    const id = str(s.id);
+    if (!id) continue;
+    const type = str(s.type);
+    sections.push({
+      id,
+      label: clientSectionLabels.get(id) || str(s.label) || type || "Section",
+      type,
+      startMs: num(s.start_ms) ?? 0,
+      endMs: num(s.end_ms) ?? 0,
+    });
+  }
+
+  const selectedTrackId =
+    hints.selectedTrackId && tracks.some((t) => t.id === hints.selectedTrackId)
+      ? hints.selectedTrackId
+      : null;
+  const wantedSection = hints.selectedSectionLabel?.toLowerCase();
+  const matchedSection = wantedSection
+    ? sections.find(
+        (s) =>
+          s.label.toLowerCase() === wantedSection ||
+          (s.type || "").toLowerCase() === wantedSection
+      )
+    : undefined;
+
+  const hasMaster = Boolean(produce && produce.used > 0);
+  const direction = asRecord(metadata.production_direction);
+  const lyricsRaw = metadata.ap_chat_lyrics;
+  const lyricsPresent =
+    (typeof lyricsRaw === "string" && lyricsRaw.trim().length > 0) ||
+    Boolean(str(asRecord(lyricsRaw).text));
+
+  return buildChatContext({
+    projectId,
+    title: str(project.title) || "Untitled",
+    genre: str(project.genre),
+    mood: str(project.mood),
+    tempo: num(beat?.bpm) ?? num(project.tempo),
+    key: str(beat?.key),
+    status: str(project.status),
+    hasBeat,
+    hasVocal,
+    hasMaster,
+    tracks,
+    sections,
+    selectedTrackId,
+    selectedSectionLabel: matchedSection ? matchedSection.label : null,
+    creditsBalance: wallet ? wallet.balance : null,
+    produce: produce
+      ? { used: produce.used, free: produce.free, nextCost: produce.nextCost }
+      : null,
+    beatQuota: beatQuota
+      ? {
+          freeRemaining: beatQuota.remaining,
+          nextCost:
+            beatQuota.isPaid || beatQuota.remaining > 0 ? 0 : BEAT_CREDIT_COST,
+        }
+      : null,
+    downloadUnlocked:
+      metadata.download_unlocked === true || metadata.session_paid === true,
+    directionSummary: str(direction.plainSummary),
+    lyricsPresent,
+  });
+}
+
+function contextSummary(ctx: ApChatContext, suggestions: string[]) {
+  return {
+    stage: ctx.stage,
+    title: ctx.title,
+    hasBeat: ctx.hasBeat,
+    hasVocal: ctx.hasVocal,
+    hasMaster: ctx.hasMaster,
+    creditsBalance: ctx.creditsBalance,
+    produce: ctx.produce,
+    beatQuota: ctx.beatQuota,
+    downloadUnlocked: ctx.downloadUnlocked,
+    directionSummary: ctx.directionSummary,
+    lyricsPresent: ctx.lyricsPresent,
+    suggestions,
+  };
+}
+
+function safeSuggestions(ctx: ApChatContext): string[] {
+  try {
+    const s = suggestionsForContext(ctx);
+    return Array.isArray(s) ? s.filter((x) => typeof x === "string").slice(0, 6) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Last-resort plan so chat never 500s on a brain failure. */
+function staticFallbackPlan(ctx: ApChatContext): ApChatPlan {
+  return {
+    outcome: "clarify",
+    category: "general",
+    reply:
+      "I hit a snag thinking that through. Try telling me one thing at a time — like \"make the chorus bigger\" or \"produce it\" — and I'll take it from there.",
+    actions: [],
+    needsConfirmation: false,
+    suggestions: safeSuggestions(ctx),
+    source: "fallback",
+    lastTarget: null,
+  };
+}
+
+function resolveFallback(message: string, ctx: ApChatContext): ApChatPlan {
+  try {
+    return fallbackPlan(message, ctx) || staticFallbackPlan(ctx);
+  } catch {
+    return staticFallbackPlan(ctx);
+  }
+}
+
+/**
+ * Rules first; the model is called ONLY on the needsModel path (cost
+ * guard), and any model failure degrades to the deterministic fallback.
+ */
+async function resolvePlan(
+  message: string,
+  ctx: ApChatContext,
+  history: ApChatTurn[],
+  lastTarget: string | null
+): Promise<ApChatPlan> {
+  let routed: ReturnType<typeof routeChatMessage>;
+  try {
+    routed = routeChatMessage(message, ctx, { lastTarget });
+  } catch (e) {
+    console.error("[ap-chat] router", e instanceof Error ? e.message : e);
+    return resolveFallback(message, ctx);
+  }
+  if ("plan" in routed && routed.plan) return routed.plan;
+
+  if (!isMistralConfigured()) return resolveFallback(message, ctx);
+  try {
+    const raw = await mistralChat(
+      [
+        { role: "system", content: buildChatSystemPrompt(ctx) },
+        {
+          role: "user",
+          content: buildChatUserPrompt(message, history, ctx, lastTarget),
+        },
+      ],
+      { temperature: 0.4, maxTokens: 1200, responseFormat: "json_object" }
+    );
+    return parseModelPlan(raw, ctx) || resolveFallback(message, ctx);
+  } catch (e) {
+    console.error("[ap-chat] model", e instanceof Error ? e.message : e);
+    return resolveFallback(message, ctx);
+  }
+}
+
+/**
+ * Re-validate every plan's actions server-side (rules, model and fallback
+ * alike) and recompute confirmation + cost from server context. Nothing
+ * the router/model claims about money is trusted.
+ */
+function finalizePlan(plan: ApChatPlan, ctx: ApChatContext): ApChatPlan {
+  let actions: ApChatAction[] = [];
+  try {
+    actions = validateChatActions(plan.actions ?? [], ctx) ?? [];
+  } catch (e) {
+    console.error("[ap-chat] validate", e instanceof Error ? e.message : e);
+    actions = [];
+  }
+  const confirm = needsConfirmation(actions);
+  const suggestions =
+    Array.isArray(plan.suggestions) && plan.suggestions.length
+      ? plan.suggestions.filter((s) => typeof s === "string").slice(0, 6)
+      : safeSuggestions(ctx);
+  return {
+    ...plan,
+    reply:
+      typeof plan.reply === "string" && plan.reply.trim()
+        ? plan.reply.trim()
+        : "Done — tell me what you'd like next.",
+    actions,
+    needsConfirmation: confirm,
+    cost: confirm ? quoteCost(actions, ctx) : undefined,
+    suggestions,
+    lastTarget:
+      typeof plan.lastTarget === "string" ? plan.lastTarget.slice(0, 120) : null,
+  };
+}
+
+const SAFE_KINDS = new Set(["direction", "rename_project", "save_lyrics"]);
+
+/**
+ * Execute safe server actions and persist the transcript in one write,
+ * merged over a FRESH metadata read so concurrent entitlement writes
+ * (download unlock, payment flags) are never clobbered. Returns the
+ * labels actually executed plus the persisted turns; on write failure
+ * executedLabels is empty so the reply never claims work that didn't land.
+ */
+async function persistTurn(
+  service: Service,
+  projectId: string,
+  userId: string,
+  plan: ApChatPlan,
+  userTurn: ApChatTurn
+): Promise<{ executedLabels: string[]; turns: ApChatTurn[]; lastTarget: string | null }> {
+  const { data: fresh } = await service
+    .from("projects")
+    .select("metadata")
+    .eq("id", projectId)
+    .eq("user_id", userId)
+    .maybeSingle();
+  const metadata: Row = { ...asRecord((fresh as Row | null)?.metadata) };
+  const stored = readStoredChat(metadata);
+
+  const executedLabels: string[] = [];
+  const patch: Row = {};
+
+  for (const action of plan.actions) {
+    if (!SAFE_KINDS.has(action.kind)) continue;
+    if (action.kind === "direction") {
+      const existing = asRecord(metadata.production_direction);
+      const merged = validateDirection(
+        mergeProductionDirection(
+          Object.keys(existing).length
+            ? (existing as ProductionDirection)
+            : null,
+          action.direction
+        )
+      );
+      metadata.production_direction = merged;
+      executedLabels.push(action.label);
+    } else if (action.kind === "rename_project") {
+      const title = action.title.trim().slice(0, 120);
+      if (title) {
+        patch.title = title;
+        executedLabels.push(action.label);
+      }
+    } else if (action.kind === "save_lyrics") {
+      const lyrics = action.lyrics.trim().slice(0, MAX_LYRICS_CHARS);
+      if (lyrics) {
+        metadata.ap_chat_lyrics = lyrics;
+        executedLabels.push(action.label);
+      }
+    }
+  }
+
+  const apTurn: ApChatTurn = {
+    role: "ap",
+    text: plan.reply,
+    at: new Date().toISOString(),
+    outcome: plan.outcome,
+    actionLabels: plan.actions.map((a) => a.label).slice(0, 12),
+  };
+  const turns = [...stored.turns, userTurn, apTurn].slice(-MAX_TURNS);
+  const lastTarget = plan.lastTarget ?? stored.lastTarget;
+  metadata.ap_chat = {
+    turns,
+    lastTarget,
+    updatedAt: new Date().toISOString(),
+  };
+  patch.metadata = metadata;
+
+  const { error } = await service
+    .from("projects")
+    .update(patch)
+    .eq("id", projectId)
+    .eq("user_id", userId);
+  if (error) {
+    console.error("[ap-chat] persist", error.message);
+    return { executedLabels: [], turns: stored.turns, lastTarget: stored.lastTarget };
+  }
+  return { executedLabels, turns, lastTarget };
+}
+
+function rateLimited(retryAfterSec: number) {
+  return NextResponse.json(
+    {
+      error:
+        "You're sending messages a bit fast — give it a few seconds and try again.",
+      retryAfterSec,
+    },
+    { status: 429, headers: { "Retry-After": String(retryAfterSec) } }
+  );
+}
+
+/** GET /api/projects/:id/chat — transcript + context for UI hydration. */
+export async function GET(_req: Request, ctx: Ctx) {
+  try {
+    const { id: projectId } = await ctx.params;
+    const { user, error } = await requireUser();
+    if (error || !user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    const limit = checkRateLimit(`ap-chat-get:${user.id}:${projectId}`, 120, 60_000);
+    if (!limit.ok) return rateLimited(limit.retryAfterSec);
+
+    const service = createServiceClient();
+    const loaded = await loadOwnedProject(service, projectId, user.id);
+    if (!loaded) return NextResponse.json({ error: "Not found" }, { status: 404 });
+
+    const chatCtx = await buildServerContext(service, loaded, user.id, EMPTY_HINTS);
+    const suggestions = safeSuggestions(chatCtx);
+    return NextResponse.json({
+      ok: true,
+      turns: loaded.stored.turns,
+      lastTarget: loaded.stored.lastTarget,
+      suggestions,
+      context: contextSummary(chatCtx, suggestions),
+    });
+  } catch (e) {
+    console.error("[ap-chat] GET", e instanceof Error ? e.message : e);
+    return NextResponse.json(
+      { error: "Couldn't load your chat just now — try again in a moment." },
+      { status: 500 }
+    );
+  }
+}
+
+/** POST /api/projects/:id/chat — one producer-session turn. */
+export async function POST(req: Request, ctx: Ctx) {
+  try {
+    const { id: projectId } = await ctx.params;
+    const { user, error } = await requireUser();
+    if (error || !user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    let body: Partial<ApChatRequest> = {};
+    try {
+      body = (await req.json()) as Partial<ApChatRequest>;
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+    }
+    const message = typeof body.message === "string" ? body.message.trim() : "";
+    if (!message) {
+      return NextResponse.json(
+        { error: "Tell me what you'd like to do with this song." },
+        { status: 400 }
+      );
+    }
+    if (message.length > MAX_MESSAGE_CHARS) {
+      return NextResponse.json(
+        {
+          error: `That's a lot at once — keep it under ${MAX_MESSAGE_CHARS} characters (paste lyrics a section or two at a time).`,
+        },
+        { status: 400 }
+      );
+    }
+
+    const service = createServiceClient();
+    const loaded = await loadOwnedProject(service, projectId, user.id);
+    if (!loaded) return NextResponse.json({ error: "Not found" }, { status: 404 });
+
+    // Per user+project burst limit, plus a per-user daily-ish ceiling so
+    // the model path can't be farmed across projects. Best-effort
+    // in-memory limiter (per instance), same as the auth endpoints.
+    const burst = checkRateLimit(`ap-chat:${user.id}:${projectId}`, 30, 60_000);
+    if (!burst.ok) return rateLimited(burst.retryAfterSec);
+    const daily = checkRateLimit(`ap-chat-day:${user.id}`, 300, 24 * 60 * 60_000);
+    if (!daily.ok) return rateLimited(daily.retryAfterSec);
+
+    const chatCtx = await buildServerContext(
+      service,
+      loaded,
+      user.id,
+      sanitizeHints(body)
+    );
+    const lastTarget =
+      loaded.stored.lastTarget ??
+      (typeof body.lastTarget === "string" ? body.lastTarget.slice(0, 120) : null);
+    const history = loaded.stored.turns.slice(-HISTORY_TURNS_FOR_MODEL);
+
+    const plan = finalizePlan(
+      await resolvePlan(message, chatCtx, history, lastTarget),
+      chatCtx
+    );
+
+    const userTurn: ApChatTurn = {
+      role: "user",
+      text: message,
+      at: new Date().toISOString(),
+    };
+    const persisted = await persistTurn(service, projectId, user.id, plan, userTurn);
+
+    // Reflect safe actions that landed in the returned context summary.
+    const summaryCtx: ApChatContext = { ...chatCtx };
+    for (const action of plan.actions) {
+      if (!persisted.executedLabels.includes(action.label)) continue;
+      if (action.kind === "rename_project") {
+        summaryCtx.title = action.title.trim().slice(0, 120) || summaryCtx.title;
+      } else if (action.kind === "save_lyrics") {
+        summaryCtx.lyricsPresent = true;
+      } else if (action.kind === "direction") {
+        summaryCtx.directionSummary =
+          str(action.direction.plainSummary) ?? summaryCtx.directionSummary;
+      }
+    }
+
+    return NextResponse.json({
+      ok: true,
+      plan,
+      executedLabels: persisted.executedLabels,
+      turns: persisted.turns,
+      lastTarget: persisted.lastTarget,
+      context: contextSummary(summaryCtx, plan.suggestions),
+    });
+  } catch (e) {
+    console.error("[ap-chat] POST", e instanceof Error ? e.message : e);
+    return NextResponse.json(
+      { error: "Something went wrong on my side — try that again in a moment." },
+      { status: 500 }
+    );
+  }
+}
