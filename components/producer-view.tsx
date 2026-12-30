@@ -138,6 +138,12 @@ import {
 } from "@/lib/client/take-edit";
 import { audioBlobToWavDetailed } from "@/lib/client/export-wav";
 import { createPcmCapture, takeClippedAudibly, type PcmCapture, type PcmTake } from "@/lib/audio/pcm-capture";
+import {
+  LEVEL_GREEN_ZONE_DBFS,
+  levelZone,
+  meterFraction,
+  scoreCaptureBlob,
+} from "@/lib/audio/capture-gate";
 import { hasLocalClipIds, isLocalClipId, remapLocalClipPayload } from "@/lib/console/clip-ownership";
 
 export type TrackFx = {
@@ -3892,6 +3898,25 @@ export function ProducerView({
 
     markTrackBusy(taskId, "Saving take…");
     setEditMsg(clipWarning);
+    // Capture gate: plain verdict + one corrective action. Never blocks save/produce.
+    void scoreCaptureBlob(blob, {
+      monitorSpeakers: (selectedSpeakerId || "").includes("speaker"),
+    }).then((gate) => {
+      if (!gate) return;
+      try {
+        sessionStorage.setItem(
+          "studio_last_capture_gate",
+          JSON.stringify({ taskId, ...gate, at: Date.now() })
+        );
+      } catch {
+        /* ignore */
+      }
+      if (gate.severity === "warn") {
+        setEditMsg(`${gate.title} — ${gate.action} You can still keep this take.`);
+      } else if (!clipWarning) {
+        setEditMsg("Good take — clean level and room.");
+      }
+    });
     try {
       // Same as Booth: MediaRecorder blob → WAV so waveform + produce use decoded PCM.
       // Instant local peaks from the decoded buffer (same path as uploaded vocals).
@@ -4291,14 +4316,16 @@ export function ProducerView({
         setRecordSeconds((s) => s + 1);
       }, 1000);
       const micNote = opened.info?.inputLabel || micSummaryLabel(selectedMicId);
+      const rawWarn = opened.info?.rawMic?.warning ? ` · ${opened.info.rawMic.warning}` : "";
       const routeWarn =
-        opened.fellBack || opened.info?.routingStatus === "FALLBACK"
+        rawWarn ||
+        (opened.fellBack || opened.info?.routingStatus === "FALLBACK"
           ? " · Browser opened a different mic than selected — re-pick the interface"
           : opened.info?.routingNote
             ? ` · ${opened.info.routingNote}`
             : opened.info?.routingStatus === "OS_OVERRIDE"
               ? " · OS may be routing audio through another device"
-              : "";
+              : "");
       setEditMsg(
         `Recording from ${Math.floor(intendedMs / 60000)}:${String(Math.floor((intendedMs % 60000) / 1000)).padStart(2, "0")} · ${micNote}${routeWarn}`
       );
@@ -6099,15 +6126,14 @@ export function ProducerView({
       const tick = () => {
         analyser.getByteTimeDomainData(data);
         let peak = 0;
-        let sum = 0;
         for (let i = 0; i < data.length; i++) {
           const v = (data[i] - 128) / 128;
           const a = Math.abs(v);
           if (a > peak) peak = a;
-          sum += v * v;
         }
-        const rms = Math.sqrt(sum / data.length);
-        setLiveLevel(Math.min(1, rms * 3.2));
+        // Capture-gate meter: peak dBFS mapped onto the −48…0 scale so the
+        // marked green zone (−12…−6) means the same as in Booth.
+        setLiveLevel(meterFraction(peak > 0 ? 20 * Math.log10(peak) : -Infinity));
         // Every animation frame (~60 Hz) — denser history for accurate live shape
         frame += 1;
         livePeaksBufRef.current.push(Math.min(1, peak));
@@ -9303,8 +9329,9 @@ export function ProducerView({
             </span>
             {/* Live input level — passive analyser (not in monitor/capture path) */}
             <div
-              title="Input level"
+              title="Input level — loudest notes should land in the green (−12 to −6 dBFS). Headphones keep the beat out of the mic."
               style={{
+                position: "relative",
                 width: isNarrow ? 56 : 72,
                 height: 8,
                 borderRadius: 4,
@@ -9314,16 +9341,33 @@ export function ProducerView({
               }}
             >
               <div
+                aria-hidden
                 style={{
+                  position: "absolute",
+                  top: 0,
+                  bottom: 0,
+                  left: `${meterFraction(LEVEL_GREEN_ZONE_DBFS.min) * 100}%`,
+                  width: `${(meterFraction(LEVEL_GREEN_ZONE_DBFS.max) - meterFraction(LEVEL_GREEN_ZONE_DBFS.min)) * 100}%`,
+                  background: "rgba(126,224,161,0.4)",
+                }}
+              />
+              <div
+                style={{
+                  position: "relative",
                   width: `${Math.round(liveLevel * 100)}%`,
                   height: "100%",
                   borderRadius: 4,
-                  background:
-                    liveLevel > 0.85
+                  background: (() => {
+                    const db = liveLevel * 48 - 48;
+                    const zone = levelZone(db);
+                    return zone === "clip"
                       ? "#F07167"
-                      : liveLevel > 0.35
-                        ? brass
-                        : "rgba(193,122,18,0.55)",
+                      : zone === "green"
+                        ? "#7ee0a1"
+                        : zone === "hot"
+                          ? "#ffb35c"
+                          : brass;
+                  })(),
                   transition: "width 50ms linear",
                 }}
               />
