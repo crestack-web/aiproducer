@@ -4,7 +4,7 @@
  * in warm, plain-language producer voice — never exposes DAW jargon.
  */
 
-import { mistralChat, isMistralConfigured } from "@/lib/providers/mistral";
+import { apChat, isApModelConfigured } from "@/lib/providers/ap-model";
 import type { ProductionBlueprint, ProductionTask, PlannerInput } from "@/lib/production-planner";
 
 const SYSTEM = `You are AP inside AP Studio. Help the artist produce — AI is a layer in the studio, not the product.
@@ -24,7 +24,7 @@ export async function enhanceBlueprintWithMistral(
   plan: ProductionBlueprint,
   input: PlannerInput
 ): Promise<ProductionBlueprint> {
-  if (!isMistralConfigured()) return plan;
+  if (!isApModelConfigured()) return plan;
   if (!plan.tasks.length) return plan;
 
   const payload = {
@@ -46,7 +46,7 @@ export async function enhanceBlueprintWithMistral(
   };
 
   try {
-    const raw = await mistralChat(
+    const { text: raw, provider, model } = await apChat(
       [
         { role: "system", content: SYSTEM },
         {
@@ -59,6 +59,7 @@ ${JSON.stringify(payload.tasks)}`,
         },
       ],
       {
+        tier: "plan",
         temperature: 0.35,
         maxTokens: 2500,
         responseFormat: "json_object",
@@ -94,8 +95,8 @@ ${JSON.stringify(payload.tasks)}`,
         reason: (hit.reason || orig.reason).slice(0, 200),
         metadata: {
           ...orig.metadata,
-          llm: "mistral",
-          model: process.env.MISTRAL_MODEL || "mistral-small-latest",
+          llm: provider,
+          model,
         },
       };
     });
@@ -106,11 +107,11 @@ ${JSON.stringify(payload.tasks)}`,
       notes: [
         ...(parsed.notes || []).slice(0, 6),
         ...plan.notes,
-        "Instructions refined by Mistral AI Producer.",
+        "Instructions refined by AP AI Producer.",
       ].slice(0, 12),
     };
   } catch (e) {
-    console.error("mistral enhanceBlueprint failed", e instanceof Error ? e.message : e);
+    console.error("ap enhanceBlueprint failed", e instanceof Error ? e.message : e);
     return plan;
   }
 }
@@ -124,4 +125,4 @@ function extractJson(text: string): string {
   return trimmed;
 }
 
-export { isMistralConfigured };
+export { isApModelConfigured };
