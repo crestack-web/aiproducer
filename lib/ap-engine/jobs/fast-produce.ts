@@ -76,6 +76,12 @@ import { polishVocalLayer } from "@/lib/ap-engine/pitch";
 import { autoTunePolishOptions } from "@/lib/ap-engine/pitch/autotune-params";
 import type { FxAutomationDoc } from "@/lib/ap-engine/fx-automation";
 import { smartDeess } from "@/lib/ap-engine/restoration/smart-deess";
+import {
+  adaptiveToneEnabled,
+  applyAdaptiveTone,
+  boundedBoostDb,
+  genreTonePreset,
+} from "@/lib/ap-engine/restoration/adaptive-tone";
 import { runQc } from "@/lib/ap-engine/qc/checks";
 import {
   qcActEnabled,
@@ -1033,46 +1039,97 @@ export async function runFastArrangement(opts: {
         applyRoleDynamics(pcm, role);
         if (leadLike && userComp) dynNote = "lead_dynamics_skipped:console_compress";
       }
+      // Adaptive phone-vocal tone (AP_ADAPTIVE_TONE=0 restores legacy order):
+      // measure boxy/harsh resonance on the take as processed so far, correct
+      // within ±2.5 dB, bound the vibe presence/air boost inside the genre
+      // budget (reserving headroom for section ride + master), and run the
+      // de-esser AFTER those boosts so sibilance is not re-lifted. Console EQ
+      // replacing role EQ (or Keep my sound) also replaces this stage.
+      const adaptiveOn = adaptiveToneEnabled() && !policy.keepMySound && !policy.skipRoleEq;
+      let toneNotes: string[] = [];
+      let adaptivePresenceDeltaDb = 0;
+      if (adaptiveOn) {
+        try {
+          const tone = applyAdaptiveTone(pcm, { role, genre: opts.genre ?? null });
+          toneNotes = tone.notes;
+          adaptivePresenceDeltaDb = tone.presenceDeltaDb;
+        } catch {
+          toneNotes = ["adaptive_tone_failed"];
+        }
+      }
       // De-esser by default on sibilance-prone roles (moderate, ~4-4.5 dB max on lead).
       // Skipped when the artist already set Console de-ess on this track.
       let deessNote: string | null = null;
-      if (
-        !policy.skipDeess &&
-        (role === "lead" ||
-          role === "double" ||
-          role === "adlib" ||
-          role === "intro" ||
-          role === "outro") &&
-        !((Number(tf.deEss) || 0) > 0.05)
-      ) {
+      const runDeess = (amount: number, tag: string) => {
+        if (
+          policy.skipDeess ||
+          !(
+            role === "lead" ||
+            role === "double" ||
+            role === "adlib" ||
+            role === "intro" ||
+            role === "outro"
+          ) ||
+          (Number(tf.deEss) || 0) > 0.05
+        ) {
+          return;
+        }
         try {
-          const de = smartDeess({ pcm, role, amount: 0.38 });
+          const de = smartDeess({ pcm, role, amount });
           if (de.qc.applied) {
             pcm.left = de.pcm.left;
             pcm.right = de.pcm.right;
-            deessNote = `deess_applied:max_duck=${de.qc.maxDuck.toFixed(2)}`;
-          } else {
+            const note = `${tag}:max_duck=${de.qc.maxDuck.toFixed(2)}`;
+            deessNote = deessNote ? `${deessNote},${note}` : note;
+          } else if (!deessNote) {
             deessNote = `deess_skipped:${de.qc.skippedReason || "not_needed"}`;
           }
         } catch {
-          deessNote = "deess_failed";
+          if (!deessNote) deessNote = "deess_failed";
         }
-      }
-      if (!deessNote && role === "unknown") deessNote = "deess_off:unknown_purpose";
-      // Vibe chip → lead tone (presence / air / mud). Skipped when Console EQ replaces it.
-      // AP_TONE_V2: presence factor ×0.25 (was ×0.45).
-      if (role === "lead" && vibeDeltas && !policy.skipVibeEq) {
+      };
+      const applyVibeTone = () => {
+        // Vibe chip → lead tone (presence / air / mud). Skipped when Console EQ replaces it.
+        // AP_TONE_V2: presence factor ×0.25 (was ×0.45).
+        if (role !== "lead" || !vibeDeltas || policy.skipVibeEq) return;
+        let presenceDb = vibeDeltas.leadPresenceBoostDb * (toneV2Enabled() ? 0.25 : 0.45);
+        let airDb = vibeDeltas.leadAirShelfDb * 0.5;
+        if (adaptiveOn) {
+          // Stack guard: role EQ already spent ~+1.2 dB presence / +1.2 dB air
+          // on the lead; reserve ~0.8 / ~1.1 dB for chorus ride + master.
+          const preset = genreTonePreset(opts.genre ?? null, role);
+          const rolePresenceDb = toneV2Enabled() ? 1.2 : 2.2;
+          presenceDb = boundedBoostDb({
+            requestedDb: presenceDb,
+            alreadyDb: rolePresenceDb + adaptivePresenceDeltaDb,
+            reserveDb: 0.8,
+            budgetDb: preset.presenceBudgetDb,
+          });
+          airDb = boundedBoostDb({
+            requestedDb: airDb,
+            alreadyDb: 1.2,
+            reserveDb: 1.1,
+            budgetDb: preset.airBudgetDb,
+          });
+          toneNotes = [
+            ...toneNotes,
+            `vibe_bounded:presence=+${presenceDb.toFixed(2)}db air=+${airDb.toFixed(2)}db budget=${preset.presenceBudgetDb.toFixed(1)}/${preset.airBudgetDb.toFixed(1)}db`,
+          ];
+        }
         applyEqStereo(pcm, [
           { type: "peak", freq: 280, gainDb: vibeDeltas.leadMudCutDb * 0.5, q: 0.85 },
-          {
-            type: "peak",
-            freq: 3200,
-            gainDb: vibeDeltas.leadPresenceBoostDb * (toneV2Enabled() ? 0.25 : 0.45),
-            q: 1.0,
-          },
-          { type: "highshelf", freq: 11000, gainDb: vibeDeltas.leadAirShelfDb * 0.5, q: 0.7 },
+          { type: "peak", freq: 3200, gainDb: presenceDb, q: 1.0 },
+          { type: "highshelf", freq: 11000, gainDb: airDb, q: 0.7 },
         ]);
+      };
+      if (adaptiveOn) {
+        applyVibeTone();
+        runDeess(0.38, "deess_applied_after_boosts");
+      } else {
+        runDeess(0.38, "deess_applied");
+        applyVibeTone();
       }
+      if (!deessNote && role === "unknown") deessNote = "deess_off:unknown_purpose";
 
       levelMatchToBeat(pcm, beatRms, role);
       const fader = roleGainLinear(role);
@@ -1208,6 +1265,13 @@ export async function runFastArrangement(opts: {
         }
       }
 
+      // Final de-ess check: Console eqHigh/air and the chorus section ride
+      // boost presence/air after the main de-esser. A light second pass
+      // (self-gating on low sibilance, band-only duck) catches re-lifted
+      // sibilance without dulling a healthy take. User Console de-ess and
+      // Keep-my-sound are respected inside runDeess/policy.
+      if (adaptiveOn) runDeess(0.2, "deess_final_check");
+
       // 5 ms edge micro-fades: Produce summed layers with hard splices (click
       // when a take starts/ends mid-waveform); Console preview fades, final didn't.
       {
@@ -1255,6 +1319,7 @@ export async function runFastArrangement(opts: {
         sectionRide: sectionRideNotes.slice(0, 6),
         pitch: pitchNotes,
         deess: deessNote,
+        tone: toneNotes.length ? toneNotes.slice(0, 8) : null,
         dynamics: dynNote,
         rideRangeDb,
         spaceMode: layerSends ? "bus" : "legacy",
