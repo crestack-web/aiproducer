@@ -24,12 +24,10 @@ import {
   LongTakePrompt,
   RelabelTakePicker,
   RelabelToast,
-  RelabelTracksSheet,
   relabelConfirmation,
   relabelRoleName,
   relabelTake,
   type RelabelChoice,
-  type RelabelTrackRow,
 } from "@/components/console/relabel-take";
 import { ApLoader } from "@/components/loading-states";
 /** Pre-decode the beat AudioBuffer when the Console page loads, so it's ready for immediate playback and avoids the "scratch" glitch on desktop. */
@@ -101,56 +99,6 @@ type TaskRow = {
   song_sections?: { label?: string | null; type?: string | null } | null;
 };
 
-/**
- * True while any Console modal (mixer, take picker, FX editor, handoff, …) is on screen.
- * Every modal in this app renders with role="dialog" + aria-modal="true", so a DOM scan
- * is enough — the floating "Takes" tab must never sit on top of one.
- */
-function useModalOpen(): boolean {
-  const [open, setOpen] = useState(false);
-  useEffect(() => {
-    let raf = 0;
-    const read = () => {
-      raf = 0;
-      let found = false;
-      const nodes = document.querySelectorAll('[role="dialog"], [aria-modal="true"]');
-      for (const node of Array.from(nodes)) {
-        const el = node as HTMLElement;
-        if (el.closest("template")) continue;
-        const r = el.getBoundingClientRect();
-        if (r.width <= 0 || r.height <= 0) continue;
-        // Must actually be on screen: a dialog parked off-viewport is not open.
-        if (r.bottom <= 0 || r.right <= 0) continue;
-        if (r.top >= window.innerHeight || r.left >= window.innerWidth) continue;
-        found = true;
-        break;
-      }
-      setOpen((prev) => (prev === found ? prev : found));
-    };
-    const schedule = () => {
-      if (raf) return;
-      raf = requestAnimationFrame(read);
-    };
-    read();
-    const mo = new MutationObserver(schedule);
-    mo.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["style", "class", "hidden", "aria-hidden"],
-    });
-    window.addEventListener("resize", schedule);
-    window.addEventListener("scroll", schedule, true);
-    return () => {
-      if (raf) cancelAnimationFrame(raf);
-      mo.disconnect();
-      window.removeEventListener("resize", schedule);
-      window.removeEventListener("scroll", schedule, true);
-    };
-  }, []);
-  return open;
-}
-
 export default function ConsolePage({ projectId }: { projectId: string }) {
   const router = useRouter();
   const [loading, setLoading] = useState(true);
@@ -172,9 +120,6 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
   const prevRecordingByTaskRef = useRef<Map<string, string | null> | null>(null);
   const dismissedLongTakeRef = useRef<Set<string>>(new Set());
   const produceConfirmedAtRef = useRef<number>(0);
-  const [takesSheetOpen, setTakesSheetOpen] = useState(false);
-  /** A Console modal is open: the floating Takes tab must not float over it. */
-  const modalOpen = useModalOpen();
   const [relabelTaskId, setRelabelTaskId] = useState<string | null>(null);
   const [relabelBusy, setRelabelBusy] = useState(false);
   const [relabelError, setRelabelError] = useState<string | null>(null);
@@ -399,6 +344,13 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
                 Number((meta as { media_offset_ms?: number }).media_offset_ms) || 0
               ),
               lyric: tk.instruction || null,
+              purposeSection:
+                (typeof meta.section_label === "string" && meta.section_label.trim()
+                  ? meta.section_label.trim()
+                  : null) ||
+                (String(tk.song_sections?.label || "").trim() || null),
+              vocalScope: typeof meta.vocal_scope === "string" ? meta.vocal_scope : null,
+              purposeConfirmed: meta.role_user_set === true,
               trackFx: tfRaw
                 ? ({
                     ...DEFAULT_TRACK_FX,
@@ -556,6 +508,10 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
                   role: choice.type,
                   sectionLabel:
                     choice.vocalScope === "full_song" ? "Full song" : choice.sectionLabel || l.sectionLabel,
+                  purposeSection:
+                    choice.vocalScope === "full_song" ? null : choice.sectionLabel || l.purposeSection,
+                  vocalScope: choice.vocalScope || l.vocalScope,
+                  purposeConfirmed: true,
                 }
               : l
           )
@@ -585,18 +541,6 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
 
   const clearRelabelToast = useCallback(() => setRelabelToast(null), []);
 
-  const relabelRows: RelabelTrackRow[] = useMemo(
-    () =>
-      takeInfos.map((i) => ({
-        id: i.taskId,
-        label: i.label,
-        description:
-          i.vocalScope === "full_song"
-            ? `Full song - ${relabelRoleName(i.type)}`
-            : `${i.sectionLabel ? `${i.sectionLabel} - ` : ""}${relabelRoleName(i.type)}`,
-      })),
-    [takeInfos]
-  );
   const sectionNames = useMemo(() => sections.map((s) => String(s.label || "")), [sections]);
   const relabelTarget = relabelTaskId ? takeInfos.find((i) => i.taskId === relabelTaskId) || null : null;
 
@@ -685,52 +629,15 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
       libraryHref="/app"
       onClose={() => router.push(`/app/studio/${projectId}`)}
       onLayersChanged={() => void load({ soft: true })}
+      onRelabelTrack={(taskId) => {
+        setRelabelError(null);
+        setRelabelTaskId(taskId);
+      }}
       onOpenTweak={() => void load({ soft: true })}
       tweaksEnabled={Boolean(beatUrl) || layers.some((l) => Boolean(l.audioUrl))}
       tweaksGateMessage={
         "Add a beat or record a take to start directing AP"
       }
-    />
-    {!modalOpen ? (
-    <>
-    <button
-      type="button"
-      onClick={() => setTakesSheetOpen(true)}
-      aria-label="What is this take?"
-      title="What is this take?"
-      style={{
-        position: "fixed",
-        left: 0,
-        top: "50%",
-        transform: "translateY(-50%)",
-        zIndex: 2147482700,
-        padding: "10px 8px",
-        minHeight: 44,
-        border: "1px solid rgba(255,255,255,0.12)",
-        borderLeft: "none",
-        borderRadius: "0 10px 10px 0",
-        background: "rgba(22,20,28,0.92)",
-        color: "#F4F1EC",
-        fontSize: 11,
-        fontWeight: 700,
-        fontFamily: "system-ui, sans-serif",
-        cursor: "pointer",
-        writingMode: "vertical-rl",
-      }}
-    >
-      Takes
-    </button>
-    </>
-    ) : null}
-    <RelabelTracksSheet
-      open={takesSheetOpen}
-      tracks={relabelRows}
-      onPick={(id) => {
-        setTakesSheetOpen(false);
-        setRelabelError(null);
-        setRelabelTaskId(id);
-      }}
-      onClose={() => setTakesSheetOpen(false)}
     />
     <RelabelTakePicker
       open={Boolean(relabelTarget)}
@@ -764,7 +671,7 @@ export default function ConsolePage({ projectId }: { projectId: string }) {
         dismissedLongTakeRef.current.add(lt.recordingId);
         void applyRelabel(lt.taskId, { type: "lead", vocalScope: "full_song", sectionLabel: null }).then((ok) => {
           setLongTake(null);
-          if (!ok) setRelabelToast("Could not save. Use Takes > What is this take? to try again.");
+          if (!ok) setRelabelToast("Could not save. Open Takes on the track, then “What is this take?”, to try again.");
         });
       }}
       onNo={() => {

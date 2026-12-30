@@ -2,8 +2,108 @@ import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { resolveProjectAccess } from "@/lib/sessions/project-access";
 import { createServiceClient } from "@/lib/supabase/service";
+import {
+  validateDirection,
+  type ProductionDirection,
+} from "@/lib/ap-engine/direction";
 
 type Ctx = { params: Promise<{ id: string }> };
+
+const DIRECTION_NUMERIC_GROUPS: Record<string, string[]> = {
+  vocal: ["leadPresence", "intimacy", "brightness", "warmth", "density", "aggression"],
+  layers: ["doubles", "harmonies", "adlibs", "backgrounds"],
+  space: ["dryness", "width", "ambience", "delay", "reverb"],
+  arrangement: [
+    "verseEnergy",
+    "chorusEnergy",
+    "bridgeEnergy",
+    "introAtmosphere",
+    "outroAtmosphere",
+  ],
+  beatIntegration: ["vocalForwardness", "beatRespect", "masking", "ducking"],
+  dynamics: ["vocalDynamics", "punch", "softness"],
+  character: ["intimate", "polished", "raw", "atmospheric", "energetic"],
+};
+
+function numericGroup(
+  raw: unknown,
+  keys: string[]
+): Record<string, number> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const src = raw as Record<string, unknown>;
+  const out: Record<string, number> = {};
+  for (const k of keys) {
+    if (typeof src[k] === "number" && Number.isFinite(src[k])) out[k] = src[k];
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function numericRecord(
+  raw: unknown,
+  keys: string[]
+): Record<string, Record<string, number>> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, Record<string, number>> = {};
+  for (const [name, value] of Object.entries(raw as Record<string, unknown>).slice(0, 32)) {
+    const group = numericGroup(value, keys);
+    if (group) out[name.slice(0, 64)] = group;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function stringList(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out = raw
+    .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+    .slice(0, 32)
+    .map((v) => v.slice(0, 64));
+  return out.length ? out : undefined;
+}
+
+/**
+ * Allowlist a client-supplied production_direction before it is stored.
+ * The raw object used to be persisted verbatim, so unknown keys (or wildly
+ * out-of-range biases) rode along into metadata and into the produce DSP.
+ * Strip everything outside ProductionDirection, then clamp via
+ * validateDirection.
+ */
+function sanitizeProductionDirection(
+  raw: Record<string, unknown>
+): ProductionDirection {
+  const out: Record<string, unknown> = {};
+  for (const [group, keys] of Object.entries(DIRECTION_NUMERIC_GROUPS)) {
+    const value = numericGroup(raw[group], keys);
+    if (value) out[group] = value;
+  }
+  const sections = numericRecord(raw.sections, ["energy", "width", "space", "intimacy"]);
+  if (sections) out.sections = sections;
+  const roles = numericRecord(raw.roles, ["presence", "width", "space"]);
+  if (roles) out.roles = roles;
+  if (raw.references && typeof raw.references === "object" && !Array.isArray(raw.references)) {
+    const refs = raw.references as Record<string, unknown>;
+    const references: Record<string, string> = {};
+    if (typeof refs.genre === "string") references.genre = refs.genre.slice(0, 80);
+    if (typeof refs.mood === "string") references.mood = refs.mood.slice(0, 80);
+    if (Object.keys(references).length) out.references = references;
+  }
+  if (typeof raw.vibe === "string") out.vibe = raw.vibe.slice(0, 64);
+  if (raw.scope && typeof raw.scope === "object" && !Array.isArray(raw.scope)) {
+    const scopeRaw = raw.scope as Record<string, unknown>;
+    const scope: Record<string, string[]> = {};
+    const scopeSections = stringList(scopeRaw.sections);
+    const scopeRoles = stringList(scopeRaw.roles);
+    if (scopeSections) scope.sections = scopeSections;
+    if (scopeRoles) scope.roles = scopeRoles;
+    if (Object.keys(scope).length) out.scope = scope;
+  }
+  if (typeof raw.confidence === "number" && Number.isFinite(raw.confidence)) {
+    out.confidence = raw.confidence;
+  }
+  if (typeof raw.sourcePrompt === "string") out.sourcePrompt = raw.sourcePrompt.slice(0, 500);
+  if (typeof raw.plainSummary === "string") out.plainSummary = raw.plainSummary.slice(0, 500);
+  out.updatedAt = new Date().toISOString();
+  return validateDirection(out as ProductionDirection);
+}
 
 const ALLOWED_STATUS = new Set([
   "draft",
@@ -124,7 +224,11 @@ export async function PATCH(req: Request, ctx: Ctx) {
       ...prev,
       ...clientMeta,
       ...(hasProductionDirection
-        ? { production_direction: body.production_direction }
+        ? {
+            production_direction: sanitizeProductionDirection(
+              body.production_direction as Record<string, unknown>
+            ),
+          }
         : {}),
     };
   }

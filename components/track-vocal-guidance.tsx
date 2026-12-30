@@ -87,7 +87,7 @@ export function ExampleVocalPlayer({ url, part, onExpired }: {
   }
   return (
     <div className="ap-example-player" role="group" aria-label={label} onContextMenu={(event) => event.preventDefault()}>
-      <audio ref={audio} src={url} preload="metadata" controlsList="nodownload noremoteplayback" disableRemotePlayback
+      <audio ref={audio} src={url} preload="metadata" controlsList="nodownload noremoteplayback"
         onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
         onTimeUpdate={() => setTime(audio.current?.currentTime || 0)}
         onLoadedMetadata={() => { const value = audio.current?.duration; setDuration(value && Number.isFinite(value) ? value : 0); }}

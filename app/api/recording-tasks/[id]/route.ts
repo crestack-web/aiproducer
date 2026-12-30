@@ -4,6 +4,7 @@ import { requireUser } from "@/lib/auth";
 import { resolveProjectAccess } from "@/lib/sessions/project-access";
 import { createServiceClient } from "@/lib/supabase/server";
 import { canConsoleTouch, isBoothOwned, normalizeEditMode, taskPlanSource } from "@/lib/edit-ownership";
+import { syncedRelabelMetadata } from "@/lib/ap-engine/roles";
 import {
   clipRecordingIds,
   filterOwnedClipRecordingIds,
@@ -71,6 +72,7 @@ const RELABEL_TASK_TYPES = [
   "high_harmony",
   "low_harmony",
   "background",
+  "choir",
   "call_response",
   "adlib",
   "hum",
@@ -91,6 +93,7 @@ const RELABEL_ROLE_NAMES: Record<string, string> = {
   high_harmony: "Harmony",
   low_harmony: "Low harmony",
   background: "Background",
+  choir: "Choir",
   call_response: "Call & response",
   adlib: "Adlib",
   hum: "Hum",
@@ -421,7 +424,10 @@ export async function PATCH(req: Request, ctx: Ctx) {
     patch.metadata = prevMeta;
   }
 
-  // Relabel ("What is this take?"): type column + section_label / vocal_scope / role_user_set.
+  // Relabel ("What is this take?"): type column + section_label / vocal_scope / role_user_set,
+  // plus every derived metadata field (production_type, layer_role, vocal_part,
+  // parent_section_label, category, depends_on_lead) so no stale role survives.
+  // Audio placement is never moved by a relabel.
   if (hasRelabelFields) {
     const nextType =
       parsed.data.type ?? (typeof task.type === "string" && task.type ? task.type.toLowerCase() : "lead");
@@ -434,6 +440,37 @@ export async function PATCH(req: Request, ctx: Ctx) {
       }
     }
     if (parsed.data.vocal_scope !== undefined) prevMeta.vocal_scope = parsed.data.vocal_scope;
+    const nextScope =
+      parsed.data.vocal_scope ??
+      (typeof prevMeta.vocal_scope === "string" ? prevMeta.vocal_scope : undefined);
+    // Full-song takes have no section: clear the stale label (placement untouched).
+    if (nextScope === "full_song") delete prevMeta.section_label;
+    const sync = syncedRelabelMetadata(
+      nextType,
+      typeof prevMeta.section_label === "string" ? prevMeta.section_label : null,
+      nextScope
+    );
+    prevMeta.production_type = sync.production_type;
+    prevMeta.layer_role = sync.layer_role;
+    prevMeta.vocal_part = sync.vocal_part;
+    if (sync.parent_section_label === null) {
+      delete prevMeta.parent_section_label;
+      delete prevMeta.parent_section_type;
+    } else {
+      if (prevMeta.parent_section_label !== sync.parent_section_label) {
+        delete prevMeta.parent_section_type;
+      }
+      prevMeta.parent_section_label = sync.parent_section_label;
+    }
+    prevMeta.category = sync.category;
+    prevMeta.depends_on_lead = sync.depends_on_lead;
+    if ("console_plan_role" in prevMeta) {
+      if (nextType === "lead" || nextType === "double" || nextType === "adlib") {
+        prevMeta.console_plan_role = nextType;
+      } else {
+        delete prevMeta.console_plan_role;
+      }
+    }
     prevMeta.role_user_set = true;
     prevMeta.role_user_set_at = new Date().toISOString();
     patch.metadata = prevMeta;

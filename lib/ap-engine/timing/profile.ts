@@ -91,5 +91,6 @@ export function maxShiftForRole(limits: TimingLimits, role: VocalRole): number {
   if (role === "double") return limits.maxDoubleShiftMs;
   if (role.startsWith("harmony") || role === "background") return limits.maxHarmonyShiftMs;
   if (role === "adlib") return limits.maxAdlibShiftMs;
+  if (role === "unknown") return 0; // unknown purpose: never shifted
   return limits.maxLeadShiftMs;
 }

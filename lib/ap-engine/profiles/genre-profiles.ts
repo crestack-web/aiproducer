@@ -42,6 +42,8 @@ function baseRoles(overrides: Partial<Record<VocalRole, Partial<RoleTreatment>>>
     background: def("background", { gainDbOffset: -9, width: 0.65, reverb: 0.28, delay: 0.08, compressionRatioBoost: 0.6, highPassHzOffset: 50, presenceDb: 0.3, warmthDb: 0.5 }),
     intro: def("intro", { gainDbOffset: -3, width: 0.35, reverb: 0.3, delay: 0.12, compressionRatioBoost: -0.2, highPassHzOffset: 20, presenceDb: 1, warmthDb: 0.8 }),
     outro: def("outro", { gainDbOffset: -2, width: 0.45, reverb: 0.32, delay: 0.15, compressionRatioBoost: -0.2, highPassHzOffset: 15, presenceDb: 1, warmthDb: 1 }),
+    // Unknown purpose: ~double level, gentle everything (see roles.ts).
+    unknown: def("unknown", { gainDbOffset: -4.5, width: 0.18, reverb: 0.12, delay: 0.04, compressionRatioBoost: 0.2, highPassHzOffset: 0, presenceDb: 0.6, warmthDb: 0.3 }),
   };
 }
 

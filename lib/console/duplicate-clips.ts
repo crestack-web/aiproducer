@@ -19,12 +19,20 @@ export type DuplicateClipOutput = {
   offset_ms?: number;
 };
 
-/** Metadata keys that describe a track's own clip layout / take state and must not be copied. */
+/**
+ * Metadata keys that describe a track's own clip layout / take state and must not be copied.
+ * role_user_set / vocal_scope are stripped too: the duplicate keeps the source
+ * type as a hint, but the user never chose a purpose for the copy — it must
+ * not inherit a locked role or a full-song scope it may not deserve.
+ */
 export const DUPLICATE_STRIP_META_KEYS = [
   "console_clips",
   "console_clips_history",
   "media_offset_ms",
   "takes_cleared",
+  "role_user_set",
+  "role_user_set_at",
+  "vocal_scope",
 ] as const;
 
 /** Shallow copy of task metadata without per-track clip / take state. */

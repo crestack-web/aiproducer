@@ -54,6 +54,8 @@ function roleStrengthMul(role: VocalRole): number {
     case "intro":
     case "outro":
       return 0.4;
+    case "unknown":
+      return 0; // unknown purpose: no pitch polish
     default:
       return 1;
   }
@@ -80,6 +82,8 @@ function roleTiming(role: VocalRole): number {
       return 0; // never grid-lock stacks
     case "adlib":
       return 0.1;
+    case "unknown":
+      return 0; // unknown purpose: no timing shift
     default:
       return 0.05;
   }
