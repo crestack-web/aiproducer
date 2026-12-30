@@ -1885,23 +1885,36 @@ html[data-theme="light"] .chip{
     .motion-frame{max-width:100%}
   }
 
+  /* Footer banner follows the page content column (.wrap: 1120/1240/1320)
+     instead of stretching full-bleed: the 1400px source upscaled and
+     centre-cropped badly on desktop. Fixed aspect via height clamp +
+     focal point keeps face, phone and logo mark in frame at every width. */
   .footer-banner{
-    width:100%;
-    margin:48px 0 0;
+    width:min(1120px,calc(100% - 40px));
+    margin:48px auto 0;
     padding:0;
     line-height:0;
     overflow:hidden;
     background:#0a0a0a;
+    border-radius:28px;
   }
   .footer-banner-img{
     width:100%;
-    height:auto;
+    height:clamp(240px,44vw,420px);
     display:block;
     object-fit:cover;
-    max-height:min(42vh,420px);
+    object-position:center 38%;
   }
   @media (min-width:900px){
-    .footer-banner-img{max-height:min(48vh,520px)}
+    .footer-banner{width:min(1240px,calc(100% - 80px))}
+    .footer-banner-img{height:clamp(360px,42vw,520px)}
+  }
+  @media (min-width:1400px){
+    .footer-banner{width:min(1320px,calc(100% - 80px))}
+  }
+  @media (max-width:720px){
+    .footer-banner{width:calc(100% - 32px);border-radius:20px;margin-top:40px}
+    .footer-banner-img{height:clamp(200px,62vw,300px);object-position:58% 38%}
   }
 
   /* Conversion pass: clearer outcomes, lower-risk decisions and consistent next steps */
