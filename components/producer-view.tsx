@@ -8730,7 +8730,7 @@ export function ProducerView({
   const brass = C.brass || "#C17A12";
 
   // Expanded rail must fit labels + M/S/FX without shrinking text (overflow, not scale)
-  const sidebarW = sidebarCollapsed ? (isNarrow ? 44 : 56) : isNarrow ? 168 : 200;
+  const sidebarW = sidebarCollapsed ? (isNarrow ? 48 : 60) : isNarrow ? 184 : 236;
   const toggleSidebar = () => {
     setSidebarCollapsed((c) => {
       const next = !c;
@@ -10253,6 +10253,8 @@ export function ProducerView({
         <div
           ref={headerScrollRef}
           onScroll={onHeaderScroll}
+          className={`ap-side-panel${sidebarCollapsed ? " is-collapsed" : ""}${isNarrow ? " is-narrow" : ""}`}
+          aria-label="Tracks panel"
           style={{
             width: sidebarW,
             minWidth: sidebarW,
@@ -10270,6 +10272,7 @@ export function ProducerView({
         >
           <div
             data-console-ruler=""
+            className="ap-side-panel-head"
             style={{
               position: "sticky",
               top: 0,
@@ -10291,6 +10294,8 @@ export function ProducerView({
             {/* Collapse always first + flexShrink 0 so it never clips behind badges */}
             <button
               type="button"
+              className="ap-side-collapse"
+              aria-expanded={!sidebarCollapsed}
               onClick={toggleSidebar}
               style={{
                 background: sidebarCollapsed ? "rgba(255,255,255,0.06)" : "rgba(193,122,18,0.12)",
@@ -10420,6 +10425,7 @@ export function ProducerView({
             return (
               <div
                 key={`h-${tr.id}`}
+                className={`ap-track-card${selectedTrackId === tr.id ? " is-selected" : ""}${armedTrackId === tr.id ? " is-armed" : ""}${isExpanded ? " is-expanded" : ""}${isMuted ? " is-muted" : ""}`}
                 onContextMenu={(e) => openTrackContextMenu(e, tr.id)}
                 style={{
                   position: "relative",
@@ -10529,6 +10535,7 @@ export function ProducerView({
                       setSelectedTrackId(tr.id);
                       if (tr.kind === "vocal") { setArmedTrackId(tr.id); noteGuidanceTrackClick(tr.id); }
                     }}
+                    className="ap-track-name"
                     onDoubleClick={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
