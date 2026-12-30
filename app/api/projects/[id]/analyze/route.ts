@@ -7,8 +7,9 @@ import { listenToBeat } from "@/lib/beat-listen";
 import { planProduction, toDbTaskType } from "@/lib/production-planner";
 import {
   enhanceBlueprintWithMistral,
-  isMistralConfigured,
+  isApModelConfigured,
 } from "@/lib/ai/mistral-producer";
+import { apModelInfo } from "@/lib/providers/ap-model";
 import { timeRangeToBarRange, parseTimeSignature } from "@/lib/audio/timing";
 
 export const maxDuration = 60;
@@ -137,7 +138,7 @@ export async function POST(_req: Request, ctx: Ctx) {
   await supabase.from("projects").update({ status: "analyzing" }).eq("id", projectId);
 
   try {
-    const canRun = isDevMode() || isMistralConfigured();
+    const canRun = isDevMode() || isApModelConfigured();
     if (!canRun) {
       await supabase
         .from("jobs")
@@ -145,7 +146,7 @@ export async function POST(_req: Request, ctx: Ctx) {
           status: "queued",
           stage: "queued",
           error:
-            "Set DEV_MODE=true or MISTRAL_API_KEY so AP can build a plan.",
+            "Set DEV_MODE=true or OPENROUTER_API_KEY/MISTRAL_API_KEY so AP can build a plan.",
         })
         .eq("id", analyzeJob.id);
 
@@ -154,9 +155,9 @@ export async function POST(_req: Request, ctx: Ctx) {
       return NextResponse.json(
         {
           error:
-            "Configure MISTRAL_API_KEY (preferred) or DEV_MODE=true for deterministic plans.",
+            "Configure OPENROUTER_API_KEY (preferred) or MISTRAL_API_KEY, or DEV_MODE=true for deterministic plans.",
           message:
-            "Configure MISTRAL_API_KEY (preferred) or DEV_MODE=true for deterministic plans.",
+            "Configure OPENROUTER_API_KEY (preferred) or MISTRAL_API_KEY, or DEV_MODE=true for deterministic plans.",
           job_id: analyzeJob.id,
         },
         { status: 503 }
@@ -182,7 +183,7 @@ export async function POST(_req: Request, ctx: Ctx) {
       key: beat.key ?? "A minor",
       source: hasAudioMeasure
         ? "audio_analysis"
-        : isMistralConfigured()
+        : isApModelConfigured()
           ? "mistral_producer"
           : "dev_mock",
     };
@@ -335,7 +336,7 @@ export async function POST(_req: Request, ctx: Ctx) {
     let production = planProduction(plannerInput);
     production.notes.unshift(...songForm.notes);
 
-    if (isMistralConfigured()) {
+    if (isApModelConfigured()) {
       await supabase
         .from("jobs")
         .update({ progress: 85, stage: "mistral_producer" })
@@ -485,12 +486,7 @@ export async function POST(_req: Request, ctx: Ctx) {
       sections: insertedSections,
       tasks: insertedTasks,
       project_status: "blueprint_ready",
-      ai: {
-        provider: isMistralConfigured() ? "mistral" : "deterministic",
-        model: isMistralConfigured()
-          ? process.env.MISTRAL_MODEL || "mistral-small-latest"
-          : null,
-      },
+      ai: apModelInfo("plan"),
       dev_mode: isDevMode(),
       jobs: { analyze: analyzeJob.id, blueprint: bpJob.id },
     });

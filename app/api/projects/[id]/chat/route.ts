@@ -8,7 +8,7 @@ import {
   getBeatGenQuota,
   BEAT_CREDIT_COST,
 } from "@/lib/music-generation/beat-quota-core";
-import { isMistralConfigured, mistralChat } from "@/lib/providers/mistral";
+import { apChat, isApModelConfigured } from "@/lib/providers/ap-model";
 import {
   mergeProductionDirection,
   validateDirection,
@@ -471,9 +471,9 @@ async function resolvePlan(
   }
   if ("plan" in routed && routed.plan) return routed.plan;
 
-  if (!isMistralConfigured()) return resolveFallback(message, ctx);
+  if (!isApModelConfigured()) return resolveFallback(message, ctx);
   try {
-    const raw = await mistralChat(
+    const { text: raw } = await apChat(
       [
         { role: "system", content: buildChatSystemPrompt(ctx) },
         {
@@ -481,7 +481,7 @@ async function resolvePlan(
           content: buildChatUserPrompt(message, history, ctx, lastTarget),
         },
       ],
-      { temperature: 0.4, maxTokens: 1200, responseFormat: "json_object" }
+      { tier: "chat", temperature: 0.4, maxTokens: 1200, responseFormat: "json_object" }
     );
     return parseModelPlan(raw, ctx) || resolveFallback(message, ctx);
   } catch (e) {

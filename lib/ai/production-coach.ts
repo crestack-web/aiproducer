@@ -3,7 +3,7 @@
  * Receives structured AudioAnalysis + production coverage state.
  */
 
-import { mistralChat, isMistralConfigured } from "@/lib/providers/mistral";
+import { apChat, isApModelConfigured } from "@/lib/providers/ap-model";
 import type { AudioAnalysis, ProducerRecommendation, ProducerAction } from "@/lib/audio/analysis-types";
 
 export type SectionCoverage = {
@@ -129,10 +129,10 @@ function heuristicCoach(input: CoachInput): ProducerRecommendation {
 
 export async function recommendNextAction(input: CoachInput): Promise<ProducerRecommendation> {
   const fallback = heuristicCoach(input);
-  if (!isMistralConfigured()) return fallback;
+  if (!isApModelConfigured()) return fallback;
 
   try {
-    const raw = await mistralChat(
+    const { text: raw } = await apChat(
       [
         { role: "system", content: SYSTEM },
         {
@@ -151,7 +151,7 @@ Return JSON:
 { "action": "KEEP|RETAKE|TRIM|ADD_DOUBLE|ADD_HARMONY|ADD_BACKGROUND|ADD_ADLIB|NEEDS_REVIEW", "message": string, "targetSectionLabel": string|null, "targetRole": string|null, "confidence": number }`,
         },
       ],
-      { temperature: 0.25, maxTokens: 500, responseFormat: "json_object" }
+      { tier: "light", temperature: 0.25, maxTokens: 500, responseFormat: "json_object" }
     );
 
     const text = raw.trim();

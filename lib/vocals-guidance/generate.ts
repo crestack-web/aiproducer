@@ -8,8 +8,7 @@
  * layers) first, then an explicitly configured OpenRouter text model
  * (VOCALS_GUIDANCE_MODEL), else static guidance.
  */
-import { isMistralConfigured, mistralChat } from "@/lib/providers/mistral";
-import { hasOpenRouterKey } from "../music-generation/lyria-provider";
+import { apChat, isApModelConfigured } from "@/lib/providers/ap-model";
 import {
   buildVocalsGuidancePrompt,
   parseVocalsGuidance,
@@ -18,7 +17,6 @@ import {
   type VocalGuidancePart,
   type VocalsGuidanceContext,
 } from "./prompt";
-import { callOpenRouterText } from "./openrouter-text";
 
 export type VocalsGuidanceResult = {
   parts: Record<VocalGuidancePart, PartGuidance>;
@@ -31,31 +29,19 @@ export async function generateVocalsGuidance(
 ): Promise<VocalsGuidanceResult> {
   const prompt = buildVocalsGuidancePrompt(ctx);
 
-  if (isMistralConfigured()) {
+  if (isApModelConfigured()) {
     try {
-      const raw = await mistralChat([{ role: "user", content: prompt }], {
+      const { text: raw } = await apChat([{ role: "user", content: prompt }], {
+        tier: "light",
         temperature: 0.2,
         maxTokens: 1500,
         responseFormat: "json_object",
+        modelOverride: process.env.VOCALS_GUIDANCE_MODEL?.trim() || undefined,
       });
       const parsed = parseVocalsGuidance(raw);
       if (parsed) return { parts: parsed, source: "model" };
     } catch (e) {
-      console.warn("[vocals-guidance] Mistral call failed; trying fallback", e);
-    }
-  }
-
-  const openRouterModel = process.env.VOCALS_GUIDANCE_MODEL?.trim();
-  if (openRouterModel && hasOpenRouterKey()) {
-    try {
-      const raw = await callOpenRouterText({
-        model: openRouterModel,
-        messages: [{ role: "user", content: prompt }],
-      });
-      const parsed = parseVocalsGuidance(raw);
-      if (parsed) return { parts: parsed, source: "model" };
-    } catch (e) {
-      console.warn("[vocals-guidance] OpenRouter call failed; using static guidance", e);
+      console.warn("[vocals-guidance] model call failed; using static guidance", e);
     }
   }
 

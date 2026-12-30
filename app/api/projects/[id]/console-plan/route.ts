@@ -5,7 +5,7 @@ import { generateSongBlueprint } from "@/lib/blueprint";
 import { listenToBeat } from "@/lib/beat-listen";
 import { MIN_SECTION_MS } from "@/lib/song-form";
 import { planProduction, toDbTaskType } from "@/lib/production-planner";
-import { enhanceBlueprintWithMistral, isMistralConfigured } from "@/lib/ai/mistral-producer";
+import { enhanceBlueprintWithMistral, isApModelConfigured } from "@/lib/ai/mistral-producer";
 import { compactConsolePlan, type ConsolePlanSection, type ConsolePlanSourceTask } from "@/lib/console-plan-compact";
 
 export const maxDuration = 60;
@@ -263,7 +263,7 @@ export async function POST(req: Request, ctx: Ctx) {
       })),
     };
     let production = planProduction(plannerInput);
-    if (isMistralConfigured()) {
+    if (isApModelConfigured()) {
       try {
         production = await enhanceBlueprintWithMistral(production, plannerInput);
       } catch {

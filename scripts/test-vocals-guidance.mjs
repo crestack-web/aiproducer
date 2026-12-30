@@ -51,8 +51,8 @@ assert(prompt.includes("if (!raw || typeof raw !== \"string\") return null;"), "
 // The model is asked for JSON with what/steps/example per part.
 assert(prompt.includes('"what"') && prompt.includes('"steps"') && prompt.includes('"example"'), "prompt asks for what/steps/example");
 
-// Generator: TEXT model (Mistral), never the Lyria music model.
-assert(generate.includes("mistralChat"), "generator uses Mistral text chat");
+// Generator: TEXT model via AP model layer (OpenRouter light, Mistral fallback), never Lyria.
+assert(generate.includes("apChat"), "generator uses AP text model layer");
 assert(!generate.includes("lyriaModel()"), "generator does not call the Lyria music model");
 assert(generate.includes("const parsed = parseVocalsGuidance(raw);"), "generator parses the model reply");
 assert(generate.includes("if (parsed) return"), "generator uses parsed guidance");
