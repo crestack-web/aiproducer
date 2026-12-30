@@ -22,6 +22,13 @@ import type {
 } from "./types";
 import { MusicGenerationError, publicErrorMessage, sanitizeClientErrorMessage, publicBeatLimitMessage } from "./types";
 import {
+  analyzeBeatQc,
+  beatRegenerationHint,
+  selectBestBeatCandidate,
+  shouldRegenerateBeat,
+  type BeatQcReport,
+} from "@/lib/audio/beat-qc";
+import {
   assertBeatGenAllowed,
   estimateBeatCostUsd,
   DEFAULT_FULL_BEAT_SEC,
@@ -801,6 +808,9 @@ export async function tickMusicGenerationJob(jobId: string) {
     await supabase.from("music_generation_jobs").update({ status: "GENERATING", progress: 30, stage: "generate" }).eq("id", jobId);
 
     let result: ProviderGenerateResult;
+    // Provider that actually produced the candidate (fallbacks replace it);
+    // beat-QC regeneration reuses exactly this provider, once, no chain.
+    let effectiveProvider: MusicGenerationProvider = provider;
     if (provider.generate) {
       try {
         result = await provider.generate(genReq);
@@ -861,7 +871,9 @@ export async function tickMusicGenerationJob(jobId: string) {
             .from("music_generation_jobs")
             .update({ provider: fb.name, stage })
             .eq("id", jobId);
-          return fb.generate(genReq);
+          const fbResult = await fb.generate(genReq);
+          effectiveProvider = fb;
+          return fbResult;
         };
 
         // Chain: Daydream primary fails → ElevenLabs → Replicate (and the reverse order too)
@@ -940,41 +952,212 @@ export async function tickMusicGenerationJob(jobId: string) {
       throw new MusicGenerationError("AUDIO_VALIDATION_ERROR", "Audio buffer too small");
     }
 
+    await supabase.from("music_generation_jobs").update({ status: "PROCESSING", progress: 80, stage: "beat_qc" }).eq("id", jobId);
+
+    // --- Beat QC + candidate selection (Move 3) ---
+    // Measure the candidate before storing it. On a hard failure (clipping,
+    // silence, vocal leakage, wrong tempo/key, short) regenerate at most
+    // ONCE inside this same job and keep the better candidate. Same job =
+    // existing quota/daily caps/credit metering see one generation and the
+    // user is never charged for the retry; worst-case provider spend is one
+    // extra generation, only when QC proves the first is defective.
+    // Kill switches: AP_BEAT_QC=0 (no QC), AP_BEAT_QC_REGEN=0 (QC, no spend).
+    // No regeneration for variant B (already a second candidate), resumed
+    // tasks, add-instrument/around-vocal layers (vocals expected), or mock.
+    type PreparedBeat = {
+      result: ProviderGenerateResult;
+      originalBuf: Buffer;
+      originalExt: string;
+      originalCt: string;
+      storeBuf: Buffer;
+      storeExt: string;
+      storeCt: string;
+      qc: BeatQcReport | null;
+    };
+    const jobInputForQc =
+      job.input_data && typeof job.input_data === "object"
+        ? (job.input_data as Record<string, unknown>)
+        : {};
+    const qcTuning =
+      jobInputForQc.beat_tuning && typeof jobInputForQc.beat_tuning === "object"
+        ? (jobInputForQc.beat_tuning as Record<string, unknown>)
+        : {};
+    const qcPlan =
+      jobInputForQc.plan && typeof jobInputForQc.plan === "object"
+        ? (jobInputForQc.plan as Record<string, unknown>)
+        : {};
+    const qcExpectation = {
+      requestedBpm: Number(job.bpm) || null,
+      requestedKey:
+        (typeof qcTuning.key === "string" && qcTuning.key) ||
+        (typeof qcPlan.key === "string" && qcPlan.key) ||
+        null,
+      requestedDurationSec: Number(job.duration_sec) || null,
+    };
+    const beatQcEnabled = (process.env.AP_BEAT_QC || "").trim() !== "0";
+
+    const prepareCandidate = async (
+      candidate: ProviderGenerateResult
+    ): Promise<PreparedBeat> => {
+      // RoEx mix requires stereo WAV — convert generated MP3 at store time when ffmpeg is available
+      const originalBuf = candidate.buffer;
+      const originalExt = candidate.extension || "mp3";
+      const originalCt = candidate.contentType || "audio/mpeg";
+      let storeBuf = candidate.buffer;
+      let storeExt = originalExt;
+      let storeCt = originalCt;
+      try {
+        const { convertBufferToWav } = await import("@/lib/audio/convert-to-wav");
+        const { ensureStereoWavForRoex, isWavBuffer } = await import("@/lib/audio/wav");
+        if (!isWavBuffer(storeBuf)) {
+          // 24-bit PCM: lib/audio/wav.ts + beat-detect decode 24-bit (incl. ffmpeg's extensible WAV header)
+          let conv: { buffer: Buffer };
+          try {
+            conv = await convertBufferToWav(storeBuf, `generated.${storeExt}`, { bitDepth: 24 });
+          } catch (conv24Err) {
+            console.warn("[music-gen] 24-bit WAV convert failed; retrying 16-bit", conv24Err);
+            conv = await convertBufferToWav(storeBuf, `generated.${storeExt}`);
+          }
+          storeBuf = ensureStereoWavForRoex(conv.buffer);
+        } else {
+          // Stereo 16/24-bit WAV passes through untouched; mono / >2ch become real stereo
+          storeBuf = ensureStereoWavForRoex(storeBuf);
+        }
+        storeExt = "wav";
+        storeCt = "audio/wav";
+      } catch (convErr) {
+        console.warn("[music-gen] beat WAV convert deferred", convErr);
+        // keep original; produce will try again
+        storeBuf = originalBuf;
+        storeExt = originalExt;
+        storeCt = originalCt;
+      }
+      let qc: BeatQcReport | null = null;
+      if (beatQcEnabled && storeExt === "wav") {
+        try {
+          const { decodeWavStereo } = await import("@/lib/audio/wav");
+          const pcm = decodeWavStereo(storeBuf);
+          qc = analyzeBeatQc(pcm, qcExpectation);
+        } catch (qcErr) {
+          // QC must never lose a paid beat: record unavailable, spend nothing.
+          console.warn("[music-gen] beat QC unavailable", qcErr);
+          qc = null;
+        }
+      }
+      return { result: candidate, originalBuf, originalExt, originalCt, storeBuf, storeExt, storeCt, qc };
+    };
+
+    const candidates: PreparedBeat[] = [await prepareCandidate(result)];
+    let regenerationsUsed = 0;
+    let regenError: string | null = null;
+    const qcSpendAllowed =
+      beatQcEnabled &&
+      (process.env.AP_BEAT_QC_REGEN || "").trim() !== "0" &&
+      !isResume &&
+      ["preview", "full", "instrumental", "section_edit"].includes(String(job.kind)) &&
+      !(Number(jobInputForQc.variant_index) > 0) &&
+      effectiveProvider.name !== "mock" &&
+      getMusicGenerationMode() === "provider";
+    if (
+      shouldRegenerateBeat({
+        report: candidates[0].qc,
+        regenerationsUsed,
+        spendAllowed: qcSpendAllowed,
+      })
+    ) {
+      regenerationsUsed += 1; // count the attempt before spending: cap is absolute
+      try {
+        await supabase
+          .from("music_generation_jobs")
+          .update({ progress: 82, stage: "beat_qc_regenerate" })
+          .eq("id", jobId);
+        logJob({
+          event: "beat_qc_regenerate",
+          generationJobId: jobId,
+          provider: effectiveProvider.name,
+          flags: candidates[0].qc?.flags.filter((f) => f.severity === "fail").map((f) => f.code),
+          score: candidates[0].qc?.score,
+        });
+        const regenReq = {
+          ...genReq,
+          prompt: `${prompt}\n\n${beatRegenerationHint(candidates[0].qc!, qcExpectation)}`,
+        };
+        let regenResult: ProviderGenerateResult;
+        if (effectiveProvider.generate) {
+          // Single call to the provider that produced candidate 1 — no
+          // fallback chain, so the extra spend is exactly one generation.
+          regenResult = await effectiveProvider.generate(regenReq);
+        } else {
+          const submitted = await effectiveProvider.submitPrediction(regenReq);
+          let poll = await effectiveProvider.pollPrediction(submitted.providerPredictionId);
+          for (let i = 0; i < 60; i++) {
+            if (poll.status === "succeeded" || poll.status === "failed" || poll.status === "canceled") break;
+            await new Promise((r) => setTimeout(r, 2500));
+            poll = await effectiveProvider.pollPrediction(submitted.providerPredictionId);
+          }
+          if (poll.status !== "succeeded" || !poll.outputUrl) {
+            throw new MusicGenerationError("TIMEOUT", `Prediction ${poll.status}`, {
+              provider: effectiveProvider.name as MusicProviderName,
+            });
+          }
+          const file = await effectiveProvider.downloadOutput(poll.outputUrl);
+          regenResult = {
+            buffer: file.buffer,
+            contentType: file.contentType,
+            extension: file.extension,
+            durationSec: job.duration_sec || result.durationSec || 8,
+            providerPredictionId: submitted.providerPredictionId,
+            model: effectiveProvider.name,
+            outputUrl: poll.outputUrl,
+          };
+        }
+        if (!regenResult.buffer || regenResult.buffer.length < 500) {
+          throw new MusicGenerationError("AUDIO_VALIDATION_ERROR", "Regenerated audio buffer too small");
+        }
+        candidates.push(await prepareCandidate(regenResult));
+      } catch (regenErr) {
+        // A failed retry never fails the job or loses candidate 1.
+        regenError = regenErr instanceof Error ? regenErr.message.slice(0, 200) : String(regenErr);
+        console.warn("[music-gen] beat QC regeneration failed; keeping first candidate", regenError);
+      }
+    }
+    const { chosen, chosenIndex } = selectBestBeatCandidate(candidates);
+    result = chosen.result;
+    const { originalBuf, originalExt, originalCt, storeBuf, storeExt, storeCt } = chosen;
+    const beatQcMeta: Record<string, unknown> | null = beatQcEnabled
+      ? {
+          pass: chosen.qc ? chosen.qc.pass : null,
+          // Still failing after the capped retry (or retry not allowed): keep
+          // the best candidate and flag it instead of failing the song.
+          flagged: chosen.qc ? !chosen.qc.pass : false,
+          unavailable: !chosen.qc,
+          score: chosen.qc?.score ?? null,
+          flags: chosen.qc?.flags ?? [],
+          metrics: chosen.qc?.metrics ?? null,
+          candidates: candidates.map((c) => ({
+            pass: c.qc ? c.qc.pass : null,
+            score: c.qc?.score ?? null,
+            fail_codes: c.qc?.flags.filter((f) => f.severity === "fail").map((f) => f.code) ?? [],
+          })),
+          chosen_index: chosenIndex,
+          regenerations_used: regenerationsUsed,
+          ...(regenError ? { regeneration_error: regenError } : {}),
+        }
+      : null;
+    if (beatQcMeta) {
+      logJob({
+        event: "beat_qc",
+        generationJobId: jobId,
+        pass: beatQcMeta.pass,
+        flagged: beatQcMeta.flagged,
+        score: beatQcMeta.score,
+        chosenIndex,
+        regenerationsUsed,
+      });
+    }
+
     await supabase.from("music_generation_jobs").update({ status: "PROCESSING", progress: 85, stage: "store" }).eq("id", jobId);
 
-    // RoEx mix requires stereo WAV — convert generated MP3 at store time when ffmpeg is available
-    const originalBuf = result.buffer;
-    const originalExt = result.extension || "mp3";
-    const originalCt = result.contentType || "audio/mpeg";
-    let storeBuf = result.buffer;
-    let storeExt = originalExt;
-    let storeCt = originalCt;
-    try {
-      const { convertBufferToWav } = await import("@/lib/audio/convert-to-wav");
-      const { ensureStereoWavForRoex, isWavBuffer } = await import("@/lib/audio/wav");
-      if (!isWavBuffer(storeBuf)) {
-        // 24-bit PCM: lib/audio/wav.ts + beat-detect decode 24-bit (incl. ffmpeg's extensible WAV header)
-        let conv: { buffer: Buffer };
-        try {
-          conv = await convertBufferToWav(storeBuf, `generated.${storeExt}`, { bitDepth: 24 });
-        } catch (conv24Err) {
-          console.warn("[music-gen] 24-bit WAV convert failed; retrying 16-bit", conv24Err);
-          conv = await convertBufferToWav(storeBuf, `generated.${storeExt}`);
-        }
-        storeBuf = ensureStereoWavForRoex(conv.buffer);
-      } else {
-        // Stereo 16/24-bit WAV passes through untouched; mono / >2ch become real stereo
-        storeBuf = ensureStereoWavForRoex(storeBuf);
-      }
-      storeExt = "wav";
-      storeCt = "audio/wav";
-    } catch (convErr) {
-      console.warn("[music-gen] beat WAV convert deferred", convErr);
-      // keep original; produce will try again
-      storeBuf = originalBuf;
-      storeExt = originalExt;
-      storeCt = originalCt;
-    }
     const storeBase = `generated-${job.kind}-${jobId.slice(0, 8)}`;
     const path = beatPath(job.user_id, job.project_id, `${storeBase}.${storeExt}`);
     await uploadBuffer(path, storeBuf, storeCt);
@@ -1068,6 +1251,7 @@ export async function tickMusicGenerationJob(jobId: string) {
             }
           : {}),
         kind: job.kind,
+        ...(beatQcMeta ? { beat_qc: beatQcMeta } : {}),
         music_generation_job_id: jobId,
         provider_prediction_id: result.providerPredictionId,
         ...(originalPath
