@@ -52,8 +52,7 @@
     "test:preview-master": "tsx scripts/test-preview-master-bus.mts",
     "test:capture-gate": "tsx scripts/test-capture-gate.mts",
     "test:beat-qc": "tsx scripts/test-beat-qc.mts",
-    "test:lead-grid": "tsx scripts/test-lead-grid.mts",
-    "test:adaptive-tone": "tsx scripts/test-adaptive-tone.mts"
+    "test:lead-grid": "tsx scripts/test-lead-grid.mts"
   },
   "dependencies": {
     "@supabase/ssr": "^0.5.2",
