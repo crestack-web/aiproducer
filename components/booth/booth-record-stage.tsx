@@ -2,6 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 import type { PartCoach, SetupHint } from "@/lib/booth/coach";
+import type { CaptureGateResult } from "@/lib/audio/capture-gate";
 import type { VocalGuidancePart } from "@/lib/vocals-guidance/prompt";
 import { HearExampleButton, usePartGuidance } from "@/components/track-vocal-guidance";
 import { IconClose, IconMore } from "./booth-icons";
@@ -42,6 +43,11 @@ export function BoothRecordStage({
   setupTips,
   setupHint,
   onRelabel,
+  captureGate,
+  captureGateChecking = false,
+  rawMicWarning,
+  levelMeter,
+  onOpenAudioSetup,
 }: {
   phase: Phase;
   sectionLabel: string;
@@ -77,6 +83,15 @@ export function BoothRecordStage({
   setupHint?: SetupHint | null;
   /** When provided, the take review offers "What is this take?" (relabel the saved take). */
   onRelabel?: () => void;
+  /** Capture-gate verdict for the just-recorded take (warn/retake guidance, never blocks Keep). */
+  captureGate?: CaptureGateResult | null;
+  captureGateChecking?: boolean;
+  /** Browser kept call-style mic processing on (from track.getSettings()). */
+  rawMicWarning?: string | null;
+  /** Live level meter (green zone −12…−6 dBFS), shown in count-in + recording. */
+  levelMeter?: ReactNode;
+  /** Opens the audio-setup modal (headphones, mic check, level, raw-mic). */
+  onOpenAudioSetup?: () => void;
 }) {
   const busy = phase === "recording" || phase === "countdown";
   const [guide, setGuide] = useState<"none" | "how" | "tips">("none");
@@ -114,6 +129,7 @@ export function BoothRecordStage({
                 ))}
               </div>
               {lyric ? <p className="bx-lyric">“{lyric}”</p> : null}
+              {levelMeter}
             </>
           ) : (
             <>
@@ -122,6 +138,14 @@ export function BoothRecordStage({
               {lyric ? <p className="bx-lyric">“{lyric}”</p> : null}
               {meta ? <p className="bx-stage-meta">{meta}</p> : null}
               {phase === "recording" ? <div className="bx-viz">{visualizer}</div> : null}
+              {phase === "recording" ? levelMeter : null}
+              {idle && onOpenAudioSetup ? (
+                <div style={{ marginTop: 16 }}>
+                  <button type="button" className="bx-guide-tab" onClick={onOpenAudioSetup}>
+                    Audio setup · headphones &amp; mic check
+                  </button>
+                </div>
+              ) : null}
               {idle && ((aiGuideEnabled && coach) || (setupTips && setupTips.length)) ? (
                 <div className="bx-guide">
                   <div className="bx-guide-tabs" role="group" aria-label="Recording help">
@@ -193,7 +217,41 @@ export function BoothRecordStage({
                       </button>
                     </div>
                   ) : null}
-                  {setupHint ? (
+                  {captureGate ? (
+                    <div
+                      className="bx-guide-card bx-gate"
+                      data-severity={captureGate.severity}
+                      role="note"
+                      aria-live="polite"
+                    >
+                      <p className="bx-guide-what">
+                        {captureGate.severity === "good" ? "✓ " : ""}
+                        {captureGate.title}
+                      </p>
+                      <p className="bx-guide-example">{captureGate.action}</p>
+                      <p className="bx-gate-detail">
+                        {captureGate.detail}
+                        {captureGate.severity === "warn"
+                          ? " You can still Keep it — a retake is usually better than fixing it in the mix."
+                          : ""}
+                      </p>
+                      {rawMicWarning ? <p className="bx-gate-detail">{rawMicWarning}</p> : null}
+                      {captureGate.severity === "warn" && onOpenAudioSetup ? (
+                        <button
+                          type="button"
+                          className="bx-guide-tab"
+                          style={{ marginTop: 10 }}
+                          onClick={onOpenAudioSetup}
+                        >
+                          Open audio setup
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : captureGateChecking ? (
+                    <p className="bx-stage-meta" style={{ textAlign: "center" }} aria-live="polite">
+                      Checking your take…
+                    </p>
+                  ) : setupHint ? (
                     <div className="bx-guide-card bx-guide-hint" role="note">
                       <p className="bx-guide-what">{setupHint.title}</p>
                       <p className="bx-guide-example">{setupHint.body}</p>

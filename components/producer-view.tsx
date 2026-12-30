@@ -97,6 +97,11 @@ import { forceDownloadFromApi } from "@/lib/download-audio";
 import { bounceSessionToWavDetailed, downloadBlob, encodeWavStereo } from "@/lib/client/session-bounce";
 import { masterSessionPcm } from "@/lib/client/session-master";
 import { processPreviewBuffer } from "@/lib/audio/preview-clean";
+import {
+  createPreviewMasterBus,
+  type PreviewMasterBus,
+  type PreviewMasterMode,
+} from "@/lib/audio/preview-master-bus";
 import { ensureTunedBuffer, getTunedBuffer } from "@/lib/audio/live-autotune";
 import { isAutoTuneOn } from "@/lib/ap-engine/pitch/autotune-params";
 import { resolveVocalRole, type VocalRole } from "@/lib/ap-engine/roles";
@@ -133,6 +138,12 @@ import {
 } from "@/lib/client/take-edit";
 import { audioBlobToWavDetailed } from "@/lib/client/export-wav";
 import { createPcmCapture, takeClippedAudibly, type PcmCapture, type PcmTake } from "@/lib/audio/pcm-capture";
+import {
+  LEVEL_GREEN_ZONE_DBFS,
+  levelZone,
+  meterFraction,
+  scoreCaptureBlob,
+} from "@/lib/audio/capture-gate";
 import { hasLocalClipIds, isLocalClipId, remapLocalClipPayload } from "@/lib/console/clip-ownership";
 
 export type TrackFx = {
@@ -1391,6 +1402,9 @@ export function ProducerView({
   const gainsRef = useRef<Map<string, GainNode>>(new Map());
   const panNodesRef = useRef<Map<string, StereoPannerNode>>(new Map());
   const fxGraphRef = useRef<Map<string, LiveFxHandles>>(new Map());
+  /** Preview master bus (glue/EQ/loudness/limiter) summing track graphs; Raw A/B bypass. */
+  const previewBusRef = useRef<{ ctx: AudioContext; bus: PreviewMasterBus } | null>(null);
+  const previewMasterModeRef = useRef<PreviewMasterMode>("master");
   const startedAtRef = useRef(0);
   const offsetRef = useRef(0);
   const rafRef = useRef(0);
@@ -1422,6 +1436,8 @@ export function ProducerView({
           }
         }
         fxGraphRef.current.clear();
+        previewBusRef.current?.bus.dispose();
+        previewBusRef.current = null;
       } catch {
         /* */
       }
@@ -1892,6 +1908,8 @@ export function ProducerView({
   const [fxOpenId, setFxOpenId] = useState<string | null>(null);
   const [mixerOpen, setMixerOpen] = useState(false);
   const [masterGainDb, setMasterGainDb] = useState(0);
+  /** Preview A/B: "master" approximates Produce mastering; "raw" is the unmastered mix at matched loudness. */
+  const [previewMasterMode, setPreviewMasterMode] = useState<PreviewMasterMode>("master");
   const masterGainDbRef = useRef(0);
   masterGainDbRef.current = masterGainDb;
   const [mixUndoStack, setMixUndoStack] = useState<Record<string, TrackFx>[]>([]);
@@ -3880,6 +3898,25 @@ export function ProducerView({
 
     markTrackBusy(taskId, "Saving take…");
     setEditMsg(clipWarning);
+    // Capture gate: plain verdict + one corrective action. Never blocks save/produce.
+    void scoreCaptureBlob(blob, {
+      monitorSpeakers: (selectedSpeakerId || "").includes("speaker"),
+    }).then((gate) => {
+      if (!gate) return;
+      try {
+        sessionStorage.setItem(
+          "studio_last_capture_gate",
+          JSON.stringify({ taskId, ...gate, at: Date.now() })
+        );
+      } catch {
+        /* ignore */
+      }
+      if (gate.severity === "warn") {
+        setEditMsg(`${gate.title} — ${gate.action} You can still keep this take.`);
+      } else if (!clipWarning) {
+        setEditMsg("Good take — clean level and room.");
+      }
+    });
     try {
       // Same as Booth: MediaRecorder blob → WAV so waveform + produce use decoded PCM.
       // Instant local peaks from the decoded buffer (same path as uploaded vocals).
@@ -4191,6 +4228,8 @@ export function ProducerView({
     if (playingRef.current) return;
     const old = audioCtxRef.current;
     if (!old) return;
+    previewBusRef.current?.bus.dispose();
+    previewBusRef.current = null;
     audioCtxRef.current = null;
     try {
       void old.close().catch(() => undefined);
@@ -4277,14 +4316,16 @@ export function ProducerView({
         setRecordSeconds((s) => s + 1);
       }, 1000);
       const micNote = opened.info?.inputLabel || micSummaryLabel(selectedMicId);
+      const rawWarn = opened.info?.rawMic?.warning ? ` · ${opened.info.rawMic.warning}` : "";
       const routeWarn =
-        opened.fellBack || opened.info?.routingStatus === "FALLBACK"
+        rawWarn ||
+        (opened.fellBack || opened.info?.routingStatus === "FALLBACK"
           ? " · Browser opened a different mic than selected — re-pick the interface"
           : opened.info?.routingNote
             ? ` · ${opened.info.routingNote}`
             : opened.info?.routingStatus === "OS_OVERRIDE"
               ? " · OS may be routing audio through another device"
-              : "";
+              : "");
       setEditMsg(
         `Recording from ${Math.floor(intendedMs / 60000)}:${String(Math.floor((intendedMs % 60000) / 1000)).padStart(2, "0")} · ${micNote}${routeWarn}`
       );
@@ -6085,15 +6126,14 @@ export function ProducerView({
       const tick = () => {
         analyser.getByteTimeDomainData(data);
         let peak = 0;
-        let sum = 0;
         for (let i = 0; i < data.length; i++) {
           const v = (data[i] - 128) / 128;
           const a = Math.abs(v);
           if (a > peak) peak = a;
-          sum += v * v;
         }
-        const rms = Math.sqrt(sum / data.length);
-        setLiveLevel(Math.min(1, rms * 3.2));
+        // Capture-gate meter: peak dBFS mapped onto the −48…0 scale so the
+        // marked green zone (−12…−6) means the same as in Booth.
+        setLiveLevel(meterFraction(peak > 0 ? 20 * Math.log10(peak) : -Infinity));
         // Every animation frame (~60 Hz) — denser history for accurate live shape
         frame += 1;
         livePeaksBufRef.current.push(Math.min(1, peak));
@@ -6768,6 +6808,11 @@ export function ProducerView({
    */
   function stopSources(opts?: { disposeGraphs?: boolean }) {
     playingRef.current = false;
+    previewBusRef.current?.bus.stopLoudnessTracking();
+    if (opts?.disposeGraphs) {
+      previewBusRef.current?.bus.dispose();
+      previewBusRef.current = null;
+    }
     if (rafRef.current) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = 0;
@@ -7073,6 +7118,27 @@ export function ProducerView({
     // One AudioContext epoch drives beat, vocals, fades and the playhead. This avoids
     // independent HTMLAudio clocks drifting apart on slower phones.
     const t0 = ctx.currentTime + 0.035;
+    // Shared preview master bus: track graphs sum into it (glue/EQ/loudness/
+    // limiter approximating Produce) instead of straight to destination.
+    // Rebuilt if the AudioContext was replaced (mic reset / remount).
+    if (!previewBusRef.current || previewBusRef.current.ctx !== ctx) {
+      previewBusRef.current?.bus.dispose();
+      previewBusRef.current = {
+        ctx,
+        bus: createPreviewMasterBus(ctx, {
+          genre: projectGenre ?? null,
+          bpm: tempoBpm ?? null,
+          mode: previewMasterModeRef.current,
+        }),
+      };
+    } else {
+      previewBusRef.current.bus.updateParams({
+        genre: projectGenre ?? null,
+        bpm: tempoBpm ?? null,
+      });
+      previewBusRef.current.bus.setMode(previewMasterModeRef.current);
+    }
+    const previewBus = previewBusRef.current.bus;
     const graphs = new Map<string, LiveFxHandles>();
     for (const spec of specs) {
       if (graphs.has(spec.trackId)) continue;
@@ -7083,7 +7149,7 @@ export function ProducerView({
       }
       try {
         graph.output.disconnect();
-        graph.output.connect(ctx.destination);
+        graph.output.connect(previewBus.input);
       } catch { /* a later Play retries the connection */ }
       graphs.set(spec.trackId, graph);
     }
@@ -7184,6 +7250,7 @@ export function ProducerView({
     })).catch(() => undefined);
 
     try { syncMonitorLevels(); } catch { /* static FX still applies */ }
+    previewBus.startLoudnessTracking();
     playingRef.current = true;
     setPlaying(true);
     setTransportPhase("playing");
@@ -9262,8 +9329,9 @@ export function ProducerView({
             </span>
             {/* Live input level — passive analyser (not in monitor/capture path) */}
             <div
-              title="Input level"
+              title="Input level — loudest notes should land in the green (−12 to −6 dBFS). Headphones keep the beat out of the mic."
               style={{
+                position: "relative",
                 width: isNarrow ? 56 : 72,
                 height: 8,
                 borderRadius: 4,
@@ -9273,16 +9341,33 @@ export function ProducerView({
               }}
             >
               <div
+                aria-hidden
                 style={{
+                  position: "absolute",
+                  top: 0,
+                  bottom: 0,
+                  left: `${meterFraction(LEVEL_GREEN_ZONE_DBFS.min) * 100}%`,
+                  width: `${(meterFraction(LEVEL_GREEN_ZONE_DBFS.max) - meterFraction(LEVEL_GREEN_ZONE_DBFS.min)) * 100}%`,
+                  background: "rgba(126,224,161,0.4)",
+                }}
+              />
+              <div
+                style={{
+                  position: "relative",
                   width: `${Math.round(liveLevel * 100)}%`,
                   height: "100%",
                   borderRadius: 4,
-                  background:
-                    liveLevel > 0.85
+                  background: (() => {
+                    const db = liveLevel * 48 - 48;
+                    const zone = levelZone(db);
+                    return zone === "clip"
                       ? "#F07167"
-                      : liveLevel > 0.35
-                        ? brass
-                        : "rgba(193,122,18,0.55)",
+                      : zone === "green"
+                        ? "#7ee0a1"
+                        : zone === "hot"
+                          ? "#ffb35c"
+                          : brass;
+                  })(),
                   transition: "width 50ms linear",
                 }}
               />
@@ -9336,6 +9421,55 @@ export function ProducerView({
             <span className="ap-hdr-label" style={{ fontSize: 12, fontWeight: 800 }}>{playing ? "Pause" : "Play"}</span>
           )}
         </button>
+        {/* Preview A/B: Master approximates Produce mastering; Raw is the
+            unmastered mix at the same loudness. Always visible (not
+            .ap-console-secondary) so it stays reachable on mobile. */}
+        <div
+          role="group"
+          aria-label="Preview master bus"
+          style={{
+            display: "inline-flex",
+            flexShrink: 0,
+            borderRadius: 999,
+            border: `1px solid ${border}`,
+            background: "rgba(255,255,255,0.045)",
+            padding: 2,
+            boxSizing: "border-box",
+          }}
+        >
+          {(["master", "raw"] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              aria-pressed={previewMasterMode === m}
+              title={
+                m === "master"
+                  ? "Master preview — glue, master EQ, loudness and limiter approximating Produce"
+                  : "Raw preview — unmastered mix at matched loudness (safety limiter only)"
+              }
+              onClick={() => {
+                previewMasterModeRef.current = m;
+                setPreviewMasterMode(m);
+                previewBusRef.current?.bus.setMode(m);
+              }}
+              style={{
+                minHeight: isNarrow ? 40 : 32,
+                padding: isNarrow ? "0 10px" : "0 12px",
+                borderRadius: 999,
+                border: "none",
+                background: previewMasterMode === m ? brass : "transparent",
+                color: previewMasterMode === m ? "#0B0A0F" : mutedText,
+                fontSize: 11,
+                fontWeight: 800,
+                fontFamily: "inherit",
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {m === "master" ? "Master" : "Raw"}
+            </button>
+          ))}
+        </div>
         {transportPhase === "preparing" ? (
           <span
             style={{

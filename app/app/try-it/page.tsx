@@ -120,10 +120,12 @@ export default function TryItPage() {
     setShowSetup(false);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
+        // Raw capture (capture gate): call-style processing ducks singing.
         audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          channelCount: { ideal: 1 },
         },
       });
       streamRef.current = stream;
