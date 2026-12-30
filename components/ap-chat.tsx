@@ -20,6 +20,11 @@ import type {
   ApChatTurn,
 } from "@/lib/ap-chat/types";
 import type { DawAction } from "@/lib/ap-engine/console-commands";
+import {
+  normalizeVocalsGuidanceParts,
+  resolveVocalsGuidancePart,
+  staticVocalsGuidance,
+} from "@/lib/vocals-guidance/prompt";
 
 type ChatResponse = {
   ok?: boolean;
@@ -279,15 +284,13 @@ export function ApChat({
           const res = await fetch(`/api/projects/${projectId}/vocals-guidance`);
           const j = await res.json().catch(() => ({}));
           if (!res.ok) throw new Error(j.error || "Guidance unavailable");
-          const parts = (j.parts || j.guidance?.parts || []) as Array<Record<string, unknown>>;
-          const want = (action.part || "lead").toLowerCase();
-          const hit =
-            parts.find((p) => String(p.part || p.id || "").toLowerCase().includes(want)) ||
-            parts[0];
-          if (!hit) return "Guidance is ready on the track — tap the track you want to record.";
-          const title = String(hit.title || hit.part || "Vocal guidance");
-          const body = String(hit.instruction || hit.body || hit.text || "");
-          return `${title}: ${body}`.slice(0, 600);
+          const want = resolveVocalsGuidancePart(action.part) || "lead";
+          const parts = normalizeVocalsGuidanceParts(j);
+          const hit = parts.find((p) => p.part === want);
+          const guidance = hit || { part: want, ...staticVocalsGuidance()[want] };
+          const label = want === "adlib" ? "Ad-lib" : want[0].toUpperCase() + want.slice(1);
+          const steps = guidance.steps.map((s, i) => `${i + 1}. ${s}`).join(" ");
+          return `${label} guidance: ${guidance.what} ${steps} Example: ${guidance.example}`.slice(0, 900);
         }
         default:
           return "That one isn't available yet.";

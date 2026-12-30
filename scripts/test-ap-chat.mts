@@ -9,6 +9,7 @@ import { needsConfirmation, quoteCost, validateChatActions } from "../lib/ap-cha
 import { buildChatSystemPrompt, buildChatUserPrompt, fallbackPlan, parseModelPlan } from "../lib/ap-chat/llm";
 import { PHRASE_BANK } from "../lib/ap-chat/phrase-bank";
 import type { ApChatContext, ApChatStage } from "../lib/ap-chat/types";
+import { normalizeVocalsGuidanceParts, resolveVocalsGuidancePart } from "../lib/vocals-guidance/prompt";
 
 let pass = 0;
 let fails = 0;
@@ -339,6 +340,22 @@ for (const msg of ["write me a hook", "make a beat", "export the song", "make it
       /log drums/.test(beat.params.instrumentation || ""),
     beat && beat.kind === "generate_beat" ? JSON.stringify(beat.params) : "none"
   );
+}
+
+// —— Vocals guidance shape normalization (harmony .find crash regression) ——
+{
+  const harmony = { what: "Sing a third above.", steps: ["Listen", "Record soft"], example: "Hum the chord" };
+  const lead = { what: "Main line.", steps: ["Sing it"], example: "Verse one" };
+  const fromMap = normalizeVocalsGuidanceParts({ parts: { lead, harmony } });
+  check("guidance Record map normalizes, harmony found", fromMap.find((e) => e.part === "harmony")?.what === harmony.what);
+  const fromArray = normalizeVocalsGuidanceParts([{ part: "harmony", ...harmony }]);
+  check("guidance array shape normalizes", fromArray[0]?.part === "harmony" && fromArray[0].steps.length === 2);
+  const nested = normalizeVocalsGuidanceParts({ guidance: { parts: { harmony } } });
+  check("guidance nested shape normalizes", nested[0]?.part === "harmony");
+  check("guidance string/null yield []", normalizeVocalsGuidanceParts("nope").length === 0 && normalizeVocalsGuidanceParts(null).length === 0);
+  const malformed = normalizeVocalsGuidanceParts({ harmony: { what: 3, steps: "x", example: null }, lead });
+  check("guidance malformed entries dropped, valid kept", malformed.length === 1 && malformed[0].part === "lead");
+  check("guidance part aliases resolve", resolveVocalsGuidancePart("ad-lib") === "adlib" && resolveVocalsGuidancePart("Harmony guidance") === "harmony" && resolveVocalsGuidancePart("backing vocals") === "background");
 }
 
 console.log(`\n${pass} passed, ${fails} failed`);

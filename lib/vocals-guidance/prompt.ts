@@ -93,3 +93,67 @@ export function parseVocalsGuidance(raw: string): Record<VocalGuidancePart, Part
   }
   return out;
 }
+
+export type NormalizedVocalsGuidancePart = { part: VocalGuidancePart } & PartGuidance;
+
+const PART_ALIASES: Record<string, VocalGuidancePart> = {
+  lead: "lead", main: "lead", double: "double", doubles: "double",
+  harmony: "harmony", harmonies: "harmony", harm: "harmony",
+  adlib: "adlib", adlibs: "adlib", background: "background",
+  backgrounds: "background", backing: "background", bgv: "background", bgvs: "background",
+};
+
+/** Maps free-form part names ("ad-lib", "Ad Libs", "backing vocals") to a part. */
+export function resolveVocalsGuidancePart(value: unknown): VocalGuidancePart | null {
+  if (typeof value !== "string") return null;
+  const key = value.toLowerCase().replace(/[^a-z]/g, "");
+  if (PART_ALIASES[key]) return PART_ALIASES[key];
+  for (const [alias, part] of Object.entries(PART_ALIASES)) {
+    if (key.includes(alias)) return part;
+  }
+  return null;
+}
+
+function validEntry(part: VocalGuidancePart, v: unknown): NormalizedVocalsGuidancePart | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const g = v as Record<string, unknown>;
+  if (typeof g.what !== "string" || !g.what.trim()) return null;
+  if (typeof g.example !== "string" || !g.example.trim()) return null;
+  if (!Array.isArray(g.steps)) return null;
+  const steps = g.steps.filter((s): s is string => typeof s === "string" && !!s.trim());
+  if (!steps.length) return null;
+  return { part, what: g.what, steps, example: g.example };
+}
+
+/**
+ * Normalizes any vocals-guidance payload shape into validated entries.
+ * Accepts the API Record map ({harmony:{what,steps,example},...}), an
+ * array of {part,...} entries, nested {parts}/{guidance:{parts}} wrappers;
+ * string/null/malformed input yields [] instead of throwing.
+ */
+export function normalizeVocalsGuidanceParts(input: unknown): NormalizedVocalsGuidancePart[] {
+  if (!input || typeof input !== "object") return [];
+  if (Array.isArray(input)) {
+    const out: NormalizedVocalsGuidancePart[] = [];
+    for (const item of input) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      const part = resolveVocalsGuidancePart(rec.part ?? rec.id ?? rec.name);
+      if (!part || out.some((e) => e.part === part)) continue;
+      const entry = validEntry(part, rec);
+      if (entry) out.push(entry);
+    }
+    return out;
+  }
+  const obj = input as Record<string, unknown>;
+  if ("parts" in obj) return normalizeVocalsGuidanceParts(obj.parts);
+  if ("guidance" in obj) return normalizeVocalsGuidanceParts(obj.guidance);
+  const out: NormalizedVocalsGuidancePart[] = [];
+  for (const [key, value] of Object.entries(obj)) {
+    const part = resolveVocalsGuidancePart(key);
+    if (!part || out.some((e) => e.part === part)) continue;
+    const entry = validEntry(part, value);
+    if (entry) out.push(entry);
+  }
+  return out;
+}

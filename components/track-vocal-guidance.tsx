@@ -13,6 +13,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import {
+  normalizeVocalsGuidanceParts,
   staticVocalsGuidance,
   type PartGuidance,
   type VocalGuidancePart,
@@ -34,7 +35,13 @@ function loadGuidance(projectId: string): Promise<PartsMap | null> {
   if (hit) return hit;
   const req = fetch(`/api/projects/${projectId}/vocals-guidance`)
     .then((r) => (r.ok ? r.json() : Promise.reject(new Error("Request failed"))))
-    .then((j) => (j?.parts && typeof j.parts === "object" ? (j.parts as PartsMap) : null))
+    .then((j) => {
+      const entries = normalizeVocalsGuidanceParts(j);
+      if (!entries.length) return null;
+      const map = {} as PartsMap;
+      for (const e of entries) map[e.part] = { what: e.what, steps: e.steps, example: e.example };
+      return map;
+    })
     .catch(() => {
       // Let a later open retry instead of pinning a failure for the session.
       guidanceCache.delete(projectId);

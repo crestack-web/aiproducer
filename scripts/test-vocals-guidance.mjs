@@ -115,4 +115,10 @@ for (const k of ["lead", "double", "harmony", "adlib", "background"]) {
   assert(coach.includes(`  ${k}: {`), `coach has a ${k} entry`);
 }
 
+assert(prompt.includes("export function normalizeVocalsGuidanceParts"), "shared guidance normalizer exists");
+const apChat = read("components/ap-chat.tsx");
+assert(apChat.includes("normalizeVocalsGuidanceParts(j)"), "AP chat normalizes guidance payload (no .find on Record map)");
+assert(apChat.includes("staticVocalsGuidance()[want]"), "AP chat falls back to static guidance");
+assert(sheet.includes("normalizeVocalsGuidanceParts(j)"), "track panel validates guidance entries before steps.map");
+
 if (process.exitCode) { console.error("\nVocals guidance checks FAILED"); } else { console.log("\nAll vocals guidance checks passed"); }
