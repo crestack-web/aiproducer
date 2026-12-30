@@ -19,6 +19,12 @@
  * @see lib/audio/live-recording-path.ts
  */
 
+import {
+  assessRawMicSettings,
+  type RawMicAssessment,
+  type RawMicSettings as RawMicSettingsLike,
+} from "@/lib/audio/capture-gate";
+
 export type RecordingConstraintsMode = "music_headphones" | "music_speaker" | "speech_fallback";
 
 /** Honest outcome of requested vs actual input routing */
@@ -42,6 +48,11 @@ export type RecordingDeviceInfo = {
   effectiveEchoCancellation: boolean | null;
   noiseSuppression: boolean;
   autoGainControl: boolean;
+  /** Browser-reported track settings when available (null = not reported) */
+  effectiveNoiseSuppression: boolean | null;
+  effectiveAutoGainControl: boolean | null;
+  /** Capture-gate raw-mic verification: requested raw vs actually granted */
+  rawMic: RawMicAssessment;
   sampleRate?: number;
   channelCount?: number;
   mimeType?: string;
@@ -110,41 +121,27 @@ function deviceWantsBuiltInMic(
 }
 
 /**
- * MUSIC recording constraints.
- * Headphones monitor → no AEC.
- * Phone speaker monitor → AEC on to reduce feedback.
+ * MUSIC recording constraints — always raw (capture gate, Move 1):
+ * echoCancellation / noiseSuppression / autoGainControl false, mono.
+ * Call-style processing ducks sustained singing and pumps gain, on speaker
+ * monitoring too; beat bleed there is handled by the headphones prompt,
+ * speaker ducking and the post-take bleed warning instead of AEC.
+ * channelCount is {ideal: 1}, never exact: a stereo interface with the mic
+ * on one input must not be forced onto its empty side — the PCM tap picks
+ * the live channel and the MediaRecorder path downmixes to mono.
+ * The mode is kept for diagnostics / duck policy only.
  */
 export function buildMusicMicConstraints(
   deviceId: string,
   headphonesMonitoring: boolean
 ): MediaTrackConstraints {
-  const mode: RecordingConstraintsMode = headphonesMonitoring
-    ? "music_headphones"
-    : "music_speaker";
-
-  // Headphones: clean music path, no AEC (AEC colors the voice).
-  // Speaker: aggressive AEC — beat is playing out the same device the mic hears.
-  const base = (
-    mode === "music_headphones"
-      ? {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-        }
-      : {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: false,
-          // Soft vendor hints — never {exact} (fails hard on unsupported browsers)
-          advanced: [
-            {
-              echoCancellation: true,
-              noiseSuppression: true,
-            },
-          ],
-        }
-  ) as MediaTrackConstraints;
-
+  void headphonesMonitoring;
+  const base: MediaTrackConstraints = {
+    echoCancellation: false,
+    noiseSuppression: false,
+    autoGainControl: false,
+    channelCount: { ideal: 1 },
+  };
   if (deviceId) {
     return { ...base, deviceId: { exact: deviceId } };
   }
@@ -363,6 +360,7 @@ export async function openRecordingStream(opts: {
           echoCancellation: false,
           noiseSuppression: false,
           autoGainControl: false,
+          channelCount: { ideal: 1 },
         },
       });
       unlock.getTracks().forEach((tr) => tr.stop());
@@ -576,6 +574,12 @@ export async function openRecordingStream(opts: {
   const downmix = await createMonoDownmixStream(stream);
   const recordStream = downmix.stream;
 
+  // Verify the browser honoured the raw request; warn (never block) if not.
+  const rawMic = assessRawMicSettings(settings as RawMicSettingsLike);
+  if (rawMic.warning) {
+    console.warn("[recording-engine] raw-mic check:", rawMic.warning);
+  }
+
   const info: RecordingDeviceInfo = {
     requestedInputDeviceId,
     requestedInputLabel: requestedLabel || undefined,
@@ -587,13 +591,14 @@ export async function openRecordingStream(opts: {
     outputPreference: requestedOutputDeviceId,
     headphonesMonitoring,
     constraintsMode,
-    echoCancellation: constraintsMode === "music_speaker",
-    effectiveEchoCancellation:
-      typeof (settings as { echoCancellation?: boolean }).echoCancellation === "boolean"
-        ? (settings as { echoCancellation: boolean }).echoCancellation
-        : null,
-    noiseSuppression: constraintsMode === "music_speaker",
+    // Requested: always raw. Effective: what track.getSettings() reports.
+    echoCancellation: false,
+    effectiveEchoCancellation: rawMic.effective.echoCancellation,
+    noiseSuppression: false,
     autoGainControl: false,
+    effectiveNoiseSuppression: rawMic.effective.noiseSuppression,
+    effectiveAutoGainControl: rawMic.effective.autoGainControl,
+    rawMic,
     sampleRate: typeof settings.sampleRate === "number" ? settings.sampleRate : undefined,
     channelCount: typeof settings.channelCount === "number" ? settings.channelCount : 1,
     inputMismatch,
@@ -664,6 +669,7 @@ export function createVocalRecorder(stream: MediaStream): {
 
 export function describeInputQualityWarning(info: RecordingDeviceInfo): string | null {
   if (info.routingNote) return info.routingNote;
+  if (info.rawMic?.warning) return info.rawMic.warning;
   if (
     info.routingStatus === "OS_OVERRIDE" ||
     (info.inputMismatch && looksLikeBluetoothOrHeadsetMic(info.actualInputLabel || info.inputLabel))
@@ -714,6 +720,15 @@ export function buildRecordingRouteDiagnostics(
     effectiveEchoCancellation: info.effectiveEchoCancellation,
     noiseSuppression: info.noiseSuppression,
     autoGainControl: info.autoGainControl,
+    effectiveNoiseSuppression: info.effectiveNoiseSuppression,
+    effectiveAutoGainControl: info.effectiveAutoGainControl,
+    rawMic: info.rawMic
+      ? {
+          raw: info.rawMic.raw,
+          unverified: info.rawMic.unverified,
+          processingOn: info.rawMic.processingOn,
+        }
+      : null,
     sampleRate: info.sampleRate ?? null,
     channelCount: info.channelCount ?? null,
     /** Capture purity: MediaRecorder receives mic stream only; beat is separate <audio> */

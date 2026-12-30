@@ -98,6 +98,7 @@ import { processLeadDynamics } from "@/lib/ap-engine/production/lead-dynamics";
 import { applyVocalSpaceDry } from "@/lib/ap-engine/space/apply";
 import { addSpaceBusReturns, applySectionSpaceEnvelope, type SpaceSends } from "@/lib/ap-engine/space/bus";
 import { estimateKeyFromBeat } from "@/lib/ap-engine/fullness/key-detect";
+import { loopExtendBeatPcm } from "@/lib/audio/beat-qc";
 import type { VocalSpaceDecision } from "@/lib/ap-engine/space/decide";
 import { applyDynamicVocalCarve } from "@/lib/ap-engine/mix/dynamic-carve";
 import {
@@ -113,6 +114,13 @@ import {
   vocalLiftForBalance,
 } from "@/lib/ap-engine/mix/mix-balance";
 import { softClipStereo } from "@/lib/ap-engine/master/master-loudness";
+import {
+  alignLeadToGrid,
+  estimateBeatGrid,
+  leadGridEnabled,
+  type BeatGridEstimate,
+  type LeadGridReport,
+} from "@/lib/ap-engine/timing/lead-grid";
 
 /**
  * AP_LEAD_ARRANGEMENT: clip ratio of a float mix bus as it will be after the mix-bus
@@ -239,7 +247,7 @@ export type FastVocalLayer = {
 };
 
 /** Fast path engine id — bump when mix/master separation or loudness changes. */
-export const FAST_ENGINE_VERSION = "ap-fast-space-12-mix-round2";
+export const FAST_ENGINE_VERSION = "ap-fast-space-13-lead-grid";
 
 /**
  * Post level-match fader from role hierarchy (linear).
@@ -827,7 +835,12 @@ export async function runFastArrangement(opts: {
   const processOrder = opts.vocals
     .map((v, idx) => ({ v, idx, isLead: layerRole(v) === "lead" }))
     .sort((a, b) => (a.isLead === b.isLead ? a.idx - b.idx : a.isLead ? -1 : 1));
-  const leadRefs: { startMs: number; pcm: PcmStereo }[] = [];
+  const leadRefs: { startMs: number; pcm: PcmStereo; guardPcm?: PcmStereo }[] = [];
+  // Lead-to-grid timing (AP_LEAD_GRID=0 disables): beat grid estimated once,
+  // lazily on the first lead layer. Confidence-gated inside alignLeadToGrid —
+  // weak grid / inconsistent offsets are an exact no-op.
+  let beatGrid: BeatGridEstimate | null = null;
+  let beatGridTried = false;
 
   // AP_STACK_SPREAD: alternate L/R pans per role group + section (input order).
   const spreadOn = stackSpreadEnabled();
@@ -914,7 +927,9 @@ export async function runFastArrangement(opts: {
         const ref = leadRefs.find((r) => Math.abs(r.startMs - layerStartMs) <= 100);
         if (ref) {
           try {
-            const g = envelopeIdenticalToLead(pcm, ref.pcm, layerStartMs - ref.startMs);
+            // guardPcm is the lead before lead-to-grid moved it: a duplicated
+            // lead take is identical to that, not to the corrected lead.
+            const g = envelopeIdenticalToLead(pcm, ref.guardPcm ?? ref.pcm, layerStartMs - ref.startMs);
             if (g.identical) {
               identicalNote =
                 `identical_to_lead corr=${g.correlation.toFixed(4)} rms_ratio=${g.rmsRatio.toFixed(3)}` +
@@ -996,10 +1011,53 @@ export async function runFastArrangement(opts: {
               : "pitch_bypass_stack",
         ];
       }
+      // Lead-to-grid timing: correct a consistent late/early offset vs the
+      // beat's eighth-note grid, then nudge outlier phrases (capped,
+      // confidence-gated, laid-back feel preserved — see timing/lead-grid).
+      // Runs before the lead reference is stored, so doubles keep aligning
+      // to the corrected lead exactly as before. Lead only; "Keep my sound"
+      // layers are never moved.
+      let leadGridReport: LeadGridReport | null = null;
+      let leadGuardPcm: PcmStereo | null = null;
+      if (role === "lead" && !policy.keepMySound && leadGridEnabled()) {
+        try {
+          if (!beatGridTried) {
+            beatGridTried = true;
+            beatGrid = estimateBeatGrid(beat, opts.bpm ?? null);
+          }
+          if (beatGrid) {
+            const aligned = alignLeadToGrid({
+              lead: pcm,
+              grid: beatGrid,
+              startMs: Math.max(0, Number(v.startMs) || 0),
+              genre: opts.genre ?? null,
+            });
+            leadGridReport = aligned.report;
+            if (aligned.report.applied) {
+              // alignLeadToGrid never mutates its input, so the old channel
+              // arrays are the pre-grid lead (identical-audio guard reference).
+              leadGuardPcm = { left: pcm.left, right: pcm.right, sampleRate: pcm.sampleRate };
+              pcm.left = aligned.pcm.left;
+              pcm.right = aligned.pcm.right;
+            }
+          }
+        } catch (ge) {
+          leadGridReport = null;
+          console.warn(
+            "[fast-produce] lead-to-grid failed",
+            ge instanceof Error ? ge.message : ge
+          );
+        }
+      }
+
       // Keep the processed (pitch-polished) lead as the timing reference for support layers.
       if (role === "lead") {
         try {
-          leadRefs.push({ startMs: Math.max(0, Number(v.startMs) || 0), pcm: cloneStereo(pcm) });
+          leadRefs.push({
+            startMs: Math.max(0, Number(v.startMs) || 0),
+            pcm: cloneStereo(pcm),
+            guardPcm: leadGuardPcm ?? undefined,
+          });
         } catch {
           /* reference optional */
         }
@@ -1318,6 +1376,7 @@ export async function runFastArrangement(opts: {
         spaceNotes: spaceNotes.slice(0, 8),
         sectionRide: sectionRideNotes.slice(0, 6),
         pitch: pitchNotes,
+        leadGrid: leadGridReport,
         deess: deessNote,
         tone: toneNotes.length ? toneNotes.slice(0, 8) : null,
         dynamics: dynNote,
@@ -1356,13 +1415,47 @@ export async function runFastArrangement(opts: {
     const end = Math.floor((L.startMs / 1000) * sampleRate) + L.pcm.left.length;
     if (end > totalSamples) totalSamples = end;
   }
+  // Vocals running past the beat used to sing over silence. Loop-extend the
+  // beat's strongest groove section instead: whole bars with a short
+  // crossfade when tempo is known, a safe high-energy loop otherwise.
+  // AP_BEAT_LOOP=0 restores the old silence pad.
+  let beatLoopDiag: Record<string, unknown> | null = null;
   if (totalSamples > beat.left.length) {
-    const nl = new Float32Array(totalSamples);
-    const nr = new Float32Array(totalSamples);
-    nl.set(beat.left);
-    nr.set(beat.right);
-    beat.left = nl;
-    beat.right = nr;
+    if (process.env.AP_BEAT_LOOP === "0") {
+      const nl = new Float32Array(totalSamples);
+      const nr = new Float32Array(totalSamples);
+      nl.set(beat.left);
+      nr.set(beat.right);
+      beat.left = nl;
+      beat.right = nr;
+      beatLoopDiag = { looped: false, reason: "disabled" };
+    } else {
+      try {
+        const extended = loopExtendBeatPcm(beat, totalSamples, { bpm: opts.bpm ?? null });
+        beat.left = extended.pcm.left;
+        beat.right = extended.pcm.right;
+        beatLoopDiag = {
+          looped: extended.looped,
+          bar_aligned: extended.barAligned,
+          loop_start_ms: Math.round((extended.loopStartSample / sampleRate) * 1000),
+          loop_length_ms: Math.round((extended.loopLengthSamples / sampleRate) * 1000),
+          crossfade_ms: Math.round((extended.crossfadeSamples / sampleRate) * 1000),
+          repeats: extended.repeats,
+          extended_ms: Math.round(((totalSamples - beatNorm.pcm.left.length) / sampleRate) * 1000),
+        };
+        console.info("[fast-produce] beat loop-extend", JSON.stringify(beatLoopDiag));
+      } catch (loopErr) {
+        // Never fail produce over the loop: fall back to silence padding.
+        console.warn("[fast-produce] beat loop failed; silence pad", loopErr);
+        const nl = new Float32Array(totalSamples);
+        const nr = new Float32Array(totalSamples);
+        nl.set(beat.left.subarray(0, Math.min(beat.left.length, totalSamples)));
+        nr.set(beat.right.subarray(0, Math.min(beat.right.length, totalSamples)));
+        beat.left = nl;
+        beat.right = nr;
+        beatLoopDiag = { looped: false, reason: "error" };
+      }
+    }
   }
 
   // --- Phase 1: Vocal Arrangement Mind (section map + automation) ---
@@ -2082,6 +2175,7 @@ export async function runFastArrangement(opts: {
     carve_low_mid_max_depth_db: Math.round(carveLowMidMaxDb * 100) / 100,
     carve_mid_max_depth_db: Math.round(carveMidMaxDb * 100) / 100,
     beat_key: beatKeyDiag,
+    beat_loop: beatLoopDiag,
     section_space: sectionSpaceDiag,
     trailing_trim_ms: trailingTrimMs,
     duckDb,
