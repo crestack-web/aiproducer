@@ -108,13 +108,6 @@ import {
   vocalLiftForBalance,
 } from "@/lib/ap-engine/mix/mix-balance";
 import { softClipStereo } from "@/lib/ap-engine/master/master-loudness";
-import {
-  alignLeadToGrid,
-  estimateBeatGrid,
-  leadGridEnabled,
-  type BeatGridEstimate,
-  type LeadGridReport,
-} from "@/lib/ap-engine/timing/lead-grid";
 
 /**
  * AP_LEAD_ARRANGEMENT: clip ratio of a float mix bus as it will be after the mix-bus
@@ -241,7 +234,7 @@ export type FastVocalLayer = {
 };
 
 /** Fast path engine id — bump when mix/master separation or loudness changes. */
-export const FAST_ENGINE_VERSION = "ap-fast-space-13-lead-grid";
+export const FAST_ENGINE_VERSION = "ap-fast-space-12-mix-round2";
 
 /**
  * Post level-match fader from role hierarchy (linear).
@@ -829,12 +822,7 @@ export async function runFastArrangement(opts: {
   const processOrder = opts.vocals
     .map((v, idx) => ({ v, idx, isLead: layerRole(v) === "lead" }))
     .sort((a, b) => (a.isLead === b.isLead ? a.idx - b.idx : a.isLead ? -1 : 1));
-  const leadRefs: { startMs: number; pcm: PcmStereo; guardPcm?: PcmStereo }[] = [];
-  // Lead-to-grid timing (AP_LEAD_GRID=0 disables): beat grid estimated once,
-  // lazily on the first lead layer. Confidence-gated inside alignLeadToGrid —
-  // weak grid / inconsistent offsets are an exact no-op.
-  let beatGrid: BeatGridEstimate | null = null;
-  let beatGridTried = false;
+  const leadRefs: { startMs: number; pcm: PcmStereo }[] = [];
 
   // AP_STACK_SPREAD: alternate L/R pans per role group + section (input order).
   const spreadOn = stackSpreadEnabled();
@@ -921,9 +909,7 @@ export async function runFastArrangement(opts: {
         const ref = leadRefs.find((r) => Math.abs(r.startMs - layerStartMs) <= 100);
         if (ref) {
           try {
-            // guardPcm is the lead before lead-to-grid moved it: a duplicated
-            // lead take is identical to that, not to the corrected lead.
-            const g = envelopeIdenticalToLead(pcm, ref.guardPcm ?? ref.pcm, layerStartMs - ref.startMs);
+            const g = envelopeIdenticalToLead(pcm, ref.pcm, layerStartMs - ref.startMs);
             if (g.identical) {
               identicalNote =
                 `identical_to_lead corr=${g.correlation.toFixed(4)} rms_ratio=${g.rmsRatio.toFixed(3)}` +
@@ -1005,53 +991,10 @@ export async function runFastArrangement(opts: {
               : "pitch_bypass_stack",
         ];
       }
-      // Lead-to-grid timing: correct a consistent late/early offset vs the
-      // beat's eighth-note grid, then nudge outlier phrases (capped,
-      // confidence-gated, laid-back feel preserved — see timing/lead-grid).
-      // Runs before the lead reference is stored, so doubles keep aligning
-      // to the corrected lead exactly as before. Lead only; "Keep my sound"
-      // layers are never moved.
-      let leadGridReport: LeadGridReport | null = null;
-      let leadGuardPcm: PcmStereo | null = null;
-      if (role === "lead" && !policy.keepMySound && leadGridEnabled()) {
-        try {
-          if (!beatGridTried) {
-            beatGridTried = true;
-            beatGrid = estimateBeatGrid(beat, opts.bpm ?? null);
-          }
-          if (beatGrid) {
-            const aligned = alignLeadToGrid({
-              lead: pcm,
-              grid: beatGrid,
-              startMs: Math.max(0, Number(v.startMs) || 0),
-              genre: opts.genre ?? null,
-            });
-            leadGridReport = aligned.report;
-            if (aligned.report.applied) {
-              // alignLeadToGrid never mutates its input, so the old channel
-              // arrays are the pre-grid lead (identical-audio guard reference).
-              leadGuardPcm = { left: pcm.left, right: pcm.right, sampleRate: pcm.sampleRate };
-              pcm.left = aligned.pcm.left;
-              pcm.right = aligned.pcm.right;
-            }
-          }
-        } catch (ge) {
-          leadGridReport = null;
-          console.warn(
-            "[fast-produce] lead-to-grid failed",
-            ge instanceof Error ? ge.message : ge
-          );
-        }
-      }
-
       // Keep the processed (pitch-polished) lead as the timing reference for support layers.
       if (role === "lead") {
         try {
-          leadRefs.push({
-            startMs: Math.max(0, Number(v.startMs) || 0),
-            pcm: cloneStereo(pcm),
-            guardPcm: leadGuardPcm ?? undefined,
-          });
+          leadRefs.push({ startMs: Math.max(0, Number(v.startMs) || 0), pcm: cloneStereo(pcm) });
         } catch {
           /* reference optional */
         }
@@ -1312,7 +1255,6 @@ export async function runFastArrangement(opts: {
         spaceNotes: spaceNotes.slice(0, 8),
         sectionRide: sectionRideNotes.slice(0, 6),
         pitch: pitchNotes,
-        leadGrid: leadGridReport,
         deess: deessNote,
         dynamics: dynNote,
         rideRangeDb,
