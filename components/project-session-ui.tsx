@@ -115,7 +115,10 @@ import { audioBlobToWavDetailed } from "@/lib/client/export-wav";
 import { createPcmCapture, takeClippedAudibly, type PcmCapture, type PcmTake } from "@/lib/audio/pcm-capture";
 import { scoreCaptureBlob, type CaptureGateResult } from "@/lib/audio/capture-gate";
 import { CaptureLevelMeter } from "@/components/booth/capture-level-meter";
-import { AudioSetupModal } from "@/components/booth/audio-setup-modal";
+import {
+  AudioSetupModal,
+  headphonesPromptForOutput,
+} from "@/components/booth/audio-setup-modal";
 import { PlanEditor, type PlanEditorTask } from "@/components/plan-editor";
 import { canProduce, type PlanMode } from "@/lib/plan";
 import { prepareTakesForProduce } from "@/lib/client/prepare-takes-for-produce";
@@ -3670,12 +3673,7 @@ export default function ProjectDetailPage() {
   // Capture gate: headphones prompt for the current monitor route, and the
   // pre-produce warning list (guidance only — Make is never blocked).
   const monitorMode = classifyMonitorMode(selectedSpeakerId);
-  const headphonesPrompt =
-    monitorMode === "PHONE_SPEAKER"
-      ? "The beat is playing out of the speaker, so the mic will hear it too. Headphones keep the beat out of your vocal — then hold the phone 15–20 cm away, slightly off-axis, in a quiet, soft room."
-      : monitorMode === "AIRPODS" || monitorMode === "BLUETOOTH"
-        ? "Bluetooth can lag and its mic sounds muffled — wired headphones plus the phone mic usually record cleaner. Hold the phone 15–20 cm away, slightly off-axis."
-        : "Headphones keep the beat out of the mic so only your voice is recorded. Hold the phone 15–20 cm away, slightly off-axis, and turn off fans/AC if you can.";
+  const headphonesPrompt = headphonesPromptForOutput(selectedSpeakerId);
   const captureWarnings = tasks
     .filter((t) => captureGateByTask[t.id]?.severity === "warn")
     .map(
