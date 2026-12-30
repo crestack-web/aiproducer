@@ -18,6 +18,7 @@ export function BoothMakeStep({
   error,
   preview,
   canMake,
+  captureWarnings,
   onMake,
   onBack,
   onMore,
@@ -28,6 +29,8 @@ export function BoothMakeStep({
   error: string | null;
   preview: ReactNode;
   canMake: boolean;
+  /** Capture-gate warnings for kept takes. Guidance only — never blocks Make. */
+  captureWarnings?: string[] | null;
   onMake: () => void;
   onBack: () => void;
   onMore: () => void;
@@ -125,6 +128,23 @@ export function BoothMakeStep({
       <h1 className="bx-h1">Hear it together</h1>
       <p className="bx-sub">Your beat with every part you kept. Happy? Make your song.</p>
       {error ? <p className="bx-error">{error}</p> : null}
+      {captureWarnings && captureWarnings.length ? (
+        <div className="bx-make-warnings" role="note">
+          <p>
+            <strong>Before you make it:</strong>{" "}
+            {captureWarnings.length === 1
+              ? "one take was flagged by the capture check."
+              : `${captureWarnings.length} takes were flagged by the capture check.`}{" "}
+            You can still make your song — retaking these parts usually sounds better than
+            fixing them in the mix.
+          </p>
+          <ul>
+            {captureWarnings.map((w) => (
+              <li key={w}>{w}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       {preview}
       <div className="bx-dock">
         <div className="bx-dock-inner">

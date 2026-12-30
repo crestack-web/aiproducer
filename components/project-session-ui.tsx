@@ -26,11 +26,7 @@ import {
 } from "@/lib/vocals-guidance/track-guidance";
 import { ApChat } from "@/components/ap-chat";
 import { SongPreviewPlayer, type SongPreviewLayer } from "@/components/song-preview-player";
-import {
-  MicInputPicker,
-  SpeakerOutputPicker,
-  routePlaybackToPreferredOutput,
-} from "@/components/mic-input-picker"
+import { routePlaybackToPreferredOutput } from "@/components/mic-input-picker"
 import {
   readPreferredMicId,
   readPreferredSpeakerId,
@@ -117,6 +113,9 @@ import {
 } from "@/lib/client/recording-analysis";
 import { audioBlobToWavDetailed } from "@/lib/client/export-wav";
 import { createPcmCapture, takeClippedAudibly, type PcmCapture, type PcmTake } from "@/lib/audio/pcm-capture";
+import { scoreCaptureBlob, type CaptureGateResult } from "@/lib/audio/capture-gate";
+import { CaptureLevelMeter } from "@/components/booth/capture-level-meter";
+import { AudioSetupModal } from "@/components/booth/audio-setup-modal";
 import { PlanEditor, type PlanEditorTask } from "@/components/plan-editor";
 import { canProduce, type PlanMode } from "@/lib/plan";
 import { prepareTakesForProduce } from "@/lib/client/prepare-takes-for-produce";
@@ -525,7 +524,9 @@ export default function ProjectDetailPage() {
   const [selectedMicId, setSelectedMicId] = useState("");
   const [selectedSpeakerId, setSelectedSpeakerId] = useState("__handset__");
   /** Full mic/speaker pickers: only forced until the artist confirms once on this device. */
-  const [audioSetupOpen, setAudioSetupOpen] = useState(true);
+  /** Audio-setup modal (capture gate). Auto-opens once if never confirmed. */
+  const [audioSetupOpen, setAudioSetupOpen] = useState(false);
+  const [setupPromptPending, setSetupPromptPending] = useState(false);
   const audioPrefsHydrated = useRef(false);
   const [previewLayers, setPreviewLayers] = useState<SongPreviewLayer[]>([]);
   const [previewBeatUrl, setPreviewBeatUrl] = useState<string | null>(null);
@@ -576,6 +577,12 @@ export default function ProjectDetailPage() {
   const lastBlobAnalysisRef = useRef<CaptureBleedAnalysis | null>(null);
   // One gentle setup hint for the last take (null = nothing stood out)
   const [takeSetupHint, setTakeSetupHint] = useState<SetupHint | null>(null);
+  // Capture gate (Move 1): per-task verdict for the kept take. Warn/retake
+  // guidance only — never blocks Keep or Produce, never spends credits.
+  const [captureGateByTask, setCaptureGateByTask] = useState<Record<string, CaptureGateResult>>({});
+  const [captureGateChecking, setCaptureGateChecking] = useState(false);
+  const [rawMicWarning, setRawMicWarning] = useState<string | null>(null);
+  const rawMicProcessingRef = useRef(false);
   const lastCaptureDeviceRef = useRef<{
     actualInput?: string | null;
     actualInputLabel?: string | null;
@@ -653,9 +660,9 @@ export default function ProjectDetailPage() {
       setSelectedSpeakerId(spk);
       selectedMicIdRef.current = mic;
       selectedSpeakerIdRef.current = spk;
-      setAudioSetupOpen(!confirmed);
+      setSetupPromptPending(!confirmed);
     } catch {
-      setAudioSetupOpen(true);
+      setSetupPromptPending(true);
     }
   }, []);
 
@@ -1712,6 +1719,46 @@ export default function ProjectDetailPage() {
     }
   }
 
+  /**
+   * Score a finished take before produce (clipping / level / SNR / silence /
+   * bandwidth / reverb tail / beat bleed). Best-effort and parallel to the
+   * upload — a decode failure simply shows no verdict.
+   */
+  async function runCaptureGate(task: Task, blob: Blob) {
+    setCaptureGateChecking(true);
+    try {
+      const result = await scoreCaptureBlob(blob, {
+        monitorSpeakers: classifyMonitorMode(selectedSpeakerIdRef.current) === "PHONE_SPEAKER",
+        callProcessingOn: rawMicProcessingRef.current,
+      });
+      if (result) {
+        setCaptureGateByTask((prev) => ({ ...prev, [task.id]: result }));
+        try {
+          sessionStorage.setItem(
+            "studio_last_capture_gate",
+            JSON.stringify({ taskId: task.id, ...result, at: Date.now() })
+          );
+        } catch {
+          /* ignore */
+        }
+      }
+    } catch {
+      /* gate is guidance only */
+    } finally {
+      setCaptureGateChecking(false);
+    }
+  }
+
+  function clearCaptureGate(taskId: string | null | undefined) {
+    if (!taskId) return;
+    setCaptureGateByTask((prev) => {
+      if (!(taskId in prev)) return prev;
+      const next = { ...prev };
+      delete next[taskId];
+      return next;
+    });
+  }
+
   function beginMediaCapture(stream: MediaStream, task: Task) {
 
     chunksRef.current = [];
@@ -1764,6 +1811,8 @@ export default function ProjectDetailPage() {
         /* ignore */
       }
       setPhase("review");
+      // Capture gate on exactly what will be saved/produced (PCM WAV when present).
+      void runCaptureGate(task, pcmTake ? pcmTake.blob : blob);
       void loadReviewOverdubs(task);
       setUploading(true);
       setProducerTip(null);
@@ -2031,6 +2080,7 @@ export default function ProjectDetailPage() {
     recordingStartPerfRef.current = performance.now();
     lastBlobAnalysisRef.current = null;
     setTakeSetupHint(null);
+    clearCaptureGate(task.id);
     // Beat seeks to canonical section start (musical position), not 0
     if (beatAudioRef.current && beatUrl) {
       void routePlaybackToPreferredOutput(beatAudioRef.current, selectedSpeakerIdRef.current || undefined);
@@ -2408,8 +2458,11 @@ export default function ProjectDetailPage() {
       } catch {
         /* ignore */
       }
+      setRawMicWarning(opened.info.rawMic?.warning ?? null);
+      rawMicProcessingRef.current = (opened.info.rawMic?.processingOn.length ?? 0) > 0;
       const qualityWarn = describeInputQualityWarning(opened.info);
-      if (qualityWarn) {
+      // Raw-mic warning shows in the verdict card + audio-setup modal; do not duplicate as error.
+      if (qualityWarn && qualityWarn !== opened.info.rawMic?.warning) {
         setError(qualityWarn);
       } else if (opened.fellBack && opened.info.routingStatus === "FALLBACK") {
         setError(
@@ -2558,6 +2611,8 @@ export default function ProjectDetailPage() {
     setUploading(true);
     setPhase("review");
     setLocalBlobUrl(URL.createObjectURL(file));
+    clearCaptureGate(current.id);
+    void runCaptureGate(current, file);
     try {
       const form = new FormData();
       form.append("file", file);
@@ -3209,6 +3264,14 @@ export default function ProjectDetailPage() {
 
   // ── New Booth (Suno-style) presentation state ──────────────────────────
   const [stageOpen, setStageOpen] = useState(false);
+  // First time on the record stage with unconfirmed setup: open the modal
+  // once. Closing confirms it; recording is never permanently blocked.
+  useEffect(() => {
+    if (setupPromptPending && screen === "session" && stageOpen && phase === "ready") {
+      setSetupPromptPending(false);
+      setAudioSetupOpen(true);
+    }
+  }, [setupPromptPending, screen, stageOpen, phase]);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   /** AI guidance toggle, shared with the Console AI guide preference. */
   const [aiGuideEnabled, setAiGuideEnabled] = useState(true);
@@ -3219,7 +3282,7 @@ export default function ProjectDetailPage() {
       /* keep default on */
     }
   }, []);
-  const [advancedPanel, setAdvancedPanel] = useState<"menu" | "audio" | "plan">("menu");
+  const [advancedPanel, setAdvancedPanel] = useState<"menu" | "plan">("menu");
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [handingOff, setHandingOff] = useState(false);
   const boothUploadRef = useRef<HTMLInputElement | null>(null);
@@ -3354,7 +3417,7 @@ export default function ProjectDetailPage() {
     setRelabelToast(relabelConfirmation(choice));
   }
 
-  function openAdvanced(panel: "menu" | "audio" | "plan" = "menu") {
+  function openAdvanced(panel: "menu" | "plan" = "menu") {
     setAdvancedPanel(panel);
     setAdvancedOpen(true);
   }
@@ -3431,6 +3494,7 @@ export default function ProjectDetailPage() {
   }
 
   function resetTakeForRetry() {
+    clearCaptureGate(current?.id);
     setError(null);
     setLocalBlobUrl(null);
     setSavedRecordingId(null);
@@ -3545,9 +3609,12 @@ export default function ProjectDetailPage() {
     },
     {
       key: "audio",
-      label: "Mic & headphones",
-      hint: "Choose your input and where you hear the beat",
-      onSelect: () => setAdvancedPanel("audio"),
+      label: "Audio setup",
+      hint: "Headphones, mic check and level — opens the setup modal",
+      onSelect: () => {
+        setAdvancedOpen(false);
+        setAudioSetupOpen(true);
+      },
     },
     ...(planSourceRows.length > 0
       ? [{ key: "plan", label: "Edit song plan", hint: "Add, remove or move parts", onSelect: () => setAdvancedPanel("plan") }]
@@ -3599,6 +3666,22 @@ export default function ProjectDetailPage() {
     ) : null;
 
   const stepIndex = current ? boothParts.findIndex((p) => p.id === current.id) : -1;
+
+  // Capture gate: headphones prompt for the current monitor route, and the
+  // pre-produce warning list (guidance only — Make is never blocked).
+  const monitorMode = classifyMonitorMode(selectedSpeakerId);
+  const headphonesPrompt =
+    monitorMode === "PHONE_SPEAKER"
+      ? "The beat is playing out of the speaker, so the mic will hear it too. Headphones keep the beat out of your vocal — then hold the phone 15–20 cm away, slightly off-axis, in a quiet, soft room."
+      : monitorMode === "AIRPODS" || monitorMode === "BLUETOOTH"
+        ? "Bluetooth can lag and its mic sounds muffled — wired headphones plus the phone mic usually record cleaner. Hold the phone 15–20 cm away, slightly off-axis."
+        : "Headphones keep the beat out of the mic so only your voice is recorded. Hold the phone 15–20 cm away, slightly off-axis, and turn off fans/AC if you can.";
+  const captureWarnings = tasks
+    .filter((t) => captureGateByTask[t.id]?.severity === "warn")
+    .map(
+      (t) =>
+        `${sectionLabel(t)} ${t.title?.trim() || humanTitle(t.type)}: ${captureGateByTask[t.id].title} — ${captureGateByTask[t.id].action}`
+    );
 
   return (
     <AppShell active="studio" userName={boothUserName} userSeed={stableAvatarSeed({ userId: boothUserId, email: boothUserEmail, name: boothUserName })}>
@@ -3690,6 +3773,11 @@ export default function ProjectDetailPage() {
               monitorKindFromMode(classifyMonitorMode(selectedSpeakerId))
             )}
             setupHint={takeSetupHint}
+            captureGate={current ? captureGateByTask[current.id] ?? null : null}
+            captureGateChecking={captureGateChecking}
+            rawMicWarning={rawMicWarning}
+            levelMeter={<CaptureLevelMeter stream={micStream} />}
+            onOpenAudioSetup={() => setAudioSetupOpen(true)}
             onRelabel={
               savedRecordingId || isTaskDone(current) ? () => openRelabel(current.id) : undefined
             }
@@ -3743,6 +3831,7 @@ export default function ProjectDetailPage() {
             stageText={produceStage ? humanProduceStage(produceStage) : null}
             error={error || previewError}
             canMake={canMakeSong(boothParts) || coreDone(tasks).length > 0}
+            captureWarnings={captureWarnings}
             onMake={startProduce}
             onBack={() => {
               setSectionPreviewOnly(false);
@@ -3838,28 +3927,10 @@ export default function ProjectDetailPage() {
 
         <BoothAdvancedSheet
           open={advancedOpen}
-          title={advancedPanel === "audio" ? "Mic & headphones" : advancedPanel === "plan" ? "Edit song plan" : "Advanced"}
+          title={advancedPanel === "plan" ? "Edit song plan" : "Advanced"}
           items={advancedPanel === "menu" ? advancedItems : undefined}
           onClose={() => setAdvancedOpen(false)}
         >
-          {advancedPanel === "audio" ? (
-            <div>
-              <MicInputPicker selectedDeviceId={selectedMicId} onSelect={onMicSelect} disabled={boothBusy} />
-              <SpeakerOutputPicker selectedDeviceId={selectedSpeakerId} onSelect={onSpeakerSelect} disabled={boothBusy} />
-              <button
-                type="button"
-                className="ap-sheet-btn primary"
-                style={{ marginTop: 14 }}
-                onClick={() => {
-                  writeAudioSetupConfirmed(true);
-                  setAudioSetupOpen(false);
-                  setAdvancedOpen(false);
-                }}
-              >
-                Done
-              </button>
-            </div>
-          ) : null}
           {advancedPanel === "plan" ? (
             <PlanEditor
               projectId={id}
@@ -3877,6 +3948,24 @@ export default function ProjectDetailPage() {
             />
           ) : null}
         </BoothAdvancedSheet>
+
+        <AudioSetupModal
+          open={audioSetupOpen && !boothBusy}
+          onClose={() => {
+            writeAudioSetupConfirmed(true);
+            setSetupPromptPending(false);
+            setAudioSetupOpen(false);
+          }}
+          headphonesPrompt={headphonesPrompt}
+          selectedMicId={selectedMicId}
+          onMicSelect={onMicSelect}
+          selectedSpeakerId={selectedSpeakerId}
+          onSpeakerSelect={onSpeakerSelect}
+          monitorSpeakers={monitorMode === "PHONE_SPEAKER"}
+          disabled={boothBusy}
+          rawMicWarning={rawMicWarning}
+          lastGate={current ? captureGateByTask[current.id] ?? null : null}
+        />
 
         <ConsoleHandoffSheet
           open={handoffOpen}
