@@ -101,6 +101,7 @@ export function MicInputPicker({ selectedDeviceId, onSelect, disabled, compact, 
           echoCancellation: false,
           noiseSuppression: false,
           autoGainControl: false,
+          channelCount: { ideal: 1 },
         },
       });
       stream.getTracks().forEach((t) => t.stop());
@@ -354,8 +355,8 @@ export function MicInputPicker({ selectedDeviceId, onSelect, disabled, compact, 
       {!minimal && (
       <p style={{ margin: "10px 0 0", fontSize: 11.5, color: C.textMuted, lineHeight: 1.4 }}>
         Best setup: keep EarPods / headphones plugged in for the beat, and pick the phone mic only if
-        you want the built-in mic. We keep echo cancellation on so the beat is less likely to bleed
-        into your take. Bluetooth can add latency.
+        you want the built-in mic. We record raw (no call-style processing), so headphones are what
+        keep the beat out of your take. Bluetooth can add latency.
       </p>
       )}
 
@@ -372,19 +373,19 @@ export function MicInputPicker({ selectedDeviceId, onSelect, disabled, compact, 
  * Speaker output is independent (HTMLMediaElement.setSinkId on the beat element).
  * Mic constraints never set audiooutput — they only affect capture.
  *
- * For singing we keep echoCancellation (reduces beat bleed) but turn off
- * noiseSuppression + autoGainControl, which often make mobile takes sound
- * thin, pumped, or "underwater".
+ * Raw capture (capture gate): echoCancellation, noiseSuppression and
+ * autoGainControl all off, mono — call-style processing ducks sustained
+ * singing and pumps gain. Headphones, not AEC, keep the beat out.
  *
  * When the artist picks a specific mic, use `exact` so we do not silently
  * fall through to a weak headset mic while EarPods are connected.
  */
 export function micAudioConstraints(deviceId: string): MediaTrackConstraints {
   const base: MediaTrackConstraints = {
-    echoCancellation: true,
+    echoCancellation: false,
     noiseSuppression: false,
     autoGainControl: false,
-    channelCount: 1,
+    channelCount: { ideal: 1 },
   };
   if (deviceId) {
     return { ...base, deviceId: { exact: deviceId } };
@@ -615,7 +616,12 @@ export function SpeakerOutputPicker({ selectedDeviceId, onSelect, disabled }: Sp
     try {
       if (navigator.mediaDevices?.getUserMedia) {
         const stream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true },
+          audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          channelCount: { ideal: 1 },
+        },
         });
         stream.getTracks().forEach((t) => t.stop());
       }
@@ -869,10 +875,10 @@ export async function openMicStream(
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: {
-            echoCancellation: true,
+            echoCancellation: false,
             noiseSuppression: false,
             autoGainControl: false,
-            channelCount: 1,
+            channelCount: { ideal: 1 },
             deviceId: { ideal: preferredDeviceId },
           },
         });

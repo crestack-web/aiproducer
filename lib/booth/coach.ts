@@ -109,13 +109,13 @@ export function setupTips(device: DeviceKind, monitor: MonitorKind): string[] {
     tips.push("Headphones help: the mic only hears your voice, not the beat.");
   }
   if (device === "phone") {
-    tips.push("Hold the phone about a hand's width from your mouth, with the bottom (the mic) pointing at you.");
+    tips.push("Hold the phone 15–20 cm from your mouth, slightly off-axis, with the bottom (the mic) pointing at you. Loudest notes should land in the meter's green zone (−12 to −6).");
     tips.push("Keep it still. A stand, a stack of books or a friend holding it all work.");
   } else if (device === "laptop") {
     tips.push("Sit close to the laptop and face its screen. The built-in mic is usually near the top.");
     tips.push("A plug-in USB mic or headset mic often picks up more detail than the built-in one.");
   } else {
-    tips.push("Keep the mic about a hand's width from your mouth and stay at the same distance.");
+    tips.push("Keep the mic 15–20 cm from your mouth, slightly off-axis, and stay at the same distance.");
   }
   tips.push("A small room with soft things — a closet of clothes, curtains, a bed — sounds less echoey than a big empty one.");
   tips.push("Turn off fans and AC if you can, and close the window.");
@@ -166,7 +166,7 @@ export function assessTakeSetup(input: {
       title: "Your voice came through quite quietly",
       body:
         input.device === "phone"
-          ? "Bringing the phone a bit closer — about a hand's width from your mouth — usually helps."
+          ? "Bringing the phone a bit closer — 15–20 cm from your mouth — usually helps."
           : "Sitting a bit closer to the mic usually helps.",
     };
   }
