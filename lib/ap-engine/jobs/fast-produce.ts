@@ -92,6 +92,7 @@ import { processLeadDynamics } from "@/lib/ap-engine/production/lead-dynamics";
 import { applyVocalSpaceDry } from "@/lib/ap-engine/space/apply";
 import { addSpaceBusReturns, applySectionSpaceEnvelope, type SpaceSends } from "@/lib/ap-engine/space/bus";
 import { estimateKeyFromBeat } from "@/lib/ap-engine/fullness/key-detect";
+import { loopExtendBeatPcm } from "@/lib/audio/beat-qc";
 import type { VocalSpaceDecision } from "@/lib/ap-engine/space/decide";
 import { applyDynamicVocalCarve } from "@/lib/ap-engine/mix/dynamic-carve";
 import {
@@ -1291,13 +1292,47 @@ export async function runFastArrangement(opts: {
     const end = Math.floor((L.startMs / 1000) * sampleRate) + L.pcm.left.length;
     if (end > totalSamples) totalSamples = end;
   }
+  // Vocals running past the beat used to sing over silence. Loop-extend the
+  // beat's strongest groove section instead: whole bars with a short
+  // crossfade when tempo is known, a safe high-energy loop otherwise.
+  // AP_BEAT_LOOP=0 restores the old silence pad.
+  let beatLoopDiag: Record<string, unknown> | null = null;
   if (totalSamples > beat.left.length) {
-    const nl = new Float32Array(totalSamples);
-    const nr = new Float32Array(totalSamples);
-    nl.set(beat.left);
-    nr.set(beat.right);
-    beat.left = nl;
-    beat.right = nr;
+    if (process.env.AP_BEAT_LOOP === "0") {
+      const nl = new Float32Array(totalSamples);
+      const nr = new Float32Array(totalSamples);
+      nl.set(beat.left);
+      nr.set(beat.right);
+      beat.left = nl;
+      beat.right = nr;
+      beatLoopDiag = { looped: false, reason: "disabled" };
+    } else {
+      try {
+        const extended = loopExtendBeatPcm(beat, totalSamples, { bpm: opts.bpm ?? null });
+        beat.left = extended.pcm.left;
+        beat.right = extended.pcm.right;
+        beatLoopDiag = {
+          looped: extended.looped,
+          bar_aligned: extended.barAligned,
+          loop_start_ms: Math.round((extended.loopStartSample / sampleRate) * 1000),
+          loop_length_ms: Math.round((extended.loopLengthSamples / sampleRate) * 1000),
+          crossfade_ms: Math.round((extended.crossfadeSamples / sampleRate) * 1000),
+          repeats: extended.repeats,
+          extended_ms: Math.round(((totalSamples - beatNorm.pcm.left.length) / sampleRate) * 1000),
+        };
+        console.info("[fast-produce] beat loop-extend", JSON.stringify(beatLoopDiag));
+      } catch (loopErr) {
+        // Never fail produce over the loop: fall back to silence padding.
+        console.warn("[fast-produce] beat loop failed; silence pad", loopErr);
+        const nl = new Float32Array(totalSamples);
+        const nr = new Float32Array(totalSamples);
+        nl.set(beat.left.subarray(0, Math.min(beat.left.length, totalSamples)));
+        nr.set(beat.right.subarray(0, Math.min(beat.right.length, totalSamples)));
+        beat.left = nl;
+        beat.right = nr;
+        beatLoopDiag = { looped: false, reason: "error" };
+      }
+    }
   }
 
   // --- Phase 1: Vocal Arrangement Mind (section map + automation) ---
@@ -2017,6 +2052,7 @@ export async function runFastArrangement(opts: {
     carve_low_mid_max_depth_db: Math.round(carveLowMidMaxDb * 100) / 100,
     carve_mid_max_depth_db: Math.round(carveMidMaxDb * 100) / 100,
     beat_key: beatKeyDiag,
+    beat_loop: beatLoopDiag,
     section_space: sectionSpaceDiag,
     trailing_trim_ms: trailingTrimMs,
     duckDb,
