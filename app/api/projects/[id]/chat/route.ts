@@ -30,11 +30,15 @@ import {
   needsConfirmation,
 } from "@/lib/ap-chat/validate";
 import { buildChatContext, suggestionsForContext } from "@/lib/ap-chat/context";
+import { needsListening, listeningCacheKey, audioModel } from "@/lib/ap-chat/listening";
+import { listenToAudio, type ListenTarget } from "@/lib/ap-chat/listen-server";
+import { isStoragePath } from "@/lib/storage";
 import {
   buildChatSystemPrompt,
   buildChatUserPrompt,
   parseModelPlan,
   fallbackPlan,
+  sanitizeReplyAgainstContext,
 } from "@/lib/ap-chat/llm";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -212,16 +216,18 @@ function sanitizeHints(body: Partial<ApChatRequest>): ClientHints {
  * null/empty on failure so chat still answers (honestly, with less info)
  * instead of 500ing when e.g. a quota read hiccups.
  */
+type ServerContext = { ctx: ApChatContext; listenTarget: ListenTarget | null };
+
 async function buildServerContext(
   service: Service,
   loaded: LoadedProject,
   userId: string,
   hints: ClientHints
-): Promise<ApChatContext> {
+): Promise<ServerContext> {
   const { project, metadata } = loaded;
   const projectId = String(project.id);
 
-  const [beatRes, sectionsRes, tasksRes, recordingsRes, produce, wallet, beatQuota] =
+  const [beatRes, sectionsRes, tasksRes, recordingsRes, produce, wallet, beatQuota, masterRes, songRes, jobsRes] =
     await Promise.all([
       (async (): Promise<Row | null> => {
         try {
@@ -275,7 +281,7 @@ async function buildServerContext(
         try {
           const { data } = await service
             .from("recordings")
-            .select("id, task_id, audio_path, is_selected")
+            .select("id, task_id, audio_path, is_selected, duration_ms, timeline_start_ms, timeline_end_ms, placement_start_ms")
             .eq("project_id", projectId)
             .limit(1000);
           return (data as Row[] | null) ?? [];
@@ -286,6 +292,43 @@ async function buildServerContext(
       getProduceQuota(service, projectId, userId).catch(() => null),
       getCreditWallet(userId).catch(() => null),
       getBeatGenQuota(userId).catch(() => null),
+      (async (): Promise<Row | null> => {
+        try {
+          const { data } = await service
+            .from("audio_versions")
+            .select("*")
+            .eq("project_id", projectId)
+            .eq("kind", "master")
+            .order("version", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          return (data as Row | null) ?? null;
+        } catch { return null; }
+      })(),
+      (async (): Promise<Row | null> => {
+        try {
+          const { data } = await service
+            .from("songs")
+            .select("id, audio_path, status, version, metadata, created_at")
+            .eq("project_id", projectId)
+            .order("created_at", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          return (data as Row | null) ?? null;
+        } catch { return null; }
+      })(),
+      (async (): Promise<Row[]> => {
+        try {
+          const { data } = await service
+            .from("jobs")
+            .select("id, type, status, output_data, created_at, completed_at")
+            .eq("project_id", projectId)
+            .eq("type", "PRODUCE_SONG")
+            .order("created_at", { ascending: false })
+            .limit(10);
+          return (data as Row[] | null) ?? [];
+        } catch { return []; }
+      })(),
     ]);
 
   const beat = beatRes;
@@ -294,9 +337,23 @@ async function buildServerContext(
   // Takes per task: a task "has audio" when any take has a path; a selected
   // take counts the same (selection only matters for which take plays).
   const tasksWithAudio = new Set<string>();
+  const takesByTask = new Map<string, { takes: number; selected: number; start: number | null; end: number | null }>();
+  let selectedVocalPath: string | null = null;
   for (const rec of recordingsRes) {
     const taskId = str(rec.task_id);
-    if (taskId && str(rec.audio_path)) tasksWithAudio.add(taskId);
+    if (!taskId || !str(rec.audio_path)) continue;
+    tasksWithAudio.add(taskId);
+    const agg = takesByTask.get(taskId) ?? { takes: 0, selected: 0, start: null, end: null };
+    agg.takes++;
+    if (rec.is_selected === true) {
+      agg.selected++;
+      if (!selectedVocalPath) selectedVocalPath = str(rec.audio_path);
+    }
+    const start = num(rec.timeline_start_ms) ?? num(rec.placement_start_ms);
+    const end = num(rec.timeline_end_ms) ?? (start !== null && num(rec.duration_ms) ? start + (num(rec.duration_ms) as number) : null);
+    if (start !== null) agg.start = agg.start === null ? start : Math.min(agg.start, start);
+    if (end !== null) agg.end = agg.end === null ? end : Math.max(agg.end, end);
+    takesByTask.set(taskId, agg);
   }
 
   const clientTrackLabels = new Map(hints.tracks.map((t) => [t.id, t.label]));
@@ -330,6 +387,10 @@ async function buildServerContext(
       kind: "vocal",
       role: type,
       hasAudio,
+      takeCount: takesByTask.get(id)?.takes ?? 0,
+      selectedTakeCount: takesByTask.get(id)?.selected ?? 0,
+      clipStartMs: takesByTask.get(id)?.start ?? num(task.start_ms),
+      clipEndMs: takesByTask.get(id)?.end ?? num(task.end_ms),
     });
   }
 
@@ -363,14 +424,65 @@ async function buildServerContext(
       )
     : undefined;
 
-  const hasMaster = Boolean(produce && produce.used > 0);
+  // Produced master is a fact from real rows (audio_versions, songs,
+  // completed produce job) — never inferred from quota alone, which
+  // previously let AP deny a master that exists.
+  const doneJob = jobsRes.find(
+    (j) => (j.status === "complete" || j.status === "completed") && asRecord(j.output_data)
+  );
+  const jobOut = asRecord(doneJob?.output_data);
+  const masterPath =
+    (str(masterRes?.audio_path) && isStoragePath(str(masterRes?.audio_path)) ? str(masterRes?.audio_path) : null) ||
+    (str(songRes?.audio_path) && isStoragePath(str(songRes?.audio_path)) ? str(songRes?.audio_path) : null) ||
+    [jobOut.master_storage_path, jobOut.master_path, jobOut.mix_storage_path]
+      .map((v) => str(v))
+      .find((v) => v && isStoragePath(v)) ||
+    null;
+  const masterSource = masterRes?.audio_path
+    ? "audio_versions"
+    : songRes?.audio_path
+      ? "songs"
+      : masterPath
+        ? "produce job"
+        : null;
+  const masterVersion = num(masterRes?.version) ?? num(songRes?.version);
+  const masterCreatedAt = str(masterRes?.created_at) || str(songRes?.created_at) || str(doneJob?.completed_at) || str(doneJob?.created_at);
+  const hasMaster = Boolean(masterPath) || Boolean(produce && produce.used > 0);
+  // Measured analysis stored by produce/QC, wherever it landed.
+  const analysis: string[] = [];
+  const collectAnalysis = (obj: Row, prefix: string, depth: number) => {
+    if (depth > 3 || analysis.length >= 12) return;
+    for (const [k, v] of Object.entries(obj)) {
+      if (analysis.length >= 12) return;
+      if (/(path|url|key|id)$/i.test(k)) continue;
+      if (typeof v === "number" && /loudness|lufs|peak|width|integrated|duration|rms|crest|dynamic/i.test(k)) {
+        analysis.push(`${prefix}${k}=${Math.round(v * 100) / 100}`);
+      } else if (typeof v === "string" && /qc|verdict|quality/i.test(k) && v.length <= 120) {
+        analysis.push(`${prefix}${k}=${v}`);
+      } else if (v && typeof v === "object" && !Array.isArray(v) && /analysis|qc|master|metrics|loudness/i.test(k)) {
+        collectAnalysis(v as Row, `${k}.`, depth + 1);
+      }
+    }
+  };
+  collectAnalysis(asRecord(masterRes?.metadata), "", 0);
+  collectAnalysis(asRecord(songRes?.metadata), "", 0);
+  collectAnalysis(jobOut, "", 0);
+  const masterDurationMs =
+    num(asRecord(masterRes?.metadata).duration_ms) ?? num(jobOut.duration_ms) ?? num(jobOut.master_duration_ms);
+  const listenTarget: ListenTarget | null = masterPath
+    ? { audioPath: masterPath, label: `produced master${masterVersion ? ` v${masterVersion}` : ""}`, durationMs: masterDurationMs }
+    : hasBeat && str(beat?.audio_path)
+      ? { audioPath: str(beat?.audio_path) as string, label: "beat", durationMs: num(beat?.duration_ms) }
+      : selectedVocalPath
+        ? { audioPath: selectedVocalPath, label: "selected vocal take", durationMs: null }
+        : null;
   const direction = asRecord(metadata.production_direction);
   const lyricsRaw = metadata.ap_chat_lyrics;
   const lyricsPresent =
     (typeof lyricsRaw === "string" && lyricsRaw.trim().length > 0) ||
     Boolean(str(asRecord(lyricsRaw).text));
 
-  return buildChatContext({
+  const ctx = buildChatContext({
     projectId,
     title: str(project.title) || "Untitled",
     genre: str(project.genre),
@@ -400,7 +512,16 @@ async function buildServerContext(
       metadata.download_unlocked === true || metadata.session_paid === true,
     directionSummary: str(direction.plainSummary),
     lyricsPresent,
+    master: {
+      exists: hasMaster,
+      version: masterVersion,
+      source: masterSource,
+      createdAt: masterCreatedAt,
+      durationMs: masterDurationMs,
+    },
+    analysis: [...new Set(analysis)],
   });
+  return { ctx, listenTarget };
 }
 
 function contextSummary(ctx: ApChatContext, suggestions: string[]) {
@@ -416,6 +537,10 @@ function contextSummary(ctx: ApChatContext, suggestions: string[]) {
     downloadUnlocked: ctx.downloadUnlocked,
     directionSummary: ctx.directionSummary,
     lyricsPresent: ctx.lyricsPresent,
+    master: ctx.master,
+    listening: ctx.listening
+      ? { status: ctx.listening.status, target: ctx.listening.target }
+      : null,
     suggestions,
   };
 }
@@ -512,7 +637,7 @@ function finalizePlan(plan: ApChatPlan, ctx: ApChatContext): ApChatPlan {
     ...plan,
     reply:
       typeof plan.reply === "string" && plan.reply.trim()
-        ? plan.reply.trim()
+        ? sanitizeReplyAgainstContext(plan.reply.trim(), ctx)
         : "Done — tell me what you'd like next.",
     actions,
     needsConfirmation: confirm,
@@ -634,7 +759,7 @@ export async function GET(_req: Request, ctx: Ctx) {
     const loaded = await loadOwnedProject(service, projectId, user.id);
     if (!loaded) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
-    const chatCtx = await buildServerContext(service, loaded, user.id, EMPTY_HINTS);
+    const { ctx: chatCtx } = await buildServerContext(service, loaded, user.id, EMPTY_HINTS);
     const suggestions = safeSuggestions(chatCtx);
     return NextResponse.json({
       ok: true,
@@ -695,12 +820,59 @@ export async function POST(req: Request, ctx: Ctx) {
     const daily = checkRateLimit(`ap-chat-day:${user.id}`, 300, 24 * 60 * 60_000);
     if (!daily.ok) return rateLimited(daily.retryAfterSec);
 
-    const chatCtx = await buildServerContext(
+    const { ctx: chatCtx, listenTarget } = await buildServerContext(
       service,
       loaded,
       user.id,
       sanitizeHints(body)
     );
+    // A producer hears: on sound-judgement questions, listen to the
+    // real audio (cached per master version) before answering.
+    if (needsListening(message)) {
+      const cache = asRecord(loaded.metadata.ap_chat_listening);
+      const key = listenTarget
+        ? listeningCacheKey({
+            audioPath: listenTarget.audioPath,
+            version: chatCtx.master.version,
+            createdAt: chatCtx.master.createdAt,
+            model: audioModel(),
+          })
+        : null;
+      if (key && cache.key === key && str(cache.summary)) {
+        chatCtx.listening = {
+          status: "cached",
+          summary: str(cache.summary),
+          model: str(cache.model),
+          target: str(cache.target),
+          heardAt: str(cache.heardAt),
+        };
+      } else {
+        chatCtx.listening = await listenToAudio({
+          target: listenTarget,
+          sections: chatCtx.sections,
+          title: chatCtx.title,
+          genre: chatCtx.genre,
+          question: message,
+        });
+        if (key && chatCtx.listening.status === "heard" && chatCtx.listening.summary) {
+          const { data: fresh } = await service
+            .from("projects")
+            .select("metadata")
+            .eq("id", projectId)
+            .eq("user_id", user.id)
+            .maybeSingle();
+          const metadata: Row = { ...asRecord((fresh as Row | null)?.metadata) };
+          metadata.ap_chat_listening = {
+            key,
+            summary: chatCtx.listening.summary,
+            model: chatCtx.listening.model,
+            target: chatCtx.listening.target,
+            heardAt: chatCtx.listening.heardAt,
+          };
+          await service.from("projects").update({ metadata }).eq("id", projectId).eq("user_id", user.id);
+        }
+      }
+    }
     const lastTarget =
       loaded.stored.lastTarget ??
       (typeof body.lastTarget === "string" ? body.lastTarget.slice(0, 120) : null);

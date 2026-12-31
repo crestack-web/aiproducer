@@ -5,6 +5,8 @@
  */
 import type {
   ApChatContext,
+  ApChatListening,
+  ApChatMasterRef,
   ApChatOutcome,
   ApChatSectionRef,
   ApChatStage,
@@ -35,6 +37,9 @@ export type BuildChatContextInput = {
   lyricsPresent?: boolean | null;
   /** Raw lyrics text, if the route has it — only presence is kept. */
   lyrics?: string | null;
+  master?: ApChatMasterRef | null;
+  analysis?: string[] | null;
+  listening?: ApChatListening | null;
 };
 
 function cleanString(v: unknown, max: number): string | null {
@@ -59,6 +64,11 @@ function cleanTracks(raw: ApChatTrackRef[] | null | undefined): ApChatTrackRef[]
       kind: t.kind,
       role: cleanString(t.role, 40),
       hasAudio: typeof t.hasAudio === "boolean" ? t.hasAudio : undefined,
+      takeCount: cleanNumber(t.takeCount) === null ? undefined : Math.max(0, Math.round(t.takeCount as number)),
+      selectedTakeCount:
+        cleanNumber(t.selectedTakeCount) === null ? undefined : Math.max(0, Math.round(t.selectedTakeCount as number)),
+      clipStartMs: cleanNumber(t.clipStartMs) === null ? null : Math.max(0, Math.round(t.clipStartMs as number)),
+      clipEndMs: cleanNumber(t.clipEndMs) === null ? null : Math.max(0, Math.round(t.clipEndMs as number)),
     });
   }
   return out;
@@ -114,10 +124,22 @@ export function buildChatContext(input: BuildChatContextInput): ApChatContext {
     typeof input.hasVocal === "boolean"
       ? input.hasVocal
       : tracks.some((t) => t.kind === "vocal" && t.hasAudio === true);
+  const master: ApChatMasterRef = input.master
+    ? {
+        exists: input.master.exists === true,
+        version: cleanNumber(input.master.version),
+        source: cleanString(input.master.source, 60),
+        createdAt: cleanString(input.master.createdAt, 40),
+        durationMs: cleanNumber(input.master.durationMs),
+      }
+    : { exists: false, version: null, source: null, createdAt: null, durationMs: null };
+  // A real master row is fact: quota/status inference must never deny it.
   const hasMaster =
-    typeof input.hasMaster === "boolean"
+    master.exists ||
+    (typeof input.hasMaster === "boolean"
       ? input.hasMaster
-      : status !== null && PRODUCED_STATUSES.has(status.toLowerCase());
+      : status !== null && PRODUCED_STATUSES.has(status.toLowerCase()));
+  if (hasMaster && !master.exists) master.exists = true;
 
   const tempoRaw = cleanNumber(input.tempo);
   const tempo =
@@ -174,6 +196,19 @@ export function buildChatContext(input: BuildChatContextInput): ApChatContext {
     lyricsPresent:
       input.lyricsPresent === true ||
       (typeof input.lyrics === "string" && input.lyrics.trim().length > 0),
+    master,
+    analysis: Array.isArray(input.analysis)
+      ? input.analysis.filter((a) => typeof a === "string" && a.trim()).map((a) => a.trim().slice(0, 240)).slice(0, 12)
+      : [],
+    listening: input.listening
+      ? {
+          status: input.listening.status,
+          summary: cleanString(input.listening.summary, 2400),
+          model: cleanString(input.listening.model, 80),
+          target: cleanString(input.listening.target, 160),
+          heardAt: cleanString(input.listening.heardAt, 40),
+        }
+      : null,
   };
 }
 
@@ -212,19 +247,44 @@ export function suggestionsForContext(
 /** Compact, honest context block for the model prompt. Unknown = "unknown". */
 export function summarizeContextForPrompt(ctx: ApChatContext): string {
   const or = (v: string | number | null) => (v === null || v === "" ? "unknown" : String(v));
+  const fmtMs = (ms: number | null | undefined) =>
+    ms === null || ms === undefined ? null : `${Math.floor(ms / 60000)}:${String(Math.floor((ms % 60000) / 1000)).padStart(2, "0")}`;
   const trackLine = ctx.tracks.length
     ? ctx.tracks
-        .map(
-          (t) =>
-            `${t.label} (${t.kind}${t.role ? `, ${t.role}` : ""}${
-              t.hasAudio === false ? ", no audio yet" : ""
-            }, id=${t.id})`
-        )
+        .map((t) => {
+          const bits = [
+            t.kind,
+            t.role || null,
+            t.hasAudio === false ? "no audio yet" : null,
+            t.takeCount !== undefined ? `${t.takeCount} take(s)${t.selectedTakeCount ? `, ${t.selectedTakeCount} selected` : ""}` : null,
+            t.clipStartMs !== null && t.clipStartMs !== undefined && t.clipEndMs
+              ? `clips ${fmtMs(t.clipStartMs)}–${fmtMs(t.clipEndMs)}`
+              : null,
+          ].filter(Boolean);
+          return `${t.label} (${bits.join(", ")}, id=${t.id})`;
+        })
         .join("; ")
     : "none known";
   const sectionLine = ctx.sections.length
-    ? ctx.sections.map((s) => s.label).join(", ")
+    ? ctx.sections.map((s) => `${s.label} ${fmtMs(s.startMs)}–${fmtMs(s.endMs)}`).join(", ")
     : "none known";
+  // Layer inventory + vocal gaps, derived from server clip placement.
+  const vocalTracks = ctx.tracks.filter((t) => t.kind === "vocal" && t.hasAudio);
+  const roleCount = (re: RegExp) => vocalTracks.filter((t) => re.test(`${t.role || ""} ${t.label}`)).length;
+  const layerLine = vocalTracks.length
+    ? `lead ${roleCount(/lead|main|verse|chorus(?!.*(double|harmony|ad))/i)}, doubles ${roleCount(/double/i)}, harmonies ${roleCount(/harmon/i)}, ad-libs ${roleCount(/ad[- ]?lib/i)}, backgrounds ${roleCount(/background|choir|bgv/i)} (of ${vocalTracks.length} vocal tracks with audio)`
+    : "no vocal tracks with audio";
+  const clipSpans = vocalTracks
+    .filter((t) => t.clipStartMs !== null && t.clipStartMs !== undefined && t.clipEndMs)
+    .map((t) => ({ start: t.clipStartMs as number, end: t.clipEndMs as number }))
+    .sort((a, b) => a.start - b.start);
+  const gaps: string[] = [];
+  let coveredEnd = clipSpans.length ? clipSpans[0].end : 0;
+  for (const span of clipSpans.slice(1)) {
+    if (span.start - coveredEnd >= 2000) gaps.push(`${fmtMs(coveredEnd)}–${fmtMs(span.start)} (${((span.start - coveredEnd) / 1000).toFixed(1)}s no vocal clip)`);
+    coveredEnd = Math.max(coveredEnd, span.end);
+  }
+  const gapLine = clipSpans.length ? (gaps.length ? gaps.join("; ") : "no vocal-clip gaps ≥2s") : "clip timing unknown";
   const produceLine = ctx.produce
     ? `${ctx.produce.used} of ${ctx.produce.free} included produces used, next costs ${ctx.produce.nextCost} credits`
     : "unknown";
@@ -245,7 +305,17 @@ export function summarizeContextForPrompt(ctx: ApChatContext): string {
       ctx.lyricsPresent ? "yes" : "no"
     }`,
     `Tracks: ${trackLine}`,
+    `Vocal layers: ${layerLine} · Vocal gaps: ${gapLine}`,
     `Sections: ${sectionLine}`,
+    ctx.master.exists
+      ? `Produced master: EXISTS${ctx.master.version ? ` v${ctx.master.version}` : ""}${ctx.master.source ? ` (${ctx.master.source})` : ""}${ctx.master.createdAt ? `, created ${ctx.master.createdAt}` : ""}${ctx.master.durationMs ? `, ${fmtMs(ctx.master.durationMs)} long` : ""}. Never say there is no master.`
+      : "Produced master: none found in project records.",
+    ctx.analysis.length ? `Measured analysis: ${ctx.analysis.join("; ")}` : "Measured analysis: none stored.",
+    ctx.listening?.summary
+      ? `AP HAS LISTENED to ${ctx.listening.target || "the audio"} (${ctx.listening.status}). Listening notes: ${ctx.listening.summary}`
+      : ctx.listening
+        ? `Listening status: ${ctx.listening.status}${ctx.listening.target ? ` (${ctx.listening.target})` : ""} — no listening notes this turn.`
+        : "Listening: not run this turn.",
     `Selected track: ${or(ctx.selectedTrackId)} · Selected section: ${or(ctx.selectedSectionLabel)}`,
     `Credits balance: ${ctx.creditsBalance === null ? "unknown" : ctx.creditsBalance} · Produce quota: ${produceLine} · Beat quota: ${beatLine}`,
     `Current production direction: ${or(ctx.directionSummary)}`,

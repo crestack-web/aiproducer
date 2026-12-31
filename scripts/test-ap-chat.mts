@@ -6,7 +6,8 @@
 import { buildChatContext, deriveStage, detectPastedLyrics, suggestionsForContext, summarizeContextForPrompt } from "../lib/ap-chat/context";
 import { routeChatMessage } from "../lib/ap-chat/router";
 import { needsConfirmation, quoteCost, validateChatActions } from "../lib/ap-chat/validate";
-import { buildChatSystemPrompt, buildChatUserPrompt, fallbackPlan, parseModelPlan } from "../lib/ap-chat/llm";
+import { buildChatSystemPrompt, buildChatUserPrompt, fallbackPlan, parseModelPlan, sanitizeReplyAgainstContext } from "../lib/ap-chat/llm";
+import { needsListening, pickExcerptWindows, buildExcerptWav, wavDurationMs, listeningCacheKey } from "../lib/ap-chat/listening";
 import { PHRASE_BANK } from "../lib/ap-chat/phrase-bank";
 import type { ApChatContext, ApChatStage } from "../lib/ap-chat/types";
 import { normalizeVocalsGuidanceParts, resolveVocalsGuidancePart } from "../lib/vocals-guidance/prompt";
@@ -356,6 +357,62 @@ for (const msg of ["write me a hook", "make a beat", "export the song", "make it
   const malformed = normalizeVocalsGuidanceParts({ harmony: { what: 3, steps: "x", example: null }, lead });
   check("guidance malformed entries dropped, valid kept", malformed.length === 1 && malformed[0].part === "lead");
   check("guidance part aliases resolve", resolveVocalsGuidancePart("ad-lib") === "adlib" && resolveVocalsGuidancePart("Harmony guidance") === "harmony" && resolveVocalsGuidancePart("backing vocals") === "background");
+}
+
+// —— Hearing/context: master fact, listening evidence, no denial ——
+{
+  const heard = buildChatContext({
+    projectId: "p2", title: "Emotional R&B", genre: "R&B", status: "recording",
+    hasBeat: true, hasVocal: true, hasMaster: false,
+    master: { exists: true, version: 2, source: "audio_versions", createdAt: "2026-12-31T00:00:00Z", durationMs: 180000 },
+    analysis: ["integrated_lufs=-10.8", "true_peak_db=-1.1"],
+    tracks: [
+      { id: "beat", label: "Beat", kind: "beat", hasAudio: true },
+      { id: "t1", label: "Lead verse", kind: "vocal", role: "lead", hasAudio: true, takeCount: 3, selectedTakeCount: 1, clipStartMs: 10000, clipEndMs: 40000 },
+      { id: "t2", label: "Chorus harmony", kind: "vocal", role: "harmony", hasAudio: true, takeCount: 1, clipStartMs: 45000, clipEndMs: 70000 },
+    ],
+    sections: [
+      { id: "s1", label: "Verse", type: "verse", startMs: 10000, endMs: 40000 },
+      { id: "s2", label: "Chorus", type: "chorus", startMs: 45000, endMs: 70000 },
+    ],
+    listening: { status: "heard", summary: "Hook lifts modestly; harmonies audible; gap before chorus.", model: "google/gemini-3.8-flash", target: "produced master v2, Verse+Chorus excerpt", heardAt: "2026-12-31T01:00:00Z" },
+  });
+  check("master row beats hasMaster=false inference", heard.hasMaster && heard.stage === "produced" && heard.master.exists);
+  const sum = summarizeContextForPrompt(heard);
+  check("prompt summary: master EXISTS + analysis + layers + gaps + listening",
+    /Produced master: EXISTS v2/.test(sum) && sum.includes("integrated_lufs=-10.8") &&
+    /harmonies 1/.test(sum) && /no vocal clip/.test(sum) && /AP HAS LISTENED/.test(sum) && /Verse 0:10–0:40/.test(sum), sum);
+  const prompt = buildChatSystemPrompt(heard);
+  check("system prompt: no can't-hear instruction, hearing rule present",
+    !/you cannot hear/i.test(prompt) && /NEVER say you can't hear/.test(prompt));
+  check("sanitize: master denial replaced",
+    /produced master/i.test(sanitizeReplyAgainstContext("You don't have a produced master yet. Record first.", heard)) &&
+    !/don't have/.test(sanitizeReplyAgainstContext("You don't have a produced master yet.", heard)));
+  check("sanitize: can't-hear replaced when heard",
+    !/can't hear/i.test(sanitizeReplyAgainstContext("I can't hear it from chat, so I can't say what's missing.", heard)));
+  const routed = routeChatMessage("What's missing?", heard, {});
+  check("what's missing + heard -> model with evidence, not checklist", "needsModel" in routed && routed.needsModel === true);
+  check("needsListening detects sound questions, not commands",
+    needsListening("What's missing?") && needsListening("How does the chorus sound?") &&
+    needsListening("Is my hook strong?") && !needsListening("Make the chorus bigger") && !needsListening("Export WAV"));
+  const windows = pickExcerptWindows(heard.sections, 180000, 90);
+  check("excerpt windows verse+chorus capped", windows.length === 2 && windows[0].label === "Verse" && windows[1].label === "Chorus");
+  // synthetic stereo PCM16 wav 2s @44.1k -> excerpt mono 16k
+  const frames = 88200; const data = Buffer.alloc(frames * 4);
+  for (let i = 0; i < frames; i++) { const v = Math.round(Math.sin(i / 50) * 12000); data.writeInt16LE(v, i * 4); data.writeInt16LE(v, i * 4 + 2); }
+  const hdr = Buffer.alloc(44);
+  hdr.write("RIFF", 0, "ascii"); hdr.writeUInt32LE(36 + data.length, 4); hdr.write("WAVEfmt ", 8, "ascii");
+  hdr.writeUInt32LE(16, 16); hdr.writeUInt16LE(1, 20); hdr.writeUInt16LE(2, 22); hdr.writeUInt32LE(44100, 24);
+  hdr.writeUInt32LE(44100 * 4, 28); hdr.writeUInt16LE(4, 32); hdr.writeUInt16LE(16, 34); hdr.write("data", 36, "ascii");
+  hdr.writeUInt32LE(data.length, 40);
+  const wav = Buffer.concat([hdr, data]);
+  const excerpt = buildExcerptWav(wav, [{ startMs: 0, endMs: 1000, label: "a" }, { startMs: 1000, endMs: 2000, label: "b" }]);
+  check("excerpt wav built 16k mono ~2.8s", !!excerpt && Math.abs((wavDurationMs(excerpt) ?? 0) - 2800) < 200, String(excerpt && wavDurationMs(excerpt)));
+  check("cache key stable per master version, changes with version",
+    listeningCacheKey({ audioPath: "m.wav", version: 2, createdAt: "t", model: "x" }) ===
+      listeningCacheKey({ audioPath: "m.wav", version: 2, createdAt: "t", model: "x" }) &&
+    listeningCacheKey({ audioPath: "m.wav", version: 3, createdAt: "t", model: "x" }) !==
+      listeningCacheKey({ audioPath: "m.wav", version: 2, createdAt: "t", model: "x" }));
 }
 
 console.log(`\n${pass} passed, ${fails} failed`);

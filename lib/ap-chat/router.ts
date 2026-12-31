@@ -713,6 +713,20 @@ function routeSegment(
     return needsModel("songwriting", `Creative writing request: "${original.slice(0, 200)}". Write in the artist's voice, offer to save it.`);
   }
 
+  // Sound-judgement questions: when AP has heard the audio (or a master
+  // + inventory exists), answer from that evidence via the model —
+  // never a generic checklist. Rules below are the no-data fallback.
+  if (
+    (ctx.listening?.summary || ctx.hasMaster) &&
+    (/\bwhat'?s missing\b|\bwhat is missing\b|\bwhat else (does|do) (it|i) need\b/.test(p) ||
+      /\bis my chorus (strong|good|weak)\b|\bchorus strong\b/.test(p) ||
+      /\bhow (does|do|is)\b[^.?!]*\b(sound|sounding|feel|feeling)\b/.test(p))
+  ) {
+    return needsModel(
+      "coaching",
+      "Answer from listening notes, track inventory and measured analysis in context. Name what is actually there, the weakest thing, and the one fix. No generic checklist, never claim you cannot hear it, never deny the produced master."
+    );
+  }
   // Coaching questions with rule answers
   if (/\bwhat'?s missing\b|\bwhat is missing\b|\bwhat else (does|do) (it|i) need\b/.test(p)) {
     const reply =
