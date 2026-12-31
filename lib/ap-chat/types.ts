@@ -123,6 +123,32 @@ export type ApChatTrackRef = {
   kind: "beat" | "vocal";
   role?: string | null;
   hasAudio?: boolean;
+  /** Recorded takes/clips on this track (server-counted). */
+  takeCount?: number;
+  selectedTakeCount?: number;
+  /** Timeline placement of recorded clips, ms (server rows). */
+  clipStartMs?: number | null;
+  clipEndMs?: number | null;
+};
+
+/** Factual produced-master state, resolved server-side from real rows. */
+export type ApChatMasterRef = {
+  exists: boolean;
+  version: number | null;
+  source: string | null;
+  createdAt: string | null;
+  durationMs: number | null;
+};
+
+/** What AP actually heard (audio model), cached per master version. */
+export type ApChatListening = {
+  status: "heard" | "cached" | "unavailable" | "disabled" | "no_audio";
+  /** Structured observations from the audio model; null unless heard. */
+  summary: string | null;
+  model: string | null;
+  /** What was listened to, e.g. "produced master v2, verse+chorus excerpts". */
+  target: string | null;
+  heardAt: string | null;
 };
 
 export type ApChatSectionRef = {
@@ -162,6 +188,10 @@ export type ApChatContext = {
   downloadUnlocked: boolean;
   directionSummary: string | null;
   lyricsPresent: boolean;
+  master: ApChatMasterRef;
+  /** Measured analysis lines from produce/QC metadata (loudness, peak…). */
+  analysis: string[];
+  listening: ApChatListening | null;
 };
 
 export type ApChatTurn = {

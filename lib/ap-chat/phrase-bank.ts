@@ -101,8 +101,8 @@ export const PHRASE_BANK: PhraseBankEntry[] = [
   { phrase: "Solo the lead", category: "session", expectKind: "daw" },
 
   // — Coaching / questions —
-  { phrase: "What's missing?", category: "coaching", expectOutcome: "coach" },
-  { phrase: "Is my chorus strong?", category: "coaching", expectOutcome: "coach" },
+  { phrase: "What's missing?", category: "coaching", expectOutcome: "needsModel", note: "produced: AP listens + answers from evidence, no generic checklist" },
+  { phrase: "Is my chorus strong?", category: "coaching", expectOutcome: "needsModel", note: "produced: judged from listening notes" },
   { phrase: "Why does my vocal sound buried?", category: "coaching", expectOutcome: "coach" },
   { phrase: "What do I do next?", category: "coaching", expectOutcome: "coach" },
   { phrase: "How many harmony layers should I record?", category: "coaching", expectOutcome: "coach" },

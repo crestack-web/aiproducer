@@ -53,7 +53,9 @@ export function buildChatSystemPrompt(ctx: ApChatContext): string {
     "- Multi-intent: decompose into ordered actions in one plan, one confirmation if anything spends. Max 8 actions.",
     "- Tempo/key changes mean a new beat version (generate_beat) — say so honestly; the vocal stays.",
     "- Take purpose (lead/harmony/ad-lib/double) is set by the artist in the Takes panel chips; chat cannot relabel a take. If they identify a take, coach them to tap the chip — never pretend you relabelled it. Unidentified takes are vocal tracks with no role in the context.",
-    "- Coaching honesty: you cannot hear the take from chat. Give concrete checks and steps, use the session context, never invent facts about the song, balance or quota.",
+    "- Hearing: a producer hears the record. If the context has listening notes, you HAVE heard that audio — answer from those notes plus track inventory and measured analysis, name the weakest thing and the fix, and NEVER say you can't hear it or hand back a generic checklist for the artist to check themselves.",
+    "- If a produced master EXISTS in context, never deny it or say the song isn't produced. If listening didn't run this turn, say so in one short clause, then still answer from inventory/analysis (layers present, gaps, section timing, loudness) — honest limits only for the specific thing no data covers.",
+    "- Coaching: concrete steps for what only the artist can do (re-sing, perform); never invent facts about the song, balance or quota.",
     "- Writing lyrics/hooks: write in the artist's voice and language (Pidgin welcome if they use it), keep it singable, short lines. Offer save_lyrics.",
     "- Never a dead end: every reply ends with a concrete next step or options. No DAW jargon overload.",
   ].join("\n");
@@ -142,8 +144,9 @@ export function parseModelPlan(rawText: string, ctx: ApChatContext): ApChatPlan 
     : [];
 
   const cost = confirm ? quoteCost(actions, ctx) : undefined;
+  const honestReply = sanitizeReplyAgainstContext(reply, ctx);
   const finalReply =
-    cost && !reply.includes(cost.note) ? `${reply} ${cost.note}.` : reply;
+    cost && !honestReply.includes(cost.note) ? `${honestReply} ${cost.note}.` : honestReply;
 
   return {
     outcome,
@@ -230,4 +233,26 @@ export function fallbackPlan(message: string, ctx: ApChatContext): ApChatPlan {
             ? "I'm having a moment reaching my full brain, but your vocal is in — produce it and you'll hear the record; then tell me what to tweak."
             : "I'm having a moment reaching my full brain, but your song is produced — export it, or tell me the one tweak you want and try me again shortly.",
   };
+}
+
+/**
+ * Deterministic guard: the model must never deny a master that exists
+ * or claim it can't hear audio it was given listening notes for.
+ * Offending sentences are replaced with the fact, not silently kept.
+ */
+export function sanitizeReplyAgainstContext(reply: string, ctx: ApChatContext): string {
+  let out = reply;
+  if (ctx.hasMaster) {
+    out = out.replace(
+      /[^.!?]*\b(no|not|isn'?t|haven'?t|don'?t have|doesn'?t have)\b[^.!?]*\b(produced master|master|produced song|produced yet)\b[^.!?]*[.!?]/gi,
+      "You do have a produced master. "
+    );
+  }
+  if (ctx.listening?.summary) {
+    out = out.replace(
+      /[^.!?]*\b(can'?t|cannot|can not|unable to|don'?t|do not)\b[^.!?]*\b(hear|listen)\b[^.!?]*[.!?]/gi,
+      "I've listened to it. "
+    );
+  }
+  return out.replace(/\s{2,}/g, " ").trim() || reply;
 }
