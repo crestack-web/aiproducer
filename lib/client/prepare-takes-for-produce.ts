@@ -13,6 +13,8 @@ import { audioBlobToWavDetailed } from "@/lib/client/export-wav";
 export type PrepareTakeTask = {
   id: string;
   status?: string | null;
+  /** Saved Console clip layout on this track — repair must not touch it (see below). */
+  hasConsoleClips?: boolean;
 };
 
 export type PrepareTakesResult = {
@@ -35,6 +37,15 @@ export async function prepareTakesForProduce(opts: {
   const errors: string[] = [];
 
   for (const task of completed) {
+    // A track with a Console clip layout (split / multiple clips) must never go
+    // through single-take repair: the re-upload + exclusive select deselects every
+    // clip take, and Produce then rendered only the one repaired take, dropping the
+    // rest of the Console vocals. Server normalizeToInternalPcm handles the clip
+    // takes' original format.
+    if (task.hasConsoleClips) {
+      skipped++;
+      continue;
+    }
     try {
       const res = await fetch(`/api/recording-tasks/${task.id}/recordings`);
       if (!res.ok) {
@@ -48,6 +59,12 @@ export async function prepareTakesForProduce(opts: {
         audio_url?: string | null;
         audio_path?: string | null;
       }[];
+      // Multiple selected takes = a multi-clip Console layout even if the caller
+      // did not flag it. Same guard as hasConsoleClips above.
+      if (list.filter((r) => r.is_selected).length > 1) {
+        skipped++;
+        continue;
+      }
       const selected =
         list.find((r) => r.is_selected) || list[list.length - 1] || list[0];
       if (!selected?.audio_url && !selected?.audio_path) {

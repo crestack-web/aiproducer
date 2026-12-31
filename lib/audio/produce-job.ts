@@ -178,7 +178,7 @@ export async function patchJob(
 export async function enqueueProduceSong(
   projectId: string,
   userId: string,
-  opts?: { force?: boolean }
+  opts?: { force?: boolean; mutedTaskIds?: string[]; soloTaskIds?: string[] }
 ) {
   const supabase = createServiceClient();
   const force = Boolean(opts?.force);
@@ -365,6 +365,19 @@ export async function enqueueProduceSong(
     }
   }
   for (const id of excludedOwnerTaskIds) activeTaskIds.delete(id);
+  // Console mute/solo at Produce time, same audibility rule as the mixer and
+  // collectVocalsForProduce: solo set isolates, otherwise muted tracks are out.
+  const mutedTaskIds = [...new Set(opts?.mutedTaskIds || [])];
+  const soloTaskIds = [...new Set(opts?.soloTaskIds || [])];
+  if (mutedTaskIds.length > 0 || soloTaskIds.length > 0) {
+    const soloSet = new Set(soloTaskIds);
+    const mutedSet = new Set(mutedTaskIds);
+    for (const id of [...activeTaskIds]) {
+      const audible = soloSet.size > 0 ? soloSet.has(id) : !mutedSet.has(id);
+      if (!audible) activeTaskIds.delete(id);
+    }
+    logProduce({ event: "enqueue_mute_solo", projectId, mutedTaskIds, soloTaskIds });
+  }
   if (excludedOwnerTaskIds.size > 0) {
     logProduce({
       event: "enqueue_excluded_booth_owned_in_console",
@@ -533,6 +546,8 @@ export async function enqueueProduceSong(
         recording_count: rows.length,
         recording_ids: rows.map((r) => r.id),
         task_ids: [...new Set(rows.map((r) => r.task_id).filter(Boolean))],
+        muted_task_ids: mutedTaskIds,
+        solo_task_ids: soloTaskIds,
         roex_env: getRoexEnv(),
         attempt,
       },
@@ -543,6 +558,8 @@ export async function enqueueProduceSong(
         fresh_enqueue: true,
         recording_ids: rows.map((r) => r.id),
         task_ids: [...new Set(rows.map((r) => r.task_id).filter(Boolean))],
+        muted_task_ids: mutedTaskIds,
+        solo_task_ids: soloTaskIds,
         // Never carry ap_checkpoint from a prior failed job
       },
       attempts: 0,

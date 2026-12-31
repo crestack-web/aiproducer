@@ -153,12 +153,24 @@ export async function runInternalApProduceJob(opts: {
       (Array.isArray(jobOut.task_ids) && jobOut.task_ids) ||
       []
     ).map(String);
+    const mutedTaskIds = (
+      (Array.isArray(jobIn.muted_task_ids) && jobIn.muted_task_ids) ||
+      (Array.isArray(jobOut.muted_task_ids) && jobOut.muted_task_ids) ||
+      []
+    ).map(String);
+    const soloTaskIds = (
+      (Array.isArray(jobIn.solo_task_ids) && jobIn.solo_task_ids) ||
+      (Array.isArray(jobOut.solo_task_ids) && jobOut.solo_task_ids) ||
+      []
+    ).map(String);
     const { vocals, placementLog, diagnostics: vocalDiag } = await collectVocalsForProduce(
       supabase,
       projectId,
       {
         allowedRecordingIds: allowedRecordingIds.length ? allowedRecordingIds : undefined,
         allowedTaskIds: allowedTaskIds.length ? allowedTaskIds : undefined,
+        mutedTaskIds: mutedTaskIds.length ? mutedTaskIds : undefined,
+        soloTaskIds: soloTaskIds.length ? soloTaskIds : undefined,
       }
     );
     console.info(

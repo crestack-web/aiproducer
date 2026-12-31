@@ -65,10 +65,24 @@ type ConsoleClip = { recordingId: string; startMs: number; endMs: number; offset
 /**
  * Console clips (split / trimmed / moved / deleted regions) for a task, when they are
  * usable for Produce. Returns null to fall back to automatic take selection.
- * Only used when every clip points at a saved take that is still selected, so a take
- * picked later in Booth (which deselects the clip takes) wins over stale clips.
+ *
+ * The saved clip layout is what the artist sees/hears in the Console, so it wins even
+ * when the clip takes are no longer flagged is_selected. That flag gets cleared by
+ * paths that are NOT an artist decision to abandon the layout — notably the
+ * pre-Produce WAV-repair upload (prepareTakesForProduce), which exclusive-selects a
+ * converted copy of one take and deselects every clip take on the track. Requiring
+ * is_selected here made Produce render only that one selected take and silently drop
+ * the majority of the Console vocals (reported 2026-12-31).
+ *
+ * Stale-layout guard kept for the real Booth re-pick: if NO clip take is selected and
+ * a different, non-repair take is selected instead, the artist picked a new take in
+ * Booth and the old split pieces must not come back.
  */
-function consoleClipsForTask(task: TaskRow, recById: Map<string, RecRow>): ConsoleClip[] | null {
+function consoleClipsForTask(
+  task: TaskRow,
+  recById: Map<string, RecRow>,
+  taskRecs: RecRow[]
+): ConsoleClip[] | null {
   const raw = (task.metadata as { console_clips?: unknown } | null | undefined)?.console_clips;
   if (!Array.isArray(raw) || raw.length === 0) return null;
   const out: ConsoleClip[] = [];
@@ -76,11 +90,21 @@ function consoleClipsForTask(task: TaskRow, recById: Map<string, RecRow>): Conso
     const rid = typeof c.recording_id === "string" && c.recording_id ? c.recording_id : null;
     if (!rid) return null;
     const rec = recById.get(rid);
-    if (!rec || rec.task_id !== task.id || rec.is_selected !== true || !pickPath(rec)) return null;
+    if (!rec || rec.task_id !== task.id || !pickPath(rec)) return null;
     const startMs = Math.max(0, Number(c.start_ms) || 0);
     const endMs = Math.max(0, Number(c.end_ms) || 0);
     if (!(endMs > startMs)) return null;
     out.push({ recordingId: rid, startMs, endMs, offsetMs: Math.max(0, Number(c.offset_ms) || 0) });
+  }
+  const clipIds = new Set(out.map((c) => c.recordingId));
+  const anyClipSelected = taskRecs.some((r) => clipIds.has(r.id) && r.is_selected === true);
+  if (!anyClipSelected) {
+    const isRepair = (r: RecRow) =>
+      (r.metadata as { source?: unknown } | null | undefined)?.source === "repair_wav";
+    const boothPick = taskRecs.some(
+      (r) => r.is_selected === true && !clipIds.has(r.id) && !isRepair(r) && pickPath(r)
+    );
+    if (boothPick) return null;
   }
   return out.sort((a, b) => a.startMs - b.startMs);
 }
@@ -183,9 +207,22 @@ function buildTrackFx(task: TaskRow): ApVocalLayerInput["trackFx"] {
 export async function collectVocalsForProduce(
   service: SupabaseClient,
   projectId: string,
-  opts?: { allowedRecordingIds?: string[]; allowedTaskIds?: string[] }
+  opts?: {
+    allowedRecordingIds?: string[];
+    allowedTaskIds?: string[];
+    /** Console tracks the artist muted at Produce time — excluded explicitly. */
+    mutedTaskIds?: string[];
+    /** Console solo set at Produce time — when non-empty, only these tracks sound. */
+    soloTaskIds?: string[];
+  }
 ): Promise<{ vocals: ApVocalLayerInput[]; placementLog: PlacementLog[]; diagnostics: string[] }> {
   const diagnostics: string[] = [];
+  const mutedTask = new Set(opts?.mutedTaskIds || []);
+  const soloTask = new Set(opts?.soloTaskIds || []);
+  // Same audibility rule as the Console mixer: a non-empty solo set isolates those
+  // tracks; otherwise muted tracks are silent. Everything else in the Console sounds.
+  const audible = (taskId: string) =>
+    soloTask.size > 0 ? soloTask.has(taskId) : !mutedTask.has(taskId);
   const allowedRec =
     opts?.allowedRecordingIds && opts.allowedRecordingIds.length > 0
       ? new Set(opts.allowedRecordingIds)
@@ -252,6 +289,13 @@ export async function collectVocalsForProduce(
     activeIds.add(t.id);
   }
   let selectedTaskIds = [...activeIds];
+  if (mutedTask.size > 0 || soloTask.size > 0) {
+    const before = selectedTaskIds.length;
+    selectedTaskIds = selectedTaskIds.filter(audible);
+    diagnostics.push(
+      `mute_solo applied muted=${mutedTask.size} solo=${soloTask.size} tasks ${before}->${selectedTaskIds.length}`
+    );
+  }
   if (allowedTask) {
     selectedTaskIds = selectedTaskIds.filter((id) => allowedTask.has(id));
     diagnostics.push(`task_allowlist applied size=${selectedTaskIds.length}`);
@@ -276,8 +320,21 @@ export async function collectVocalsForProduce(
     if (!error && data) {
       recordings = data as unknown as RecRow[];
       if (allowedRec) {
+        // The enqueue snapshot must never drop a take the saved Console clip layout
+        // references (e.g. a clip recorded after an earlier enqueue): the layout the
+        // artist sees is the source of truth for Produce.
+        const clipReferenced = new Set<string>();
+        for (const t of allTasks) {
+          const raw = (t.metadata as { console_clips?: unknown } | null | undefined)
+            ?.console_clips;
+          if (!Array.isArray(raw)) continue;
+          for (const c of raw as Array<Record<string, unknown>>) {
+            if (typeof c.recording_id === "string" && c.recording_id)
+              clipReferenced.add(c.recording_id);
+          }
+        }
         const before = recordings.length;
-        recordings = recordings.filter((r) => allowedRec.has(r.id));
+        recordings = recordings.filter((r) => allowedRec.has(r.id) || clipReferenced.has(r.id));
         diagnostics.push(`recording_id_allowlist ${before}->${recordings.length}`);
       }
       if (allowedTask) {
@@ -452,7 +509,7 @@ export async function collectVocalsForProduce(
     // Console clips are what the artist hears in the Console: split pieces, trims, moves,
     // and deleted regions. Render exactly those instead of auto-picking one take per task,
     // which dropped half of a split and could bring back a deleted piece or old take.
-    const clips = taskById.has(tid) ? consoleClipsForTask(task, recById) : null;
+    const clips = taskById.has(tid) ? consoleClipsForTask(task, recById, recs) : null;
     if (clips) {
       const taskType = resolvedTaskType;
       const trackFx = buildTrackFx(task);

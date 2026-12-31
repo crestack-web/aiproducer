@@ -7980,10 +7980,17 @@ export function ProducerView({
     setMasterPlaying(false);
 
     let planTasks: PlanTaskRow[] = [];
+    const clipLayoutTaskIds = new Set<string>();
     try {
       const tr = await fetch(`/api/projects/${projectId}/recording-tasks?all=1`);
       const tj = await tr.json().catch(() => ({})) as ApiJson;
       if (tr.ok && Array.isArray(tj.tasks)) {
+        for (const tk of tj.tasks as Record<string, unknown>[]) {
+          const meta = (tk.metadata || {}) as Record<string, unknown>;
+          if (Array.isArray(meta.console_clips) && meta.console_clips.length > 0) {
+            clipLayoutTaskIds.add(String(tk.id));
+          }
+        }
         planTasks = (tj.tasks as Record<string, unknown>[]).map((tk) => ({
           id: String(tk.id),
           type: String(tk.type || "lead"),
@@ -8030,7 +8037,10 @@ export function ProducerView({
     try {
       if (planTasks.length) {
         await prepareTakesForProduce({
-          tasks: planTasks,
+          tasks: planTasks.map((t) => ({
+            ...t,
+            hasConsoleClips: clipLayoutTaskIds.has(t.id),
+          })),
           onStage: (s) => setProduceStage(s),
         });
       }
@@ -8042,7 +8052,17 @@ export function ProducerView({
       const res = await fetch(`/api/projects/${projectId}/produce`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ force: true }),
+        // Produce = everything audible in the Console: all non-muted clips/tracks,
+        // with the mixer's mute/solo state applied explicitly on the server.
+        body: JSON.stringify({
+          force: true,
+          muted_task_ids: Object.keys(mutedRef.current).filter(
+            (id) => mutedRef.current[id] && id !== "beat"
+          ),
+          solo_task_ids: Object.keys(soloIdsRef.current).filter(
+            (id) => soloIdsRef.current[id] && id !== "beat"
+          ),
+        }),
       });
       const j = await res.json().catch(() => ({})) as ApiJson;
       if (!res.ok) {
