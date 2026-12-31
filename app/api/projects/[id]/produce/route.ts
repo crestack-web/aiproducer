@@ -40,12 +40,22 @@ export async function POST(req: Request, ctx: Ctx) {
   // Clients may still send force/reproduce; we treat every Produce as a new attempt.
   let force = true;
   let bodyConfirm = false;
+  // Console mixer state at Produce time: muted tracks stay out, a non-empty solo
+  // set isolates those tracks. Absent = every Console vocal sounds.
+  let mutedTaskIds: string[] = [];
+  let soloTaskIds: string[] = [];
+  const idList = (v: unknown): string[] =>
+    Array.isArray(v)
+      ? v.filter((x): x is string => typeof x === "string" && x.length > 0).slice(0, 200)
+      : [];
   try {
     const body = await req.json().catch(() => ({}));
     if (body && (body.force === false || body.force === "0") && body.allow_dedupe === true) {
       force = false;
     }
     bodyConfirm = Boolean(body && (body.confirm_credits === true || body.confirmCredits === true));
+    mutedTaskIds = idList(body?.muted_task_ids);
+    soloTaskIds = idList(body?.solo_task_ids);
   } catch {
     force = true;
   }
@@ -140,7 +150,11 @@ export async function POST(req: Request, ctx: Ctx) {
   };
 
   try {
-    const result = await enqueueProduceSong(projectId, user.id, { force });
+    const result = await enqueueProduceSong(projectId, user.id, {
+      force,
+      mutedTaskIds,
+      soloTaskIds,
+    });
 
     if (!result?.job_id) {
       await refundCharge("produce job could not be created");

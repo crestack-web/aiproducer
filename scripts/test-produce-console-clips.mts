@@ -31,6 +31,7 @@ function fakeDb(tables: Record<string, unknown[]>) {
     from(t: string) {
       const q: any = {
         select: () => q, eq: () => q, order: () => q, in: () => q, not: () => q,
+        maybeSingle: () => Promise.resolve({ data: (tables[t] || [])[0] || null, error: null }),
         then: (ok: any, bad: any) => Promise.resolve({ data: tables[t] || [], error: null }).then(ok, bad),
       };
       return q;
@@ -95,6 +96,47 @@ function check(name: string, cond: boolean, detail = "") { console.log(`${cond ?
   });
   const { vocals, diagnostics } = await collectVocalsForProduce(db, "p");
   check("stale clips: falls back to take selection", vocals.length === 1 && !diagnostics.some((d) => d.startsWith("console_clips")));
+}
+// 6. Regression 2026-12-31: pre-Produce WAV repair exclusive-selected a converted
+// copy and deselected every clip take. Produce must still render ALL Console clips,
+// not only the selected repair take.
+{
+  const repair = { ...rec("repair", "/other.wav", true, "9"), metadata: { source: "repair_wav" } };
+  const db = fakeDb({
+    recording_tasks: [task({ console_clips: [
+      { id: "c1", recording_id: "left", start_ms: 5000, end_ms: 9000, offset_ms: 0 },
+      { id: "c2", recording_id: "right", start_ms: 9000, end_ms: 15000, offset_ms: 0 }] })],
+    recordings: [rec("left", "/left.wav", false, "2"), rec("right", "/right.wav", false, "3"), repair],
+  });
+  const { vocals, diagnostics } = await collectVocalsForProduce(db, "p");
+  check("repair-damaged layout: both clips produced", vocals.length === 2, `got ${vocals.length}`);
+  check("repair-damaged layout: clip positions kept", vocals.map((v) => v.startMs).join() === "5000,9000", vocals.map((v) => v.startMs).join());
+  check("repair-damaged layout: repair take not substituted", !vocals.some((v) => /other\.wav/.test(v.pathHint || "")));
+  console.log("  diag:", diagnostics.filter((d) => /console_clips/.test(d)).join(" | "));
+}
+// 7. No take selected at all: saved clip layout still sounds in full
+{
+  const db = fakeDb({
+    recording_tasks: [task({ console_clips: [
+      { id: "c1", recording_id: "left", start_ms: 0, end_ms: 4000, offset_ms: 0 },
+      { id: "c2", recording_id: "right", start_ms: 4000, end_ms: 10000, offset_ms: 0 }] })],
+    recordings: [rec("left", "/left.wav", false, "2"), rec("right", "/right.wav", false, "3")],
+  });
+  const { vocals } = await collectVocalsForProduce(db, "p");
+  check("unselected layout: both clips produced", vocals.length === 2, `got ${vocals.length}`);
+}
+// 8. Mute/solo explicit: muted track out, solo isolates, everything else in
+{
+  const mk = () => fakeDb({
+    recording_tasks: [task({ console_clips: [{ id: "c1", recording_id: "left", start_ms: 0, end_ms: 4000, offset_ms: 0 }] }), task2],
+    recordings: [rec("left", "/left.wav", true, "2"), rec("h", "/other.wav", true, "1", T2)],
+  });
+  const muted = await collectVocalsForProduce(mk(), "p", { mutedTaskIds: [T2] });
+  check("mute: harmony excluded, lead clips in", muted.vocals.length === 1 && muted.vocals[0].taskId === T, `got ${muted.vocals.length}`);
+  const solo = await collectVocalsForProduce(mk(), "p", { soloTaskIds: [T2] });
+  check("solo: only harmony", solo.vocals.length === 1 && solo.vocals[0].taskId === T2, `got ${solo.vocals.length}`);
+  const none = await collectVocalsForProduce(mk(), "p");
+  check("no mute/solo: all tracks in", none.vocals.length === 2, `got ${none.vocals.length}`);
 }
 // 5. No clips: unchanged behaviour (one vocal per task)
 {
