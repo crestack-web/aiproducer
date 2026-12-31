@@ -55,6 +55,7 @@ export function buildChatSystemPrompt(ctx: ApChatContext): string {
     "- Take purpose (lead/harmony/ad-lib/double) is set by the artist in the Takes panel chips; chat cannot relabel a take. If they identify a take, coach them to tap the chip — never pretend you relabelled it. Unidentified takes are vocal tracks with no role in the context.",
     "- Hearing: a producer hears the record. If the context has listening notes, you HAVE heard that audio — answer from those notes plus track inventory and measured analysis, name the weakest thing and the fix, and NEVER say you can't hear it or hand back a generic checklist for the artist to check themselves.",
     "- If a produced master EXISTS in context, never deny it or say the song isn't produced. If listening didn't run this turn, say so in one short clause, then still answer from inventory/analysis (layers present, gaps, section timing, loudness) — honest limits only for the specific thing no data covers.",
+    "- Recorded takes: if the vocal inventory in context shows takes/clips with audio, the artist HAS recorded. Never say there are no takes, no vocal audio, or 0 takes, and never tell them to record/re-record the lead first — work with the takes that exist (select, comp, produce, add layers).",
     "- Coaching: concrete steps for what only the artist can do (re-sing, perform); never invent facts about the song, balance or quota.",
     "- Writing lyrics/hooks: write in the artist's voice and language (Pidgin welcome if they use it), keep it singable, short lines. Offer save_lyrics.",
     "- Never a dead end: every reply ends with a concrete next step or options. No DAW jargon overload.",
@@ -246,6 +247,14 @@ export function sanitizeReplyAgainstContext(reply: string, ctx: ApChatContext): 
     out = out.replace(
       /[^.!?]*\b(no|not|isn'?t|haven'?t|don'?t have|doesn'?t have)\b[^.!?]*\b(produced master|master|produced song|produced yet)\b[^.!?]*[.!?]/gi,
       "You do have a produced master. "
+    );
+  }
+  const inv = ctx.vocalInventory;
+  if (inv && (inv.totalTakes > 0 || inv.resolvedClips > 0)) {
+    const fact = `You have ${inv.totalTakes} recorded take(s) with audio in this project${inv.totalClips ? ` and ${inv.totalClips} console clip(s) laid out` : ""} — no need to re-record. `;
+    out = out.replace(
+      /[^.!?]*\b(no audio|no takes|0 takes|zero takes|no vocal|hasn't landed|has not landed|record the lead first|record your lead first|re-?record)\b[^.!?]*[.!?]/gi,
+      fact
     );
   }
   if (ctx.listening?.summary) {

@@ -11,6 +11,7 @@ import { needsListening, pickExcerptWindows, buildExcerptWav, wavDurationMs, lis
 import { PHRASE_BANK } from "../lib/ap-chat/phrase-bank";
 import type { ApChatContext, ApChatStage } from "../lib/ap-chat/types";
 import { normalizeVocalsGuidanceParts, resolveVocalsGuidancePart } from "../lib/vocals-guidance/prompt";
+import { RECORDING_SELECT_CANDIDATES, buildVocalInventory, clipReferencedRecordingIds } from "../lib/ap-chat/vocal-inventory";
 
 let pass = 0;
 let fails = 0;
@@ -413,6 +414,61 @@ for (const msg of ["write me a hook", "make a beat", "export the song", "make it
       listeningCacheKey({ audioPath: "m.wav", version: 2, createdAt: "t", model: "x" }) &&
     listeningCacheKey({ audioPath: "m.wav", version: 3, createdAt: "t", model: "x" }) !==
       listeningCacheKey({ audioPath: "m.wav", version: 2, createdAt: "t", model: "x" }));
+}
+
+// —— Vocal inventory: clip-referenced unselected takes count (2026-12-31) ——
+{
+  check("recordings selects never name placement_start_ms (metadata, not a column)",
+    RECORDING_SELECT_CANDIDATES.every((c) => !c.includes("placement_start_ms")));
+  const tasks = [
+    { id: "lead", status: "complete", active: true, start_ms: 10000, end_ms: 98000,
+      metadata: { console_clips: [
+        { recording_id: "r1", start_ms: 10000, end_ms: 40000 },
+        { recording_id: "r2", start_ms: 45000, end_ms: 98000 },
+      ] } },
+    { id: "chorus", status: "pending", active: true, start_ms: 31000, end_ms: 70000, metadata: {} },
+    { id: "old", status: "skipped", active: false, start_ms: 0, end_ms: 20000, metadata: {} },
+  ];
+  const recs = [
+    // Clip takes deselected by WAV repair, odd status: still recorded audio.
+    { id: "r1", task_id: "lead", audio_path: "users/u/lead1.wav", is_selected: false, status: "uploaded", metadata: { placement_start_ms: 10000 } },
+    { id: "r2", task_id: "lead", audio_path: "users/u/lead2.wav", is_selected: false, status: "processing", metadata: {} },
+    { id: "r3", task_id: "chorus", audio_path: null, original_audio_path: "users/u/chorus.wav", is_selected: true, status: "ready", metadata: {} },
+    { id: "r4", task_id: "old", audio_path: "users/u/old.wav", is_selected: false, status: "ready", metadata: {} },
+    { id: "r5", task_id: "ghost-task", audio_path: "users/u/orphan.wav", is_selected: false, status: "ready", metadata: {} },
+    { id: "r6", task_id: "chorus", audio_path: null, is_selected: false, status: "failed", metadata: {} },
+  ];
+  const inv = buildVocalInventory(tasks, recs);
+  check("inventory counts unselected clip takes + inactive + orphan, skips pathless",
+    inv.totalTakes === 5 && inv.selectedTakes === 1 && inv.orphanTakes === 1 && inv.hasVocal,
+    JSON.stringify({ t: inv.totalTakes, s: inv.selectedTakes, o: inv.orphanTakes }));
+  check("inventory lead track: 2 takes, 2 resolved clips, span 0:10-1:38",
+    inv.byTask.get("lead")?.takeCount === 2 && inv.byTask.get("lead")?.resolvedClipCount === 2 &&
+    inv.byTask.get("lead")?.clipReferencedTakeCount === 2 &&
+    inv.byTask.get("lead")?.clipStartMs === 10000 && inv.byTask.get("lead")?.clipEndMs === 98000);
+  check("inventory inactive task with audio still hasAudio",
+    inv.byTask.get("old")?.hasAudio === true && inv.tracksWithAudio === 3);
+  check("clipReferencedRecordingIds collects clip takes",
+    clipReferencedRecordingIds(tasks).join(",") === "r1,r2");
+  const ctx = buildChatContext({
+    projectId: "p3", title: "Emotional R&B", hasBeat: true, hasVocal: false, hasMaster: false,
+    vocalInventory: { totalTakes: inv.totalTakes, selectedTakes: inv.selectedTakes, totalClips: inv.totalClips,
+      resolvedClips: inv.resolvedClips, clipReferencedTakes: inv.clipReferencedTakes,
+      tracksWithAudio: inv.tracksWithAudio, orphanTakes: inv.orphanTakes },
+    tracks: [{ id: "lead", label: "Lead", kind: "vocal", role: "lead", hasAudio: true, takeCount: 2, clipCount: 2, clipStartMs: 10000, clipEndMs: 98000 }],
+  });
+  check("inventory beats hasVocal=false: stage vocal_recorded, summary says HAS recorded",
+    ctx.hasVocal && ctx.stage === "vocal_recorded" &&
+    /5 take\(s\) with audio/.test(summarizeContextForPrompt(ctx)) &&
+    /HAS recorded/.test(summarizeContextForPrompt(ctx)));
+  const denied = sanitizeReplyAgainstContext(
+    "Your vocal tracks have clips laid out, but no audio or takes on any of them. Record the lead first. Then we produce.",
+    ctx);
+  check("sanitize: no-takes / record-lead-first replaced with inventory fact",
+    !/no audio|record the lead first/i.test(denied) && /5 recorded take/.test(denied), denied);
+  const routed = routeChatMessage("What's missing?", ctx, {});
+  check("what's missing with takes -> not record-your-voice canned reply",
+    !("plan" in routed && /record the lead first/i.test(routed.plan?.reply || "")));
 }
 
 console.log(`\n${pass} passed, ${fails} failed`);

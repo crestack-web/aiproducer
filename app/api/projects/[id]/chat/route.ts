@@ -30,6 +30,11 @@ import {
   needsConfirmation,
 } from "@/lib/ap-chat/validate";
 import { buildChatContext, suggestionsForContext } from "@/lib/ap-chat/context";
+import {
+  RECORDING_SELECT_CANDIDATES,
+  buildVocalInventory,
+  clipReferencedRecordingIds,
+} from "@/lib/ap-chat/vocal-inventory";
 import { needsListening, listeningCacheKey, audioModel } from "@/lib/ap-chat/listening";
 import { listenToAudio, type ListenTarget } from "@/lib/ap-chat/listen-server";
 import { isStoragePath } from "@/lib/storage";
@@ -218,6 +223,66 @@ function sanitizeHints(body: Partial<ApChatRequest>): ClientHints {
  */
 type ServerContext = { ctx: ApChatContext; listenTarget: ListenTarget | null };
 
+/**
+ * Recordings for inventory. One unknown column makes PostgREST reject the
+ * whole select, so try real-column candidates richest-first and log every
+ * error instead of silently counting 0 takes (the 2026-12-31 bug: the old
+ * select named placement_start_ms, which is metadata, not a column).
+ * Supplements by task_id and by console-clip recording_id so takes whose
+ * project_id drifted, or clip takes that lost is_selected, still count.
+ */
+async function fetchRecordings(
+  service: Service,
+  projectId: string,
+  tasks: Row[]
+): Promise<Row[]> {
+  const byId = new Map<string, Row>();
+  const merge = (rows: Row[] | null | undefined) => {
+    for (const r of rows ?? []) {
+      const id = str(r.id);
+      if (id && !byId.has(id)) byId.set(id, r);
+    }
+  };
+  const query = async (
+    apply: (q: ReturnType<ReturnType<Service["from"]>["select"]>) => unknown
+  ): Promise<Row[]> => {
+    for (const cols of RECORDING_SELECT_CANDIDATES) {
+      try {
+        const { data, error } = (await apply(
+          service.from("recordings").select(cols)
+        )) as { data: Row[] | null; error: { message: string } | null };
+        if (!error) return data ?? [];
+        console.error("[ap-chat] recordings select", cols, error.message);
+      } catch (e) {
+        console.error("[ap-chat] recordings select", e instanceof Error ? e.message : e);
+      }
+    }
+    return [];
+  };
+
+  merge(await query((q) => q.eq("project_id", projectId).limit(1000)));
+
+  const taskIds = tasks.map((t) => str(t.id)).filter((v): v is string => Boolean(v));
+  if (taskIds.length) {
+    merge(
+      await query((q) => q.in("task_id", taskIds.slice(0, 200)).limit(1000))
+    );
+  }
+  const missingClipIds = clipReferencedRecordingIds(tasks).filter(
+    (id) => !byId.has(id)
+  );
+  if (missingClipIds.length) {
+    const rows = await query((q) =>
+      q.in("id", missingClipIds.slice(0, 200)).limit(1000)
+    );
+    // Only accept clip rows that belong to this project's tasks.
+    merge(rows.filter((r) => taskIds.includes(str(r.task_id) || "")));
+  }
+  return [...byId.values()];
+}
+
+
+
 async function buildServerContext(
   service: Service,
   loaded: LoadedProject,
@@ -227,7 +292,7 @@ async function buildServerContext(
   const { project, metadata } = loaded;
   const projectId = String(project.id);
 
-  const [beatRes, sectionsRes, tasksRes, recordingsRes, produce, wallet, beatQuota, masterRes, songRes, jobsRes] =
+  const [beatRes, sectionsRes, tasksRes, produce, wallet, beatQuota, masterRes, songRes, jobsRes] =
     await Promise.all([
       (async (): Promise<Row | null> => {
         try {
@@ -272,18 +337,6 @@ async function buildServerContext(
             .select("*")
             .eq("project_id", projectId)
             .order("start_ms", { ascending: true });
-          return (data as Row[] | null) ?? [];
-        } catch {
-          return [];
-        }
-      })(),
-      (async (): Promise<Row[]> => {
-        try {
-          const { data } = await service
-            .from("recordings")
-            .select("id, task_id, audio_path, is_selected, duration_ms, timeline_start_ms, timeline_end_ms, placement_start_ms")
-            .eq("project_id", projectId)
-            .limit(1000);
           return (data as Row[] | null) ?? [];
         } catch {
           return [];
@@ -334,27 +387,12 @@ async function buildServerContext(
   const beat = beatRes;
   const hasBeat = Boolean(beat && str(beat.audio_path));
 
-  // Takes per task: a task "has audio" when any take has a path; a selected
-  // take counts the same (selection only matters for which take plays).
-  const tasksWithAudio = new Set<string>();
-  const takesByTask = new Map<string, { takes: number; selected: number; start: number | null; end: number | null }>();
-  let selectedVocalPath: string | null = null;
-  for (const rec of recordingsRes) {
-    const taskId = str(rec.task_id);
-    if (!taskId || !str(rec.audio_path)) continue;
-    tasksWithAudio.add(taskId);
-    const agg = takesByTask.get(taskId) ?? { takes: 0, selected: 0, start: null, end: null };
-    agg.takes++;
-    if (rec.is_selected === true) {
-      agg.selected++;
-      if (!selectedVocalPath) selectedVocalPath = str(rec.audio_path);
-    }
-    const start = num(rec.timeline_start_ms) ?? num(rec.placement_start_ms);
-    const end = num(rec.timeline_end_ms) ?? (start !== null && num(rec.duration_ms) ? start + (num(rec.duration_ms) as number) : null);
-    if (start !== null) agg.start = agg.start === null ? start : Math.min(agg.start, start);
-    if (end !== null) agg.end = agg.end === null ? end : Math.max(agg.end, end);
-    takesByTask.set(taskId, agg);
-  }
+  const recordingsRes = await fetchRecordings(service, projectId, tasksRes);
+  // Inventory counts every take with audio (any selection/status) plus
+  // console-clip audio, incl. takes on inactive tasks — AP must never
+  // tell the artist to re-record while takes exist in the project.
+  const inventory = buildVocalInventory(tasksRes, recordingsRes);
+  const selectedVocalPath = inventory.representativePath;
 
   const clientTrackLabels = new Map(hints.tracks.map((t) => [t.id, t.label]));
   const tracks: ApChatTrackRef[] = [];
@@ -367,17 +405,19 @@ async function buildServerContext(
       hasAudio: hasBeat,
     });
   }
-  let hasVocal = false;
+  const hasVocal = inventory.hasVocal;
   for (const task of tasksRes) {
     const id = str(task.id);
     if (!id) continue;
+    const inv = inventory.byTask.get(id);
     const status = String(task.status || "").toLowerCase();
-    if (status === "skipped" || status === "cancelled" || task.active === false) {
-      continue;
-    }
+    const inactive =
+      status === "skipped" || status === "cancelled" || task.active === false;
+    // Inactive tracks with recorded audio stay visible: hiding them is
+    // how AP ended up claiming 0 takes on a recorded song.
+    if (inactive && !inv?.hasAudio) continue;
     const type = str(task.type);
-    const hasAudio = tasksWithAudio.has(id);
-    if (hasAudio) hasVocal = true;
+    const hasAudio = inv?.hasAudio ?? false;
     tracks.push({
       id,
       label:
@@ -387,10 +427,11 @@ async function buildServerContext(
       kind: "vocal",
       role: type,
       hasAudio,
-      takeCount: takesByTask.get(id)?.takes ?? 0,
-      selectedTakeCount: takesByTask.get(id)?.selected ?? 0,
-      clipStartMs: takesByTask.get(id)?.start ?? num(task.start_ms),
-      clipEndMs: takesByTask.get(id)?.end ?? num(task.end_ms),
+      takeCount: inv?.takeCount ?? 0,
+      selectedTakeCount: inv?.selectedTakeCount ?? 0,
+      clipCount: inv?.clipCount ?? 0,
+      clipStartMs: inv?.clipStartMs ?? num(task.start_ms),
+      clipEndMs: inv?.clipEndMs ?? num(task.end_ms),
     });
   }
 
@@ -512,6 +553,15 @@ async function buildServerContext(
       metadata.download_unlocked === true || metadata.session_paid === true,
     directionSummary: str(direction.plainSummary),
     lyricsPresent,
+    vocalInventory: {
+      totalTakes: inventory.totalTakes,
+      selectedTakes: inventory.selectedTakes,
+      totalClips: inventory.totalClips,
+      resolvedClips: inventory.resolvedClips,
+      clipReferencedTakes: inventory.clipReferencedTakes,
+      tracksWithAudio: inventory.tracksWithAudio,
+      orphanTakes: inventory.orphanTakes,
+    },
     master: {
       exists: hasMaster,
       version: masterVersion,
@@ -538,6 +588,7 @@ function contextSummary(ctx: ApChatContext, suggestions: string[]) {
     directionSummary: ctx.directionSummary,
     lyricsPresent: ctx.lyricsPresent,
     master: ctx.master,
+    vocalInventory: ctx.vocalInventory,
     listening: ctx.listening
       ? { status: ctx.listening.status, target: ctx.listening.target }
       : null,

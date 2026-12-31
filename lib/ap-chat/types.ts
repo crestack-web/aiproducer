@@ -126,6 +126,8 @@ export type ApChatTrackRef = {
   /** Recorded takes/clips on this track (server-counted). */
   takeCount?: number;
   selectedTakeCount?: number;
+  /** Console clips laid out on this track (server-counted). */
+  clipCount?: number;
   /** Timeline placement of recorded clips, ms (server rows). */
   clipStartMs?: number | null;
   clipEndMs?: number | null;
@@ -149,6 +151,17 @@ export type ApChatListening = {
   /** What was listened to, e.g. "produced master v2, verse+chorus excerpts". */
   target: string | null;
   heardAt: string | null;
+};
+
+/** Project-wide recorded-take inventory (server rows, any selection/status). */
+export type ApChatVocalInventory = {
+  totalTakes: number;
+  selectedTakes: number;
+  totalClips: number;
+  resolvedClips: number;
+  clipReferencedTakes: number;
+  tracksWithAudio: number;
+  orphanTakes: number;
 };
 
 export type ApChatSectionRef = {
@@ -189,6 +202,7 @@ export type ApChatContext = {
   directionSummary: string | null;
   lyricsPresent: boolean;
   master: ApChatMasterRef;
+  vocalInventory: ApChatVocalInventory;
   /** Measured analysis lines from produce/QC metadata (loudness, peak…). */
   analysis: string[];
   listening: ApChatListening | null;
