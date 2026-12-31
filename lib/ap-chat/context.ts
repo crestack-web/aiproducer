@@ -11,6 +11,7 @@ import type {
   ApChatSectionRef,
   ApChatStage,
   ApChatTrackRef,
+  ApChatVocalInventory,
 } from "./types";
 
 /** Loose rows-ish input from the API route (project row + client selection). */
@@ -38,6 +39,7 @@ export type BuildChatContextInput = {
   /** Raw lyrics text, if the route has it — only presence is kept. */
   lyrics?: string | null;
   master?: ApChatMasterRef | null;
+  vocalInventory?: ApChatVocalInventory | null;
   analysis?: string[] | null;
   listening?: ApChatListening | null;
 };
@@ -67,6 +69,7 @@ function cleanTracks(raw: ApChatTrackRef[] | null | undefined): ApChatTrackRef[]
       takeCount: cleanNumber(t.takeCount) === null ? undefined : Math.max(0, Math.round(t.takeCount as number)),
       selectedTakeCount:
         cleanNumber(t.selectedTakeCount) === null ? undefined : Math.max(0, Math.round(t.selectedTakeCount as number)),
+      clipCount: cleanNumber(t.clipCount) === null ? undefined : Math.max(0, Math.round(t.clipCount as number)),
       clipStartMs: cleanNumber(t.clipStartMs) === null ? null : Math.max(0, Math.round(t.clipStartMs as number)),
       clipEndMs: cleanNumber(t.clipEndMs) === null ? null : Math.max(0, Math.round(t.clipEndMs as number)),
     });
@@ -120,10 +123,37 @@ export function buildChatContext(input: BuildChatContextInput): ApChatContext {
     typeof input.hasBeat === "boolean"
       ? input.hasBeat
       : tracks.some((t) => t.kind === "beat" && t.hasAudio !== false);
+  const invRaw = input.vocalInventory;
+  const cleanCount = (v: unknown) =>
+    cleanNumber(v) === null ? 0 : Math.max(0, Math.round(v as number));
+  const vocalInventory: ApChatVocalInventory = invRaw
+    ? {
+        totalTakes: cleanCount(invRaw.totalTakes),
+        selectedTakes: cleanCount(invRaw.selectedTakes),
+        totalClips: cleanCount(invRaw.totalClips),
+        resolvedClips: cleanCount(invRaw.resolvedClips),
+        clipReferencedTakes: cleanCount(invRaw.clipReferencedTakes),
+        tracksWithAudio: cleanCount(invRaw.tracksWithAudio),
+        orphanTakes: cleanCount(invRaw.orphanTakes),
+      }
+    : {
+        // Derive from track refs when the route did not send inventory.
+        totalTakes: tracks.reduce((a, t) => a + (t.kind === "vocal" ? t.takeCount ?? 0 : 0), 0),
+        selectedTakes: tracks.reduce((a, t) => a + (t.kind === "vocal" ? t.selectedTakeCount ?? 0 : 0), 0),
+        totalClips: tracks.reduce((a, t) => a + (t.kind === "vocal" ? t.clipCount ?? 0 : 0), 0),
+        resolvedClips: 0,
+        clipReferencedTakes: 0,
+        tracksWithAudio: tracks.filter((t) => t.kind === "vocal" && t.hasAudio).length,
+        orphanTakes: 0,
+      };
+  // Recorded takes anywhere in the project are fact: an explicit
+  // hasVocal=false from a narrower query must never erase them.
   const hasVocal =
-    typeof input.hasVocal === "boolean"
+    vocalInventory.totalTakes > 0 ||
+    vocalInventory.resolvedClips > 0 ||
+    (typeof input.hasVocal === "boolean"
       ? input.hasVocal
-      : tracks.some((t) => t.kind === "vocal" && t.hasAudio === true);
+      : tracks.some((t) => t.kind === "vocal" && t.hasAudio === true));
   const master: ApChatMasterRef = input.master
     ? {
         exists: input.master.exists === true,
@@ -197,6 +227,7 @@ export function buildChatContext(input: BuildChatContextInput): ApChatContext {
       input.lyricsPresent === true ||
       (typeof input.lyrics === "string" && input.lyrics.trim().length > 0),
     master,
+    vocalInventory,
     analysis: Array.isArray(input.analysis)
       ? input.analysis.filter((a) => typeof a === "string" && a.trim()).map((a) => a.trim().slice(0, 240)).slice(0, 12)
       : [],
@@ -257,6 +288,7 @@ export function summarizeContextForPrompt(ctx: ApChatContext): string {
             t.role || null,
             t.hasAudio === false ? "no audio yet" : null,
             t.takeCount !== undefined ? `${t.takeCount} take(s)${t.selectedTakeCount ? `, ${t.selectedTakeCount} selected` : ""}` : null,
+            t.clipCount ? `${t.clipCount} console clip(s)` : null,
             t.clipStartMs !== null && t.clipStartMs !== undefined && t.clipEndMs
               ? `clips ${fmtMs(t.clipStartMs)}–${fmtMs(t.clipEndMs)}`
               : null,
@@ -305,6 +337,9 @@ export function summarizeContextForPrompt(ctx: ApChatContext): string {
       ctx.lyricsPresent ? "yes" : "no"
     }`,
     `Tracks: ${trackLine}`,
+    ctx.vocalInventory.totalTakes > 0 || ctx.vocalInventory.totalClips > 0
+      ? `Recorded vocal inventory: ${ctx.vocalInventory.totalTakes} take(s) with audio in this project (${ctx.vocalInventory.selectedTakes} selected, ${ctx.vocalInventory.tracksWithAudio} track(s) with audio, ${ctx.vocalInventory.totalClips} console clip(s), ${ctx.vocalInventory.clipReferencedTakes} clip-referenced take(s)${ctx.vocalInventory.orphanTakes ? `, ${ctx.vocalInventory.orphanTakes} take(s) on tasks outside the current track list` : ""}). The artist HAS recorded — never say there are no takes/no vocal audio, and never tell them to record the lead first.`
+      : "Recorded vocal inventory: no takes with audio found in project records.",
     `Vocal layers: ${layerLine} · Vocal gaps: ${gapLine}`,
     `Sections: ${sectionLine}`,
     ctx.master.exists
