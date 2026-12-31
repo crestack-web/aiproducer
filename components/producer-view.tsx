@@ -51,7 +51,11 @@ import {
 import { openRecordingStream, createVocalRecorder,
   formatMicOpenError,
 } from "@/lib/audio/recording-engine";
-import { MicInputPicker, SpeakerOutputPicker } from "@/components/mic-input-picker";
+import {
+  AudioSetupModal,
+  headphonesPromptForOutput,
+} from "@/components/booth/audio-setup-modal";
+import { isPhoneSpeakerOutput } from "@/lib/audio/speaker-monitor-duck";
 import {
   readPreferredMicId,
   readPreferredSpeakerId,
@@ -9289,7 +9293,7 @@ export function ProducerView({
         <button
           type="button"
           title="Audio interface / microphone"
-          onClick={() => setAudioSetupOpen((o) => !o)}
+          onClick={() => setAudioSetupOpen(true)}
           disabled={isConsoleRecording}
           style={{
             ...iconBtn(border, surface, text),
@@ -9307,7 +9311,7 @@ export function ProducerView({
             fontWeight: 700,
           }}
           aria-label="Audio interface"
-          aria-expanded={audioSetupOpen}
+          aria-haspopup="dialog"
         >
           🎙
         </button>
@@ -9718,7 +9722,7 @@ export function ProducerView({
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
             <button
               type="button"
-              onClick={() => setAudioSetupOpen((o) => !o)}
+              onClick={() => setAudioSetupOpen(true)}
               disabled={isConsoleRecording}
               style={{
                 ...iconBtn(border, surface, text),
@@ -9726,6 +9730,7 @@ export function ProducerView({
                 color: audioSetupOpen ? brass : text,
               }}
               aria-label="Mic"
+              aria-haspopup="dialog"
             >
               🎙
             </button>
@@ -10315,67 +10320,27 @@ export function ProducerView({
           })()
         : null}
 
-      {audioSetupOpen && (
-        <section
-          aria-labelledby="console-audio-setup-title"
-          style={{
-            flexShrink: 0,
-            margin: "0 12px 8px",
-            padding: "12px 14px 14px",
-            borderRadius: 18,
-            border: `1px solid ${border}`,
-            background: surface,
-            boxShadow: "0 12px 32px -16px rgba(0,0,0,0.6)",
-            maxHeight: "46vh",
-            overflowY: "auto",
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 10 }}>
-            <h2 id="console-audio-setup-title" style={{ margin: 0, fontSize: 15, fontWeight: 700, color: text }}>
-              Audio setup
-            </h2>
-            <button
-              type="button"
-              aria-label="Close audio setup"
-              onClick={() => setAudioSetupOpen(false)}
-              style={{
-                width: 44,
-                height: 44,
-                marginRight: -10,
-                border: "none",
-                borderRadius: 999,
-                background: "transparent",
-                color: mutedText,
-                cursor: "pointer",
-                fontSize: 20,
-                lineHeight: 1,
-              }}
-            >
-              <span aria-hidden="true">✕</span>
-            </button>
-          </div>
-          <div style={{ fontSize: 12, fontWeight: 600, color: mutedText, margin: "0 0 6px" }}>Input</div>
-          <MicInputPicker
-            selectedDeviceId={selectedMicId}
-            disabled={isConsoleRecording}
-            compact
-            minimal
-            onSelect={(id) => {
-              setSelectedMicId(id);
-              writePreferredMicId(id);
-            }}
-          />
-          <div style={{ height: 1, background: border, margin: "14px 0 2px" }} />
-          <SpeakerOutputPicker
-            selectedDeviceId={selectedSpeakerId}
-            disabled={isConsoleRecording}
-            onSelect={(id) => {
-              setSelectedSpeakerId(id);
-              writePreferredSpeakerId(id);
-            }}
-          />
-        </section>
-      )}
+      {/* Mic/speaker selection lives in the same audio-setup modal as Booth
+          (bottom sheet on mobile, card on desktop) — never an inline section
+          that splits the Console page and pushes the timeline down. Device
+          selection + persistence callbacks are unchanged. */}
+      <AudioSetupModal
+        open={audioSetupOpen}
+        onClose={() => setAudioSetupOpen(false)}
+        headphonesPrompt={headphonesPromptForOutput(selectedSpeakerId)}
+        selectedMicId={selectedMicId}
+        onMicSelect={(id) => {
+          setSelectedMicId(id);
+          writePreferredMicId(id);
+        }}
+        selectedSpeakerId={selectedSpeakerId}
+        onSpeakerSelect={(id) => {
+          setSelectedSpeakerId(id);
+          writePreferredSpeakerId(id);
+        }}
+        monitorSpeakers={isPhoneSpeakerOutput(selectedSpeakerId)}
+        disabled={isConsoleRecording}
+      />
 
 
       {/* Shared beat picker for empty state + Add Track when no beat */}

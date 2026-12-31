@@ -279,6 +279,20 @@ test("audio setup is an accessible, reopenable modal (not an inline section)", (
   assert.match(session, /<AudioSetupModal/);
   assert.match(session, /setupPromptPending/);
   assert.match(session, /label: "Audio setup"/);
+  // Console: same modal, never an inline in-flow section splitting the page.
+  const console_ = fs.readFileSync("components/producer-view.tsx", "utf8");
+  assert.match(console_, /<AudioSetupModal/);
+  assert.match(console_, /headphonesPromptForOutput\(selectedSpeakerId\)/);
+  assert.match(console_, /writePreferredMicId\(id\)/);
+  assert.match(console_, /writePreferredSpeakerId\(id\)/);
+  assert.doesNotMatch(console_, /console-audio-setup-title/);
+  assert.doesNotMatch(console_, /<MicInputPicker|<SpeakerOutputPicker/);
+  // Modal carries its own styles so it renders as a sheet/card in the
+  // Console, which does not load Booth's stylesheet.
+  assert.match(modal, /import "\.\/booth\.css"/);
+  const boothCss = fs.readFileSync("components/booth/booth.css", "utf8");
+  assert.match(boothCss, /\.bx-modal-backdrop\{position:fixed/);
+  assert.match(boothCss, /@keyframes bx-modal-sheet-up/);
 });
 
 console.log(`\n${passed} capture-gate tests passed`);

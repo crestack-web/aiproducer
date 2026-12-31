@@ -410,15 +410,20 @@ button.bx-rec:focus-visible{outline:2px solid var(--bx-accent);outline-offset:10
 .bx-make-warnings ul{margin:8px 0 0;padding-left:18px;display:flex;flex-direction:column;gap:4px}
 .bx-stage-mid{overflow-y:auto}
 
-/* Audio setup modal (capture gate) — bottom sheet on mobile, card on desktop */
+/* Audio setup modal (capture gate) — bottom sheet on mobile, card on desktop.
+   Self-contained (own keyframes + --bx-* fallbacks) so the Console can reuse
+   the modal without Booth's .bx container or suno-ui.css. */
+@keyframes bx-modal-fade{from{opacity:0}to{opacity:1}}
+@keyframes bx-modal-sheet-up{from{transform:translateY(100%)}to{transform:translateY(0)}}
 .bx-modal-backdrop{position:fixed;inset:0;z-index:70;display:flex;align-items:flex-end;justify-content:center;
   background:rgba(0,0,0,.55);backdrop-filter:blur(14px) saturate(140%);-webkit-backdrop-filter:blur(14px) saturate(140%);
-  animation:ap-fade .2s ease-out both}
-.bx-modal{width:100%;max-width:520px;max-height:92dvh;display:flex;flex-direction:column;color:#f5f3f0;
+  animation:bx-modal-fade .2s ease-out both}
+.bx-modal{--bx-surface:rgba(255,255,255,.05);--bx-text:#f5f3f0;--bx-accent:#ff8a5c;
+  width:100%;max-width:520px;max-height:92dvh;display:flex;flex-direction:column;color:#f5f3f0;
   background:linear-gradient(180deg,rgba(38,36,40,.98),rgba(18,17,20,.99));
   border-radius:28px 28px 0 0;border:1px solid rgba(255,255,255,.1);border-bottom:0;
   padding:22px 20px calc(20px + env(safe-area-inset-bottom,0px));
-  box-shadow:0 -20px 60px -10px rgba(0,0,0,.6);animation:ap-sheet-up .38s cubic-bezier(.2,.9,.25,1) both;outline:none}
+  box-shadow:0 -20px 60px -10px rgba(0,0,0,.6);animation:bx-modal-sheet-up .38s cubic-bezier(.2,.9,.25,1) both;outline:none}
 .bx-modal-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px}
 .bx-modal-title{font-size:22px;font-weight:750;letter-spacing:-.02em;margin:0}
 .bx-modal-sub{font-size:13.5px;line-height:1.45;color:rgba(245,243,240,.62);margin:4px 0 0}

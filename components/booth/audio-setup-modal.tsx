@@ -9,6 +9,22 @@ import {
   type RawMicAssessment,
 } from "@/lib/audio/capture-gate";
 import { buildMusicMicConstraints, formatMicOpenError } from "@/lib/audio/recording-engine";
+import { classifyMonitorMode } from "@/lib/audio/speaker-monitor-duck";
+// Self-contained styles: the Console (producer-view) reuses this modal but
+// does not load Booth's stylesheet through components/booth/index.ts.
+import "./booth.css";
+
+/** Headphones guidance for the current monitor route (Booth + Console). */
+export function headphonesPromptForOutput(selectedSpeakerId: string): string {
+  const monitorMode = classifyMonitorMode(selectedSpeakerId);
+  if (monitorMode === "PHONE_SPEAKER") {
+    return "The beat is playing out of the speaker, so the mic will hear it too. Headphones keep the beat out of your vocal — then hold the phone 15–20 cm away, slightly off-axis, in a quiet, soft room.";
+  }
+  if (monitorMode === "AIRPODS" || monitorMode === "BLUETOOTH") {
+    return "Bluetooth can lag and its mic sounds muffled — wired headphones plus the phone mic usually record cleaner. Hold the phone 15–20 cm away, slightly off-axis.";
+  }
+  return "Headphones keep the beat out of the mic so only your voice is recorded. Hold the phone 15–20 cm away, slightly off-axis, and turn off fans/AC if you can.";
+}
 
 /**
  * Audio setup as a modal flow (capture gate): headphones prompt, mic/speaker
@@ -70,13 +86,14 @@ export function AudioSetupModal({
         dialog?.querySelectorAll<HTMLElement>(
           'button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
         ) || []
-      ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+      ).filter((el) => el.getClientRects().length > 0 || el === document.activeElement);
     // Start on the close button so keyboard users can leave immediately.
     const first = focusables()[0];
     (first || dialog)?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
         onClose();
         return;
       }
