@@ -10,6 +10,7 @@ import { parseConsoleCommands, type DawAction } from "@/lib/ap-engine/console-co
 import { parseProductionDirection } from "@/lib/ap-engine/direction/parse";
 import type { ProductionDirection } from "@/lib/ap-engine/direction/types";
 import { detectPastedLyrics, suggestionsForContext } from "./context";
+import { isOpinionQuestion, needsListening } from "./listening";
 import { needsConfirmation, quoteCost, validateChatActions } from "./validate";
 import type {
   ApChatAction,
@@ -23,7 +24,13 @@ import type {
 
 export type RouteResult =
   | { plan: ApChatPlan }
-  | { needsModel: true; category: ApChatCategory; hint: string };
+  | {
+      needsModel: true;
+      category: ApChatCategory;
+      hint: string;
+      /** Opinion/assessment only: model plan actions are stripped. */
+      assessmentOnly?: boolean;
+    };
 
 export type RouteOptions = { lastTarget?: string | null };
 
@@ -31,6 +38,7 @@ export type RouteOptions = { lastTarget?: string | null };
 export function normalizeForRouting(message: string): string {
   let p = ` ${(message || "").toLowerCase().trim()} `;
   const subs: [RegExp, string][] = [
+    [/\bwhat\s+'s\b/g, "what's"],
     [/\be no dey\b/g, "it is not"],
     [/\bno dey\b/g, "is not"],
     [/\be dey\b/g, "it is"],
@@ -110,8 +118,46 @@ function makePlan(ctx: ApChatContext, init: PlanInit): ApChatPlan {
   };
 }
 
-function needsModel(category: ApChatCategory, hint: string): RouteResult {
-  return { needsModel: true, category, hint };
+function needsModel(
+  category: ApChatCategory,
+  hint: string,
+  assessmentOnly = false
+): RouteResult {
+  return { needsModel: true, category, hint, ...(assessmentOnly ? { assessmentOnly } : {}) };
+}
+
+/**
+ * Question-vs-command precedence. An opinion/assessment question
+ * ("@beat what do you think about the beat??", "is the chorus
+ * strong?", "does the beat fit the lyrics?") is answered from
+ * listening notes + session analysis — it must NEVER fall through to
+ * feel-direction matching and create a production direction. Only an
+ * explicit change clause ("...then make it slap") turns the turn back
+ * into a command; "should I make..." / "what do you think about
+ * making..." stay questions.
+ */
+export function isAssessmentQuestion(message: string): boolean {
+  const p = normalizeForRouting(message);
+  const explicitChangeClause =
+    /(?:^|[?.!,;]\s*|\bthen\s+|\band\s+)(?:please\s+)?(?:make|add|remove|turn|bring|change|fix|produce|export|download|mute|solo|pan|fade|build|drop|generate|create)\b/.test(p) &&
+    !/\b(?:should|think about|opinion on)\b[^.?!]*$/.test(p.slice(0, p.search(/(?:make|add|remove|turn|bring|change|fix|produce|export|mute|build|drop)/)));
+  if (explicitChangeClause && !isOpinionQuestion(message)) return false;
+  if (/\bready (?:to|for) release\b|\brelease ready\b/.test(p)) return false;
+  if (/\bwhat should i record\b|\bhow many\b[^.?!]*\bshould i record\b/.test(p)) return false;
+  if (isOpinionQuestion(message)) {
+    // Opinion + a separate imperative clause = both asked; the command
+    // lane handles it (the change was explicitly requested).
+    return !/(?:[?.!;]\s*|\bthen\s+|\band\s+)(?:please\s+)?(?:make|add|remove|turn|bring|change|fix|produce|export|mute|build|drop)\b/.test(p);
+  }
+  // Other sound-judgement questions, excluding ones with deliberate
+  // rule answers (guidance, release readiness, what's-missing stages,
+  // loudness) — those keep their existing lanes below.
+  if (/\bguide\b|\bhow (?:do|should) i (?:sing|record)\b|\bwhat should i record\b|\bready (?:to|for) release\b|\brelease ready\b|\bloud enough\b|\bwhat'?s missing\b|\bwhat is missing\b/.test(p)) return false;
+  return (
+    needsListening(message) &&
+    (/\bhow (?:does|do|is)\b[^.?!]*\b(?:sound|sounding|feel|feeling)\b|\bis my (?:chorus|hook) (?:strong|good|weak)\b|\b(?:listen|hear|heard)\b|\b(?:width|wide|doubles?|harmonies|ad-libs|gaps?)\b[^.?!]*\?/.test(p)) &&
+    !/^(?:can|could|would|will) you (?:please )?(?:make|add|remove|turn|bring|fix|change|produce|export|build|drop)\b/.test(p)
+  );
 }
 
 const ARTISTS = [
@@ -242,53 +288,53 @@ function feelDirection(p: string, original: string): { direction: ProductionDire
     apply();
   };
 
-  if (/\bslap|hit(s)? harder|punch(y|ier)?|knock\b/.test(p))
+  if (/\b(?:slap|hits? harder|punch(?:y|ier)?|knock)\b/.test(p))
     add("slap", "make it hit harder", () => {
       d.dynamics = { ...(d.dynamics || {}), punch: 0.55 };
       d.character = { ...(d.character || {}), energetic: 0.45 };
       d.arrangement = { ...(d.arrangement || {}), chorusEnergy: 0.4 };
     });
-  if (/\bemotional|more feeling|feel it more|heartfelt|touching\b/.test(p))
+  if (/\b(?:emotional|more feeling|feel it more|heartfelt|touching)\b/.test(p))
     add("emotional", "lean into the emotion", () => {
       d.character = { ...(d.character || {}), intimate: 0.45, raw: 0.3 };
       d.vocal = { ...(d.vocal || {}), intimacy: 0.45 };
       d.space = { ...(d.space || {}), ambience: 0.3 };
     });
-  if (/\btoo empty|empty|thin|hollow|not full\b/.test(p))
+  if (/\b(?:too empty|empty|thin|hollow|not full)\b/.test(p))
     add("empty", "fill it out with layers", () => {
       d.layers = { ...(d.layers || {}), harmonies: 0.45, backgrounds: 0.45, adlibs: 0.3 };
       d.space = { ...(d.space || {}), width: 0.35 };
     });
-  if (/\btoo busy|busy|cluttered|crowded\b/.test(p))
+  if (/\b(?:too busy|busy|cluttered|crowded)\b/.test(p))
     add("busy", "give it breathing room", () => {
       d.layers = { ...(d.layers || {}), backgrounds: -0.35, adlibs: -0.3 };
       d.beatIntegration = { ...(d.beatIntegration || {}), masking: 0.4, ducking: 0.3 };
     });
-  if (/\bmuddy|mud\b/.test(p))
+  if (/\b(?:muddy|mud)\b/.test(p))
     add("muddy", "clean up the mud", () => {
       d.vocal = { ...(d.vocal || {}), brightness: 0.4, warmth: -0.3 };
       d.beatIntegration = { ...(d.beatIntegration || {}), masking: 0.45 };
       d.character = { ...(d.character || {}), polished: 0.35 };
     });
-  if (/\bswallowing|drowning|covering my voice|beat is too loud over\b/.test(p))
+  if (/\b(?:swallowing|drowning|covering my voice|beat is too loud over)\b/.test(p))
     add("buried", "bring your voice over the beat", () => {
       d.vocal = { ...(d.vocal || {}), leadPresence: 0.55 };
       d.beatIntegration = { ...(d.beatIntegration || {}), vocalForwardness: 0.5, ducking: 0.35 };
     });
-  if (/\bsidechain|duck(ing)?\b/.test(p))
+  if (/\b(?:sidechain|ducking|duck)\b/.test(p))
     add("ducking", "let the beat duck around your voice", () => {
       d.beatIntegration = { ...(d.beatIntegration || {}), ducking: 0.55, masking: 0.3 };
     });
-  if (/\bbrighter|more shine|dull\b/.test(p) && !matched.includes("muddy"))
+  if (/\b(?:brighter|more shine|dull)\b/.test(p) && !matched.includes("muddy"))
     add("bright", "add some shine", () => {
       d.vocal = { ...(d.vocal || {}), brightness: 0.45 };
     });
-  if (/\bwarmer|warmth|cold sounding\b/.test(p))
+  if (/\b(?:warmer|warmth|cold sounding)\b/.test(p))
     add("warm", "warm it up", () => {
       d.vocal = { ...(d.vocal || {}), warmth: 0.45 };
       d.character = { ...(d.character || {}), intimate: 0.3 };
     });
-  if (/\bchorus\b/.test(p) && /\bbigger|lift|stronger|harder|open\b/.test(p) && !matched.includes("chorus_lift"))
+  if (/\bchorus\b/.test(p) && /\b(?:bigger|lift|stronger|harder|open)\b/.test(p) && !matched.includes("chorus_lift"))
     add("chorus_bigger", "make the chorus bigger", () => {
       d.arrangement = { ...(d.arrangement || {}), chorusEnergy: 0.55 };
       d.sections = { ...(d.sections || {}), chorus: { energy: 0.55, width: 0.4, space: 0.3 } };
@@ -307,15 +353,15 @@ function feelDirection(p: string, original: string): { direction: ProductionDire
       d.layers = { ...(d.layers || {}), doubles: 0.5 };
     });
 
-  const factor = /\ba little|slight|subtle|not too much\b/.test(p)
+  const factor = /\b(?:a little|slight|subtle|not too much)\b/.test(p)
     ? 0.5
-    : /\ba lot|much more|way more|very\b/.test(p)
+    : /\b(?:a lot|much more|way more|very)\b/.test(p)
       ? 1.3
       : 1;
   const direction = scaleDirection(d, factor);
   direction.sourcePrompt = original.trim().slice(0, 500);
   const summary = bits.length
-    ? `Got it — I'll ${bits.join(" and ")}${factor === 0.5 ? ", just a little" : ""}.`
+    ? `Got it — I go ${bits.join(" and ")}${factor === 0.5 ? ", small small" : ""}.`
     : parsed.plainSummary;
   direction.plainSummary = summary;
   return { direction, matched, summary };
@@ -387,7 +433,7 @@ function routeSegment(
     return plan({
       outcome: "clarify",
       category: "general",
-      reply: "Tell me what you want for the song — a beat, a vocal fix, a mix move, anything.",
+      reply: "Talk to me — beat, vocal, mix, wetin the song need?",
       clarifyOptions: CLARIFY_FEEL,
     });
   }
@@ -399,17 +445,19 @@ function routeSegment(
       category: "general",
       reply:
         ctx.stage === "no_beat"
-          ? "How far! No beat yet — tell me the vibe and I'll build one, or we can write the hook first."
+          ? "How far. We never start — tell me the vibe, I go build the beat, or we write the hook first."
           : ctx.stage === "produced"
-            ? "How far! Your song is produced. Want a mix tweak, an export, or help with what's next?"
-            : "How far! Tell me what the song needs — beat, vocal, mix, anything.",
+            ? `How far. "${ctx.title}" don produce. Wetin we dey touch — the mix, or we export am?`
+            : ctx.hasVocal
+              ? "How far. Your vocal don land. We produce am, or you wan add layers first?"
+              : "How far. Beat dey wait for your voice — record the lead, I go guide you.",
     });
   }
   if (/^(thanks|thank you|nice|great|perfect|ok|okay)[!. ]*$/.test(p)) {
     return plan({
       outcome: "coach",
       category: "general",
-      reply: "Anytime. What's the next move for the song?",
+      reply: "Na so. Wetin next for the song?",
     });
   }
 
@@ -430,8 +478,8 @@ function routeSegment(
       outcome: "coach",
       category: "vocal_production",
       reply: list
-        ? `These takes have no purpose set yet: ${list}. Open the Takes panel and tap the purpose chip on each one (lead, harmony, ad-lib, double) — that's how I know how to treat them when I produce and mix. I can't relabel them from chat, so I won't pretend I did.${noAudio.length ? ` Also, ${noAudio.map((t) => `"${t.label}"`).join(", ")} has no audio yet.` : ""}`
-        : "Every vocal take I can see already has a purpose set, so I'm good to produce and mix with them. If one is wrong, change its chip in the Takes panel and tell me.",
+        ? `These ones never get label yet: ${list}. Mark each one — lead, harmony, ad-lib or double — where your takes dey, make I mix them right. I no fit label them from here.${noAudio.length ? ` And ${noAudio.map((t) => `"${t.label}"`).join(", ")} never get audio yet.` : ""}`
+        : "All your takes don get label — I fit produce and mix them as dem be. If one label wrong, change am and tell me.",
       suggestions: ["Guide me on harmonies", "Produce it", "What's missing?"],
       lastTarget: "takes",
     });
@@ -444,7 +492,7 @@ function routeSegment(
     return plan({
       outcome: "coach",
       category: "vocal_production",
-      reply: `Noted — that take is the ${purpose}. To make it official, set its purpose chip to "${purpose}" in the Takes panel; that's what I read when I produce and mix, so I treat it as ${purpose} and not as a lead. I can't relabel it from chat, so I haven't changed anything yet — tap the chip and we're set.`,
+      reply: `Noted — na ${purpose} be that. Mark am as ${purpose} where your takes dey, make I treat am right when we produce; I no fit change that label from here, so nothing don change yet.`,
       suggestions: ["Which takes are unidentified?", "Guide me on harmonies", "Produce it"],
       lastTarget: purpose,
     });
@@ -579,7 +627,7 @@ function routeSegment(
         return plan({
           outcome: "execute",
           category: "session",
-          reply: `Done in the Console: ${actions.map((a) => a.label).join(", ")}.`,
+          reply: `Done — ${actions.map((a) => a.label.charAt(0).toLowerCase() + a.label.slice(1)).join(", ")}.`,
           actions: actions.map((a) => ({ kind: "daw" as const, action: a, label: a.label })),
           lastTarget: "track",
         });
@@ -605,6 +653,21 @@ function routeSegment(
       ],
       lastTarget: "project",
     });
+  }
+
+  // Opinion / assessment questions FIRST among music intents: judge
+  // from listening notes + analysis, never create a direction/action.
+  // ("@beat what do you think about the beat??" once matched "thin"
+  // inside "think" in feel matching and saved a layers direction.)
+  if (isAssessmentQuestion(original)) {
+    const aboutBeat = /@beat\b|\b(beat|instrumental|groove|drums|bass|chords)\b/.test(p);
+    return needsModel(
+      aboutBeat ? "beat" : "coaching",
+      aboutBeat
+        ? "ASSESSMENT ONLY — the artist asked your opinion of the beat, not for a change. Answer from the listening notes (beat audio) plus genre/mood/tempo/key, saved lyrics excerpt and vocal inventory in context: groove/pocket, drums, bass, chords/harmony, energy and movement, fit for the genre/mood/lyrics, the weakest thing, and ONE suggested fix offered as a suggestion only. actions MUST be []. Never claim you changed, filled, layered or will produce anything; never say you cannot hear it if listening notes exist; if listening did not run, say so in one short clause and judge only from context facts."
+        : "ASSESSMENT ONLY — the artist asked for judgement, not a change. Answer from listening notes, track inventory and measured analysis in context: name what is actually there, the weakest thing, and one suggested fix offered as a suggestion only. actions MUST be []. No generic checklist, never claim you cannot hear it when listening notes exist, never deny the produced master or recorded takes.",
+      true
+    );
   }
 
   // Beat create / change (before produce: "produce a beat" is a beat)
@@ -649,7 +712,7 @@ function routeSegment(
         outcome: "coach",
         category: "session",
         reply:
-          "There's no vocal to produce around yet — your voice is the song. Record your lead first (I'll guide you), then produce and I'll mix and master everything around it.",
+          "No vocal yet — na your voice be the song. Record the lead first, I go guide you, then we produce everything around am.",
         suggestions: ["Guide my recording", "What should I record first?", "Write me a hook"],
         lastTarget: "vocal",
       });
@@ -658,8 +721,8 @@ function routeSegment(
       outcome: "plan",
       category: "session",
       reply: ctx.hasMaster
-        ? "I'll re-produce it as a new version with your current direction — the old version stays until you say otherwise. Confirm to run it."
-        : "I'll produce it: mix your vocal into the beat, add the layers and space, and master it ready to share. Confirm to run it.",
+        ? "We produce am again, new version with everything we don lock in. Old one still dey. Confirm make I run am."
+        : "Time to produce: your voice inside the beat, layers, space, master — record wey ready to share. Confirm make I run am.",
       actions: [{ kind: "produce", label: ctx.hasMaster ? "Re-produce the song" : "Produce the song" }],
       lastTarget: "produce",
     });
@@ -683,12 +746,12 @@ function routeSegment(
                 ? "verse"
                 : "lead";
     const orderNote = /\brecord first|what should i record\b/.test(p)
-      ? " Order that works: lead first (the full song), then doubles on the chorus, harmonies, and ad-libs last when you're feeling it. "
+      ? " Order wey work: lead first, full song. Then chorus doubles, harmonies, ad-libs last when the ginger don enter. "
       : " ";
     return plan({
       outcome: "execute",
       category: "vocal_production",
-      reply: `Here's your ${part} guidance — sing it like the guide says, close to the mic, one section at a time.${orderNote}Record a take and tell me how it felt.`,
+      reply: `${part[0].toUpperCase()}${part.slice(1)} time. Close to the mic, one section at a time, sing am like you dey talk to one person.${orderNote}Record one take, tell me how e feel.`,
       actions: [{ kind: "vocal_guidance", part, label: `${part[0].toUpperCase()}${part.slice(1)} guidance` }],
       lastTarget: part,
     });
@@ -724,88 +787,23 @@ function routeSegment(
   ) {
     return needsModel(
       "coaching",
-      "Answer from listening notes, track inventory and measured analysis in context. Name what is actually there, the weakest thing, and the one fix. No generic checklist, never claim you cannot hear it, never deny the produced master."
+      "Answer from listening notes, track inventory and measured analysis in context. Name what is actually there, the weakest thing, and the one fix. No generic checklist, never claim you cannot hear it, never deny the produced master.",
+      true
     );
   }
-  // Coaching questions with rule answers
-  if (/\bwhat'?s missing\b|\bwhat is missing\b|\bwhat else (does|do) (it|i) need\b/.test(p)) {
-    const reply =
-      ctx.stage === "no_beat"
-        ? "Right now: a beat and a hook. Everything else builds on those two. Pick a vibe and I'll make the beat, or we write the hook first."
-        : ctx.stage === "beat_no_vocal"
-          ? "Your voice. The beat is waiting — record the lead first, then doubles and harmonies on the chorus. That's the whole missing piece."
-          : ctx.stage === "vocal_recorded"
-            ? "You've got beat and vocal. What's missing is the produce pass — mix, layers, space, master — and maybe harmonies/ad-libs on the chorus if you haven't recorded them."
-            : ctx.stage === "produced"
-              ? "The song is produced, so what's left is taste: is the chorus lifting enough, are there ad-libs answering the lead, does the outro land? Tell me which part feels flat and I'll work on it. And if you haven't exported yet, that's the last step."
-              : "Hard to say without seeing the full session — tell me what you have so far (beat? vocal? produced?) and I'll point at the gap.";
-    return plan({ outcome: "coach", category: "coaching", reply, lastTarget: "song" });
+  // Coaching / judgement questions belong to the producer (model),
+  // answered from listening notes + inventory + analysis in context.
+  // Rules only guard actions, spend and safety — never conversation.
+  if (
+    /\bwhat'?s missing\b|\bwhat is missing\b|\bwhat else (does|do) (it|i) need\b|\bis my chorus (strong|good|weak)\b|\bchorus strong\b|\bwhy\b.*\b(buried|quiet|hidden|behind|swallowed|below)\b|\bvocal.*\b(buried|below)\b|\bwhat (do|should) i do next\b|\bnext step\b|\bhow many (harmony|harmonies|double|layers)\b|\bready to release\b|\brelease ready\b/.test(p) ||
+    (/\b(loud enough|streaming|spotify|apple music)\b/.test(p) && /\b(is|how|loud)\b/.test(p) && !/\bmake\b/.test(p))
+  ) {
+    return needsModel(
+      "coaching",
+      "Producer judgement, not a tutorial. Answer from listening notes, vocal inventory, layers/gaps and measured analysis in context: verdict first, the one thing holding it back, one next move. No checklist, no generic advice, never deny the master or recorded takes, never say you cannot hear it when listening notes exist. If listening did not run, say so in one short clause and judge from the facts you have.",
+      true
+    );
   }
-  if (/\bis my chorus (strong|good|weak)\b|\bchorus strong\b/.test(p)) {
-    return plan({
-      outcome: "coach",
-      category: "coaching",
-      reply:
-        "Honest check you can run yourself: hum the chorus once, walk away, and see if it comes back to you in five minutes — if yes, it's strong. In the mix it should also lift above the verse: more layers, wider, more energy. I can push that lift on the next produce, and guide extra harmony/ad-lib takes if the chorus feels thin.",
-      suggestions: ["Make the chorus bigger", "Guide me on harmonies", "Write me a hook"],
-      lastTarget: "chorus",
-    });
-  }
-  if (/\bwhy\b.*\b(buried|quiet|hidden|behind|swallowed)\b|\bvocal.*\bburied\b/.test(p)) {
-    return plan({
-      outcome: "coach",
-      category: "coaching",
-      reply:
-        "Usually it's the beat fighting your voice in the same frequencies, plus the vocal sitting too low. The fix is presence up, a little space carved out of the beat, and gentle ducking so the beat breathes around you. Want me to apply that on the next produce?",
-      suggestions: ["Bring my vocal forward", "Produce it", "Make my vocal louder"],
-      lastTarget: "vocal",
-    });
-  }
-  if (/\bwhat (do|should) i do next\b|\bnext step\b/.test(p)) {
-    const reply =
-      ctx.stage === "no_beat"
-        ? "Make the beat first — tell me a genre and mood. Or write the hook while the idea is fresh."
-        : ctx.stage === "beat_no_vocal"
-          ? "Record your lead vocal. I'll guide you section by section."
-          : ctx.stage === "vocal_recorded"
-            ? "Produce it. That's where your vocal becomes a record — then we tweak taste from there."
-            : ctx.stage === "produced"
-              ? "Listen once on your phone speaker, fix anything that jumps out, then export and share it."
-              : "Tell me where the song is — beat, vocal, or produced — and I'll give you the exact next step.";
-    return plan({ outcome: "coach", category: "coaching", reply, lastTarget: "song" });
-  }
-  if (/\bhow many (harmony|harmonies|double|layers)\b/.test(p)) {
-    return plan({
-      outcome: "coach",
-      category: "coaching",
-      reply:
-        "For a chorus that feels full without getting messy: lead, one double, and two harmony lines (one above, one below) is the sweet spot. Verses usually stay lean — lead plus maybe a soft double on the last lines. Record them as separate takes and set each take's purpose in the Takes panel so I mix them right.",
-      suggestions: ["Guide me on harmonies", "Which takes are unidentified?"],
-      lastTarget: "harmony",
-    });
-  }
-  if (/\bready to release\b|\brelease ready\b/.test(p)) {
-    return plan({
-      outcome: "coach",
-      category: "coaching",
-      reply: ctx.hasMaster
-        ? "Checklist: produced master ✓. Now listen on phone speaker and in a car or earbuds — if the vocal stays clear and the chorus lifts on both, you're ready. Export the WAV for distribution, MP3 for sharing."
-        : "Not yet — there's no produced master. Record/finish the vocal, produce it, do a phone-speaker check, then export. I'll walk you through each step.",
-      suggestions: ctx.hasMaster ? ["Export WAV", "Check how it sounds on phone speaker"] : ["Produce it", "Guide my recording"],
-      lastTarget: "song",
-    });
-  }
-  if (/\b(loud enough|streaming|spotify|apple music)\b/.test(p) && /\b(is|how|loud)\b/.test(p) && !/\bmake\b/.test(p)) {
-    return plan({
-      outcome: "coach",
-      category: "mastering",
-      reply:
-        "Streaming services turn loud songs down to a common level, so chasing maximum loudness backfires — what matters is a clean, punchy master that doesn't squash your vocal. Our produce master already targets that zone. If yours feels quiet next to other songs, I can push the master a touch without crushing it.",
-      suggestions: ["Make the master louder for streaming", "Export WAV"],
-      lastTarget: "master",
-    });
-  }
-
   // Mastering moves
   if (
     /\bmaster\b.*\b(louder|quiet|streaming)\b|\blouder for streaming\b|\bphone speaker\b|\bfinal is too quiet\b|\boverall (louder|quieter)\b/.test(p)
@@ -932,8 +930,8 @@ function routeSegment(
       outcome: "execute",
       category: "arrangement",
       reply: /\briser\b/.test(p)
-        ? "I can't drop a riser sample in from chat, but I'll build the energy into the chorus on the next produce so the lift still lands. " + summary.replace(/^Got it — /, "")
-        : `${summary} That shapes the next produce — the build, the breath before the chorus, then the lift.`,
+        ? "I can't drop a riser sample in from chat, but I'll build the energy into the chorus on the next produce so the lift still lands. " + summary.replace(/^Got it — I go /, "I go ")
+        : `${summary} Locked in — the build, small breath before chorus, then the lift land.`,
       actions: [{ kind: "direction", direction: dir, label: "Arrangement build" }],
       lastTarget: "arrangement",
     });
@@ -964,7 +962,7 @@ function routeSegment(
     return plan({
       outcome: "clarify",
       category: "mix",
-      reply: "I hear you — e never sweet yet. Which part is holding it back?",
+      reply: "I hear you, e never sweet yet. Na which part dey hold am back?",
       clarifyOptions: CLARIFY_FEEL,
       lastTarget: lastTarget,
     });
@@ -974,7 +972,7 @@ function routeSegment(
       return plan({
         outcome: "clarify",
         category: "general",
-        reply: "Better how? Pick the one that's bothering you most and I'll go straight at it.",
+        reply: "Better how? Point the part wey dey pain you pass, I go enter am direct.",
         clarifyOptions: CLARIFY_FEEL,
         lastTarget: lastTarget,
       });
@@ -1062,7 +1060,7 @@ function routeSegment(
     return plan({
       outcome: "clarify",
       category: "mix",
-      reply: "More of what, exactly? Point me at the part and I'll move it.",
+      reply: "More of wetin? Point the part, I go move am.",
       clarifyOptions: CLARIFY_FEEL,
     });
   }
@@ -1102,7 +1100,7 @@ function routeSegment(
       return plan({
         outcome: "execute",
         category: /\bplay|pause|go to|jump|seek\b/.test(p) ? "session" : "mix",
-        reply: `Done in the Console: ${actions.map((a) => a.label).join(", ")}. That's your monitor mix right now — say "produce it" when you want it baked into the song.`,
+        reply: `Done — ${actions.map((a) => a.label.charAt(0).toLowerCase() + a.label.slice(1)).join(", ")}. Play it. When e sweet you, we produce am make e enter the song proper.`,
         actions: actions.map((a) => ({ kind: "daw" as const, action: a, label: a.label })),
         lastTarget: targetWord,
       });
@@ -1117,7 +1115,7 @@ function routeSegment(
     const directionAction: ApChatAction = {
       kind: "direction",
       direction: feel.direction,
-      label: "Production direction",
+      label: feel.summary.replace(/^Got it — (?:I go |I'll )/, "").replace(/\.$/, ""),
     };
     const targetWord = /\bchorus\b/.test(p)
       ? "chorus"
@@ -1128,11 +1126,11 @@ function routeSegment(
           : /\bbeat\b/.test(p)
             ? "beat"
             : "vocal";
-    if (explicitFinal || (ctx.hasMaster && /\bslap|bigger|emotional|empty|better|hit harder\b/.test(p))) {
+    if (explicitFinal || (ctx.hasMaster && /\b(?:slap|bigger|emotional|empty|better|hit harder)\b/.test(p))) {
       return plan({
         outcome: "execute",
         category: "mix",
-        reply: `${feel.summary.replace(/^Got it — /, "On the rendered song, I'll ")} That's a tweak render on the master, and I'll keep the same direction for re-produces. Undo works if you don't love it.`,
+        reply: `${feel.summary.replace(/^Got it — (?:I go |I'll )/, "On the song as e be, I go ").replace(/^I'll /, "On the song as e be, I go ")} New version go land; if e no sweet you, we undo am.`,
         actions: [
           {
             kind: "tweak",
@@ -1149,7 +1147,7 @@ function routeSegment(
     return plan({
       outcome: "execute",
       category: "mix",
-      reply: `${feel.summary} That shapes the next produce — say "produce it" and you'll hear it in the song.`,
+      reply: `${feel.summary} Locked in — you go hear am when we produce.`,
       actions: [directionAction],
       lastTarget: targetWord,
     });
@@ -1161,7 +1159,7 @@ function routeSegment(
     return plan({
       outcome: "execute",
       category: "mix",
-      reply: `Done in the Console: ${daw.map((a) => a.label).join(", ")}.`,
+      reply: `Done — ${daw.map((a) => a.label.charAt(0).toLowerCase() + a.label.slice(1)).join(", ")}.`,
       actions: daw.map((a) => ({ kind: "daw" as const, action: a, label: a.label })),
       lastTarget: "vocal",
     });
@@ -1226,12 +1224,17 @@ export function routeChatMessage(
       plan: makePlan(ctx, {
         outcome: "execute",
         category: "songwriting",
-        reply: `Saved your lyrics (${lines} lines) to the session. Want me to structure them into verse/chorus, write a hook from the strongest line, or guide you recording them section by section?`,
+        reply: `Saved — ${lines} lines, dem safe. Make I structure am verse/chorus, or pull the hook from the strongest line?`,
         actions: [{ kind: "save_lyrics", lyrics: lyrics.slice(0, 8000), label: "Save lyrics" }],
         suggestions: ["Structure these lyrics", "Write a hook from this", "Guide my recording"],
         lastTarget: "lyrics",
       }),
     };
+  }
+
+  // Assessment questions are one intent even with "and" in them.
+  if (isAssessmentQuestion(original)) {
+    return routeSegment(original, ctx, lastTarget, false);
   }
 
   const segments = splitMultiIntent(original);
@@ -1244,7 +1247,7 @@ export function routeChatMessage(
       // whole message routes cleanly, prefer that over the model.
       const whole = routeSegment(original, ctx, lastTarget, false);
       if ("plan" in whole) return whole;
-      return needsModel(model.category, `${model.hint} (part of a multi-intent message: "${original.slice(0, 200)}")`);
+      return needsModel(model.category, `${model.hint} (part of a multi-intent message: "${original.slice(0, 200)}")`, model.assessmentOnly);
     }
     const plans = results.map((r) => ("plan" in r ? r.plan : null)).filter(Boolean) as ApChatPlan[];
     const actions = validateChatActions(plans.flatMap((pl) => pl.actions), ctx);

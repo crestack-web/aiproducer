@@ -221,7 +221,7 @@ function sanitizeHints(body: Partial<ApChatRequest>): ClientHints {
  * null/empty on failure so chat still answers (honestly, with less info)
  * instead of 500ing when e.g. a quota read hiccups.
  */
-type ServerContext = { ctx: ApChatContext; listenTarget: ListenTarget | null };
+type ServerContext = { ctx: ApChatContext; listenTarget: ListenTarget | null; beatListenTarget: ListenTarget | null };
 
 /**
  * Recordings for inventory. One unknown column makes PostgREST reject the
@@ -510,6 +510,10 @@ async function buildServerContext(
   collectAnalysis(jobOut, "", 0);
   const masterDurationMs =
     num(asRecord(masterRes?.metadata).duration_ms) ?? num(jobOut.duration_ms) ?? num(jobOut.master_duration_ms);
+  const beatListenTarget: ListenTarget | null =
+    hasBeat && str(beat?.audio_path)
+      ? { audioPath: str(beat?.audio_path) as string, label: "beat", durationMs: num(beat?.duration_ms) }
+      : null;
   const listenTarget: ListenTarget | null = masterPath
     ? { audioPath: masterPath, label: `produced master${masterVersion ? ` v${masterVersion}` : ""}`, durationMs: masterDurationMs }
     : hasBeat && str(beat?.audio_path)
@@ -553,6 +557,10 @@ async function buildServerContext(
       metadata.download_unlocked === true || metadata.session_paid === true,
     directionSummary: str(direction.plainSummary),
     lyricsPresent,
+    lyrics:
+      typeof lyricsRaw === "string"
+        ? lyricsRaw
+        : str(asRecord(lyricsRaw).text),
     vocalInventory: {
       totalTakes: inventory.totalTakes,
       selectedTakes: inventory.selectedTakes,
@@ -571,7 +579,7 @@ async function buildServerContext(
     },
     analysis: [...new Set(analysis)],
   });
-  return { ctx, listenTarget };
+  return { ctx, listenTarget, beatListenTarget };
 }
 
 function contextSummary(ctx: ApChatContext, suggestions: string[]) {
@@ -646,6 +654,8 @@ async function resolvePlan(
     return resolveFallback(message, ctx);
   }
   if ("plan" in routed && routed.plan) return routed.plan;
+  const modelRoute = "needsModel" in routed ? routed : null;
+  if (!modelRoute) return resolveFallback(message, ctx);
 
   if (!isApModelConfigured()) return resolveFallback(message, ctx);
   try {
@@ -654,12 +664,12 @@ async function resolvePlan(
         { role: "system", content: buildChatSystemPrompt(ctx) },
         {
           role: "user",
-          content: buildChatUserPrompt(message, history, ctx, lastTarget),
+          content: buildChatUserPrompt(message, history, ctx, lastTarget, modelRoute.hint),
         },
       ],
       { tier: "chat", temperature: 0.4, maxTokens: 1200, responseFormat: "json_object" }
     );
-    return parseModelPlan(raw, ctx) || resolveFallback(message, ctx);
+    return parseModelPlan(raw, ctx, { assessmentOnly: modelRoute.assessmentOnly }) || resolveFallback(message, ctx);
   } catch (e) {
     console.error("[ap-chat] model", e instanceof Error ? e.message : e);
     return resolveFallback(message, ctx);
@@ -871,7 +881,7 @@ export async function POST(req: Request, ctx: Ctx) {
     const daily = checkRateLimit(`ap-chat-day:${user.id}`, 300, 24 * 60 * 60_000);
     if (!daily.ok) return rateLimited(daily.retryAfterSec);
 
-    const { ctx: chatCtx, listenTarget } = await buildServerContext(
+    const { ctx: chatCtx, listenTarget, beatListenTarget } = await buildServerContext(
       service,
       loaded,
       user.id,
@@ -880,26 +890,36 @@ export async function POST(req: Request, ctx: Ctx) {
     // A producer hears: on sound-judgement questions, listen to the
     // real audio (cached per master version) before answering.
     if (needsListening(message)) {
+      // Beat opinion -> listen to the beat itself (groove/drums/chords
+      // unmasked by the vocal); other sound questions -> master first.
+      const aboutBeat = /@beat\b|\b(beat|instrumental|groove|drums|bass|chords)\b/i.test(message);
+      const target = aboutBeat && beatListenTarget ? beatListenTarget : listenTarget;
       const cache = asRecord(loaded.metadata.ap_chat_listening);
-      const key = listenTarget
+      const key = target
         ? listeningCacheKey({
-            audioPath: listenTarget.audioPath,
-            version: chatCtx.master.version,
-            createdAt: chatCtx.master.createdAt,
+            audioPath: target.audioPath,
+            version: target.label === "beat" ? null : chatCtx.master.version,
+            createdAt: target.label === "beat" ? null : chatCtx.master.createdAt,
             model: audioModel(),
           })
         : null;
-      if (key && cache.key === key && str(cache.summary)) {
+      // Cache is a small keyed map (beat + master listens coexist);
+      // the old single-entry shape is still read.
+      const cacheEntries = asRecord(cache.entries);
+      const cachedEntry = key
+        ? asRecord(cacheEntries[key] ?? (cache.key === key ? cache : null))
+        : {};
+      if (key && str(cachedEntry.summary)) {
         chatCtx.listening = {
           status: "cached",
-          summary: str(cache.summary),
-          model: str(cache.model),
-          target: str(cache.target),
-          heardAt: str(cache.heardAt),
+          summary: str(cachedEntry.summary),
+          model: str(cachedEntry.model),
+          target: str(cachedEntry.target),
+          heardAt: str(cachedEntry.heardAt),
         };
       } else {
         chatCtx.listening = await listenToAudio({
-          target: listenTarget,
+          target,
           sections: chatCtx.sections,
           title: chatCtx.title,
           genre: chatCtx.genre,
@@ -913,13 +933,25 @@ export async function POST(req: Request, ctx: Ctx) {
             .eq("user_id", user.id)
             .maybeSingle();
           const metadata: Row = { ...asRecord((fresh as Row | null)?.metadata) };
-          metadata.ap_chat_listening = {
-            key,
+          const prevCache = asRecord(metadata.ap_chat_listening);
+          const entries: Row = { ...asRecord(prevCache.entries) };
+          if (typeof prevCache.key === "string" && str(prevCache.summary)) {
+            entries[prevCache.key] = {
+              summary: prevCache.summary,
+              model: prevCache.model,
+              target: prevCache.target,
+              heardAt: prevCache.heardAt,
+            };
+          }
+          entries[key] = {
             summary: chatCtx.listening.summary,
             model: chatCtx.listening.model,
             target: chatCtx.listening.target,
             heardAt: chatCtx.listening.heardAt,
           };
+          // Keep the map bounded (beat + master + a couple of versions).
+          const bounded = Object.fromEntries(Object.entries(entries).slice(-4));
+          metadata.ap_chat_listening = { entries: bounded };
           await service.from("projects").update({ metadata }).eq("id", projectId).eq("user_id", user.id);
         }
       }
