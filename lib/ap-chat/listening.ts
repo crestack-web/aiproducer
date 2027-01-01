@@ -32,20 +32,59 @@ export function listenMaxSeconds(): number {
   return Number.isFinite(n) && n >= 15 ? Math.min(240, Math.round(n)) : LISTEN_MAX_SECONDS_DEFAULT;
 }
 
+const SOUND_SUBJECT =
+  "(?:beat|instrumental|groove|drums|bass|chords|song|master|mix|chorus|hook|verse|vocal|voice|it|this|that)";
+
+/**
+ * Opinion / assessment phrasing: the artist asks AP to JUDGE, not to
+ * change anything ("@beat what do you think about the beat??").
+ * Shared by listening detection and the router's question-vs-command
+ * precedence so the two never drift apart.
+ */
+export function isOpinionQuestion(message: string): boolean {
+  const raw = (message || "").toLowerCase().trim();
+  if (!raw) return false;
+  const mentionedBeat = /^@beat\b/.test(raw);
+  const p = raw.replace(/^(?:@\w+[\s,]+)+/, "");
+  // Explicit change requests in question clothing are commands:
+  // "can you make the beat slap?" must stay an action.
+  if (/^(?:can|could|would|will) you (?:please )?(?:make|add|remove|turn|bring|give|create|generate|produce|export|download|write|fix|change|put|set|mute|pan|solo|fade|build|drop)\b/.test(p)) return false;
+  if (/^(?:make|add|remove|turn|bring|give|create|generate|produce|export|download|write|fix|change|put|set|mute|pan|solo|fade|build|drop|more|less)\b/.test(p)) return false;
+  return (
+    // "what do you think about/of the beat", "wetin you think about am"
+    new RegExp(`\\b(?:what|wetin) do you think (?:about|of) (?:the |my |this |that )?${SOUND_SUBJECT}\\b`).test(p) ||
+    /\b(?:what|wetin) do you think\b[^.?!]*\b(?:should|about making|about adding|about changing)\b/.test(p) ||
+    /\b(?:what|wetin) do you think\s*\?/.test(p) ||
+    (mentionedBeat && /\b(?:what|wetin) do you think\b|\byour (?:thoughts|opinion|verdict)\b|\bhow (?:is|does|do)\b/.test(p)) ||
+    new RegExp(`\\byour (?:thoughts|opinion|verdict) (?:on|about) (?:the |my |this |that )?${SOUND_SUBJECT}\\b`).test(p) ||
+    new RegExp(`\\b(?:rate|judge|assess|evaluate|review) (?:the |my |this |that )?${SOUND_SUBJECT}\\b`).test(p) ||
+    new RegExp(`\\bfeedback on (?:the |my |this |that )?${SOUND_SUBJECT}\\b`).test(p) ||
+    // "does the beat fit/work for this vibe/genre/lyrics"
+    new RegExp(`\\bdoes (?:the |my |this |that )?${SOUND_SUBJECT} (?:fit|work|suit|match)\\b`).test(p) ||
+    // "is the beat good/strong/sweet", "how is the beat"
+    new RegExp(`\\b(?:is|does)\\b[^.?!]*\\b${SOUND_SUBJECT}\\b[^.?!]*\\b(?:good|strong|weak|big|flat|thin|wide|close|emotional|ready|finished|done|sweet|hard|slap|full|empty|busy|muddy)\\b`).test(p) ||
+    new RegExp(`\\bhow (?:is|are) (?:the |my |this |that )?${SOUND_SUBJECT}\\b`).test(p) ||
+    /\bwhat about the (?:beat|groove|drums|bass|chords)\s*\?/.test(p) ||
+    // Advice questions: "should I make the chorus bigger?" asks, not orders.
+    /\bshould (?:i|we|the chorus|the hook|the beat|it)\b[^.?!]*\?/.test(p)
+  );
+}
+
 /** Does this message ask AP to judge the actual sound? */
 export function needsListening(message: string): boolean {
-  const p = (message || "").toLowerCase();
-  if (!p.trim()) return false;
+  const raw = (message || "").toLowerCase().trim();
+  if (!raw) return false;
+  const p = raw.replace(/^(?:@\w+[\s,]+)+/, "");
   // Imperative production commands are actions, not listening questions.
-  if (/^(make|add|remove|turn|bring|give|create|generate|produce|export|download|write|fix|change|put|set|more|less)\b/.test(p.trim())) return false;
+  if (/^(make|add|remove|turn|bring|give|create|generate|produce|export|download|write|fix|change|put|set|more|less)\b/.test(p)) return false;
+  if (isOpinionQuestion(message)) return true;
   return (
     /\bwhat'?s missing\b|\bwhat is missing\b|\bwhat else (does|do) (it|i|the song) need\b/.test(p) ||
     /\b(listen|hear|heard)\b[^.?!]*\b(song|master|mix|chorus|verse|vocal|beat|it|this)\b/.test(p) ||
     /\bhow (does|do|is)\b[^.?!]*\b(sound|sounding|feel|feeling)\b/.test(p) ||
     /\b(chorus|hook)\b[^.?!]*\b(bigger|strong|weak|lift|energy|flat|thin|full)\b/.test(p) ||
-    /\b(is|does)\b[^.?!]*\b(chorus|hook|verse|vocal|mix|master|song)\b[^.?!]*\b(good|strong|weak|big|flat|thin|wide|close|emotional|ready|finished|done)\b/.test(p) ||
     /\b(width|wide|doubles?|harmonies|ad-?libs?|gaps?|emotion|emotional|beat drop|drop|build)\b[^.?!]*\?/.test(p) ||
-    /\bready (to|for) release\b|\brelease ready\b|\bfeedback\b|\breview (my|the|this) (song|mix|master)\b/.test(p)
+    /\bready (to|for) release\b|\brelease ready\b|\bfeedback\b|\breview (my|the|this) (song|mix|master|beat)\b/.test(p)
   );
 }
 
@@ -218,7 +257,7 @@ export function buildListeningPrompt(input: {
     "Layers/width: doubles, harmonies, ad-libs audible or absent; stereo width.",
     "Lead vocal: closeness/intimacy, clarity vs beat, tuning/timing issues, harshness/mud.",
     "Gaps: empty spaces between lines that want an ad-lib/fill.",
-    "Beat/arrangement: drops, builds, movement or flat loop.",
+    "Beat itself: groove/pocket, drums, bass, chords/harmony, energy, drops/builds/movement or flat loop, and whether it fits the stated genre/mood.",
     "Weakest one thing + the single fix that matters most.",
     "If a window is silent/corrupt, say so. Never invent sections you did not hear.",
   ].join("\n");

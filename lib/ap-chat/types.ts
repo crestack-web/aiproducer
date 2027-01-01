@@ -201,6 +201,8 @@ export type ApChatContext = {
   downloadUnlocked: boolean;
   directionSummary: string | null;
   lyricsPresent: boolean;
+  /** Saved lyrics excerpt for fit judgement (never sent to client). */
+  lyricsExcerpt: string | null;
   master: ApChatMasterRef;
   vocalInventory: ApChatVocalInventory;
   /** Measured analysis lines from produce/QC metadata (loudness, peak…). */

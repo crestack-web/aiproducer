@@ -82,7 +82,7 @@ export const PHRASE_BANK: PhraseBankEntry[] = [
 
   // — Mastering —
   { phrase: "Make the master louder for streaming", category: "mastering", expectKind: "tweak" },
-  { phrase: "Is it loud enough for Spotify?", category: "mastering", expectOutcome: "coach" },
+  { phrase: "Is it loud enough for Spotify?", category: "mastering", expectOutcome: "needsModel" },
   { phrase: "Check how it sounds on phone speaker", category: "mastering", expectKind: "tweak" },
   { phrase: "The final is too quiet overall", category: "mastering", expectKind: "tweak" },
 
@@ -103,10 +103,16 @@ export const PHRASE_BANK: PhraseBankEntry[] = [
   // — Coaching / questions —
   { phrase: "What's missing?", category: "coaching", expectOutcome: "needsModel", note: "produced: AP listens + answers from evidence, no generic checklist" },
   { phrase: "Is my chorus strong?", category: "coaching", expectOutcome: "needsModel", note: "produced: judged from listening notes" },
-  { phrase: "Why does my vocal sound buried?", category: "coaching", expectOutcome: "coach" },
-  { phrase: "What do I do next?", category: "coaching", expectOutcome: "coach" },
-  { phrase: "How many harmony layers should I record?", category: "coaching", expectOutcome: "coach" },
-  { phrase: "Is it ready to release?", category: "coaching", expectOutcome: "coach" },
+  { phrase: "Why does my vocal sound buried?", category: "coaching", expectOutcome: "needsModel", note: "producer judgement from listening/inventory, no canned checklist" },
+  { phrase: "What do I do next?", category: "coaching", expectOutcome: "needsModel", note: "one next move from session state" },
+  { phrase: "How many harmony layers should I record?", category: "coaching", expectOutcome: "needsModel" },
+  { phrase: "Is it ready to release?", category: "coaching", expectOutcome: "needsModel", note: "verdict, not checklist" },
+  { phrase: "@beat what do you think about the beat ??", category: "beat", expectOutcome: "needsModel", note: "opinion question: judge from listening, never a direction (thin-in-think regression)" },
+  { phrase: "What do you think about the beat?", category: "beat", expectOutcome: "needsModel", note: "assessment only, no action" },
+  { phrase: "Does the beat fit the lyrics?", category: "beat", expectOutcome: "needsModel", note: "fit judgement from beat listen + lyrics excerpt" },
+  { phrase: "Is the beat good?", category: "beat", expectOutcome: "needsModel" },
+  { phrase: "Your thoughts on the groove?", category: "beat", expectOutcome: "needsModel" },
+  { phrase: "What do you think about making the chorus bigger?", category: "coaching", expectOutcome: "needsModel", note: "opinion about a proposed change is not the change" },
 
   // — Reference vibe / can't —
   { phrase: "Give it that Burna vibe, heavy bounce", category: "mix", expectKind: "direction", note: "reference vibe, not copying the artist" },
@@ -122,7 +128,14 @@ export const PHRASE_BANK: PhraseBankEntry[] = [
   { phrase: "Which takes are unidentified?", category: "vocal_production", expectOutcome: "coach", note: "lists vocal tracks without a role from context" },
   { phrase: "Which takes you never identify?", category: "vocal_production", expectOutcome: "coach", note: "Pidgin 'never' = not yet" },
 
-  { phrase: "How far", category: "general", expectOutcome: "coach", note: "Pidgin greeting" },
+  { phrase: "How far", category: "general", expectOutcome: "coach", note: "Pidgin greeting, fact-aware" },
+  // — Exact transcripts majnun reported (producer voice regression) —
+  { phrase: "Why is the vocals sitting below the beat", category: "coaching", expectOutcome: "needsModel", note: "exact transcript: judgement from listening, never can't-hear/no-master" },
+  { phrase: "what 's missing in this song ?", category: "coaching", expectOutcome: "needsModel", note: "exact transcript: verdict + weakest + one move" },
+  { phrase: "I already record", category: "coaching", expectOutcome: "needsModel", note: "exact transcript: inventory fact, never 0 takes" },
+  { phrase: "Make the chorus bigger", category: "mix", expectKind: "direction", note: "locked-in producer confirmation, no receipt language" },
+  { phrase: "Make it slap", category: "mix", expectKind: "tweak", note: "produced: plain producer confirmation" },
+  { phrase: "Guide me on harmonies", category: "vocal_production", expectKind: "vocal_guidance", note: "coaching through the glass, no guide narration" },
 
   // — Multi-intent / follow-ups —
   { phrase: "Make the chorus bigger and export the wav", category: "mix", expectKind: "download", note: "multi-intent decomposes" },

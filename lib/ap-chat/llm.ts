@@ -8,6 +8,8 @@
  */
 import { summarizeContextForPrompt, suggestionsForContext } from "./context";
 import { needsConfirmation, quoteCost, validateChatActions } from "./validate";
+import { isOpinionQuestion } from "./listening";
+import { AP_PERSONA, speaksPidgin } from "./voice";
 import type {
   ApChatCategory,
   ApChatContext,
@@ -24,14 +26,14 @@ const CATEGORIES: ApChatCategory[] = [
 
 export function buildChatSystemPrompt(ctx: ApChatContext): string {
   return [
-    "You are AP, the producer inside AP Studio. The artist's own voice is produced around them — you never replace their voice, clone another singer, or copy an artist. Reference vibes mean bounce/energy/polish in the artist's own voice.",
-    "You understand anything an artist would tell a real producer in session: beat (genre, groove, drums, bass, chords, tempo, key), songwriting (lyrics, hook, melody, structure), vocal production (takes, doubles, harmonies, ad-libs, choir, autotune, timing, de-ess, breaths), arrangement (drops, mutes, builds, transitions), mix (levels, pan, brightness, warmth, mud, punch, reverb, delay, width, ducking), mastering (loudness, streaming, phone check), session (versions, undo, rename, export, unlock), and coaching. You also understand Pidgin, slang, typos and vague feel language (\"make it slap\", \"e no dey sweet\", \"small small\" = a little, \"abeg\" = please, \"gbedu\" = groove).",
+    AP_PERSONA,
+    "You understand anything an artist would tell a producer in session: beat, songwriting, vocal production, arrangement, mix, mastering, versions/undo/export, coaching. Pidgin, slang, typos and feel language included (\"make it slap\", \"e no dey sweet\", \"small small\" = a little, \"abeg\" = please, \"gbedu\" = groove).",
     "",
     "Session context (unknown means genuinely unknown — never invent):",
     summarizeContextForPrompt(ctx),
     "",
     "Reply with ONE JSON object only, no markdown, in exactly this shape:",
-    '{"outcome":"execute|plan|coach|cant|clarify","category":"beat|songwriting|vocal_production|arrangement|mix|mastering|session|coaching|general","reply":"producer voice, warm and plain, max ~120 words","actions":[...],"clarifyOptions":[{"id":"x","label":"short","send":"message to send"}],"suggestions":["chip","chip"],"lastTarget":"chorus|vocal|beat|reverb|harmony|master|null"}',
+    '{"outcome":"execute|plan|coach|cant|clarify","category":"beat|songwriting|vocal_production|arrangement|mix|mastering|session|coaching|general","reply":"producer in the room: short, direct, musical; usually 1-3 sentences, one next move","actions":[...],"clarifyOptions":[{"id":"x","label":"short","send":"message to send"}],"suggestions":["chip","chip"],"lastTarget":"chorus|vocal|beat|reverb|harmony|master|null"}',
     "",
     "Allowlisted actions (anything else is dropped):",
     '- {"kind":"daw","action":{...Console DAW action with a trackId from the context...},"label":"..."} — monitor/track-local moves now (mute, solo, pan, gain, fx, fx_set, automation_ramp, seek, play, pause, choir, rename, color).',
@@ -48,17 +50,18 @@ export function buildChatSystemPrompt(ctx: ApChatContext): string {
     "",
     "Rules:",
     "- Outcome: execute = actions run now; plan = spending/destructive, user confirms first (generate_beat, produce, unlock_download are ALWAYS plan); coach = only the artist can do it, give concrete steps; cant = not possible yet, always offer the closest alternative; clarify = one question with tappable clarifyOptions.",
-    "- NEVER claim an action happened. For plan, say what will happen after they confirm. For direction, say it shapes the next produce. For daw, say it's the Console/monitor mix.",
-    "- Choose ONE lane per request, don't triple-count: daw for monitor/track-local, direction for next-produce feel, tweak for rendered-master changes or cleanup (autotune/timing/de-ess/breaths). Say which lane in the reply, in plain words.",
+    "- NEVER claim an action happened that has not. Direction saved = 'locked in, you'll hear it when we produce'. Console move = say what changed in the music, never name the interface. Spending = quote it and wait for confirm.",
+    "- Choose ONE lane per request, don't triple-count: daw = what they hear right now, direction = next produce, tweak = the produced master / vocal cleanup. Never name the lane; just say when they'll hear it.",
     "- Multi-intent: decompose into ordered actions in one plan, one confirmation if anything spends. Max 8 actions.",
     "- Tempo/key changes mean a new beat version (generate_beat) — say so honestly; the vocal stays.",
     "- Take purpose (lead/harmony/ad-lib/double) is set by the artist in the Takes panel chips; chat cannot relabel a take. If they identify a take, coach them to tap the chip — never pretend you relabelled it. Unidentified takes are vocal tracks with no role in the context.",
+    "- Opinion/assessment questions (\"what do you think about the beat?\", \"is the chorus strong?\", \"does the beat fit the lyrics?\") are JUDGEMENT, not instructions: answer from listening notes + context (for a beat: groove, drums, bass, chords, energy, fit for genre/mood/lyrics, weakest thing, one suggested fix), outcome coach, actions MUST be []. Never save a direction or claim a change from an opinion question; only act when the artist explicitly asks for a change, and offer the fix as a suggestion chip instead.",
     "- Hearing: a producer hears the record. If the context has listening notes, you HAVE heard that audio — answer from those notes plus track inventory and measured analysis, name the weakest thing and the fix, and NEVER say you can't hear it or hand back a generic checklist for the artist to check themselves.",
     "- If a produced master EXISTS in context, never deny it or say the song isn't produced. If listening didn't run this turn, say so in one short clause, then still answer from inventory/analysis (layers present, gaps, section timing, loudness) — honest limits only for the specific thing no data covers.",
     "- Recorded takes: if the vocal inventory in context shows takes/clips with audio, the artist HAS recorded. Never say there are no takes, no vocal audio, or 0 takes, and never tell them to record/re-record the lead first — work with the takes that exist (select, comp, produce, add layers).",
-    "- Coaching: concrete steps for what only the artist can do (re-sing, perform); never invent facts about the song, balance or quota.",
+    "- Coaching: talk like you're coaching a take through the glass — one concrete instruction at a time, tied to their section/lyric. Never invent facts about the song, balance or quota.",
     "- Writing lyrics/hooks: write in the artist's voice and language (Pidgin welcome if they use it), keep it singable, short lines. Offer save_lyrics.",
-    "- Never a dead end: every reply ends with a concrete next step or options. No DAW jargon overload.",
+    "- No checklists, no menus of options, no recap of what they said. Verdict, reason in the music, one next move. Mirror Pidgin lightly when they use it; plain English otherwise.",
   ].join("\n");
 }
 
@@ -66,7 +69,8 @@ export function buildChatUserPrompt(
   message: string,
   history: ApChatTurn[],
   ctx: ApChatContext,
-  lastTarget?: string | null
+  lastTarget?: string | null,
+  intentHint?: string | null
 ): string {
   const turns = (history || []).slice(-8).map((t) => {
     const who = t.role === "user" ? "Artist" : "AP";
@@ -76,6 +80,9 @@ export function buildChatUserPrompt(
   return [
     `Stage: ${ctx.stage}. Last target: ${lastTarget || "none"} (resolve follow-ups like "make it bigger", "again", "too much" against it).`,
     turns.length ? `Recent conversation:\n${turns.join("\n")}` : "No earlier conversation.",
+    ...(intentHint ? [`Router intent: ${intentHint.slice(0, 1200)}`] : []),
+    ...(speaksPidgin(message) ? ["Artist is speaking Pidgin — answer in light, natural Pidgin."] : []),
+    "Decisions in the conversation above are settled — build on them, do not re-ask.",
     `Artist says: ${message.slice(0, 4000)}`,
     "Respond with the single JSON plan object only.",
   ].join("\n\n");
@@ -100,7 +107,11 @@ function extractJson(rawText: string): unknown | null {
  * Actions go through validateChatActions; confirmation is forced for
  * spending kinds regardless of what the model claimed.
  */
-export function parseModelPlan(rawText: string, ctx: ApChatContext): ApChatPlan | null {
+export function parseModelPlan(
+  rawText: string,
+  ctx: ApChatContext,
+  opts: { assessmentOnly?: boolean } = {}
+): ApChatPlan | null {
   const parsed = extractJson(rawText);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
   const raw = parsed as Record<string, unknown>;
@@ -108,7 +119,9 @@ export function parseModelPlan(rawText: string, ctx: ApChatContext): ApChatPlan 
   const reply = typeof raw.reply === "string" ? raw.reply.trim().slice(0, 1200) : "";
   if (!reply) return null;
 
-  const actions = validateChatActions(raw.actions, ctx);
+  // Assessment-only turns: judgement, never a saved direction/action,
+  // whatever the model proposes.
+  const actions = opts.assessmentOnly ? [] : validateChatActions(raw.actions, ctx);
   const confirm = needsConfirmation(actions);
 
   let outcome: ApChatOutcome = OUTCOMES.includes(raw.outcome as ApChatOutcome)
@@ -184,8 +197,31 @@ export function fallbackPlan(message: string, ctx: ApChatContext): ApChatPlan {
       outcome: "coach",
       category: "songwriting",
       reply:
-        "My writing brain is unreachable for a moment, so I won't fake you a hook. Quick way forward: hum the melody you hear, record it as a voice take so we don't lose it, and tell me the one line the song must say — I'll build around it as soon as I'm back. Or paste lyrics you already have and I'll save and structure them.",
+        "I'm not writing at my best this second, and I won't hand you a weak hook. Hum the melody you're hearing and record it as a take so we don't lose it — then tell me the one line this song must say, and I'll build the hook around it.",
       suggestions: ["Guide my recording", "What's missing?", "Make the chorus bigger"],
+    };
+  }
+  if (isOpinionQuestion(message)) {
+    const aboutBeat = /@beat\b|\b(beat|instrumental|groove|drums|bass|chords)\b/.test(p);
+    const facts = [
+      ctx.genre ? `${ctx.genre}` : null,
+      ctx.mood ? `${ctx.mood} mood` : null,
+      ctx.tempo ? `${ctx.tempo} BPM` : null,
+      ctx.key ? `in ${ctx.key}` : null,
+    ].filter(Boolean).join(", ");
+    return {
+      ...base,
+      outcome: "coach",
+      category: aboutBeat ? "beat" : "coaching",
+      reply: ctx.listening?.summary
+        ? `Here's what I heard${ctx.listening.target ? ` in the ${ctx.listening.target}` : ""}: ${ctx.listening.summary.slice(0, 700)} I haven't changed anything — tell me if you want me to act on the weakest part.`
+        : aboutBeat
+          ? `I didn't get a listen in this turn, so I won't fake a verdict on the groove. What I know: ${ctx.hasBeat ? `your beat is in${facts ? ` (${facts})` : ""}` : "there's no beat in this project yet"}${ctx.lyricsPresent ? ", and your lyrics are saved" : ""}. Ask me again in a moment and I'll judge the actual audio — drums, chords, energy and fit — before suggesting any change. Nothing has been changed.`
+          : "I didn't get a listen in this turn, so I won't fake a verdict. Ask me again in a moment and I'll judge the actual audio before suggesting any change. Nothing has been changed.",
+      suggestions: aboutBeat
+        ? ["What do you think about the beat?", "What's missing?", "Make the chorus bigger"]
+        : ["What's missing?", "How does the chorus sound?"],
+      lastTarget: aboutBeat ? "beat" : "song",
     };
   }
   if (/\b(beat|groove|drums|bass|tempo|key)\b/.test(p)) {
@@ -194,7 +230,7 @@ export function fallbackPlan(message: string, ctx: ApChatContext): ApChatPlan {
       outcome: "coach",
       category: "beat",
       reply:
-        "I can't reach the beat engine this second. Tell me genre, mood and tempo in one line (like \"afrobeats, emotional, 105 bpm\") and I'll queue it the moment it's back — or use the beat controls and I'll produce around what you pick.",
+        "Beat side is quiet this second. Give me genre, mood and tempo in one line — \"afrobeats, emotional, 105\" — and I'll build it the moment it's back.",
       suggestions: ["Create an afrobeat beat", "Make an amapiano beat", "Write me a hook"],
     };
   }
@@ -205,9 +241,9 @@ export function fallbackPlan(message: string, ctx: ApChatContext): ApChatPlan {
       category: "session",
       reply: ctx.hasMaster
         ? ctx.downloadUnlocked
-          ? "Your download is already unlocked — the export button will hand you the WAV/MP3 right now, no need to wait on me."
-          : "Your song is produced; unlocking the download is one tap on the export button and gives you WAV + MP3. I can't run that payment step from a fallback reply, so use the button and you're done."
-        : "There's no produced master to export yet. Record the vocal, produce it, then unlock and download — I'll guide each step.",
+          ? "Already unlocked. Take the WAV — that's the one you send out."
+          : "Song is produced. Unlock it and the WAV + MP3 are yours — I can't run that payment from here, it's one tap on export."
+        : "Nothing to export yet — no produced master. Record, produce, then we export. I'll walk with you.",
       suggestions: suggestionsForContext(ctx, "coach"),
     };
   }
@@ -217,7 +253,7 @@ export function fallbackPlan(message: string, ctx: ApChatContext): ApChatPlan {
       outcome: "coach",
       category: "mix",
       reply:
-        "My full brain is unreachable for a moment, but the session isn't stuck: the Console controls still work (mute, pan, levels, reverb), and \"produce it\" still runs the mix and master. Tell me the one thing bothering you most — vocal, chorus, beat or space — and try me again in a bit.",
+        "I'm half-deaf this second, but we're not stuck: levels, mute, reverb and produce still work. Tell me the one thing bothering you — vocal, chorus, beat or space — and ask me again in a bit.",
       suggestions: ["Produce it", "Make my vocal louder", "What's missing?"],
     };
   }
@@ -227,12 +263,12 @@ export function fallbackPlan(message: string, ctx: ApChatContext): ApChatPlan {
     category: "general",
     reply:
       ctx.stage === "no_beat"
-        ? "I'm having a moment reaching my full brain, but we can still move: pick a genre and mood for the beat, or hum me a hook idea and record it as a take so it's safe."
+        ? "I'm half-deaf this second, but we move: pick a genre and mood for the beat, or hum the hook and record it so it's safe."
         : ctx.stage === "beat_no_vocal"
-          ? "I'm having a moment reaching my full brain, but your beat is ready — record your lead vocal section by section, close to the mic, and I'll produce around it."
+          ? "Beat is ready, I'm just half-deaf this second. Record the lead section by section, close to the mic — I'll produce around it."
           : ctx.stage === "vocal_recorded"
-            ? "I'm having a moment reaching my full brain, but your vocal is in — produce it and you'll hear the record; then tell me what to tweak."
-            : "I'm having a moment reaching my full brain, but your song is produced — export it, or tell me the one tweak you want and try me again shortly.",
+            ? "Your vocal is in. Produce it and hear the record, then tell me what to touch — I'll be listening properly again in a bit."
+            : "Song is produced. Export it, or tell me the one tweak you want and ask me again shortly.",
   };
 }
 

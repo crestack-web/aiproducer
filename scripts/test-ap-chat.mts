@@ -4,11 +4,12 @@
  * Run: npm run test:ap-chat
  */
 import { buildChatContext, deriveStage, detectPastedLyrics, suggestionsForContext, summarizeContextForPrompt } from "../lib/ap-chat/context";
-import { routeChatMessage } from "../lib/ap-chat/router";
+import { isAssessmentQuestion, routeChatMessage } from "../lib/ap-chat/router";
 import { needsConfirmation, quoteCost, validateChatActions } from "../lib/ap-chat/validate";
 import { buildChatSystemPrompt, buildChatUserPrompt, fallbackPlan, parseModelPlan, sanitizeReplyAgainstContext } from "../lib/ap-chat/llm";
-import { needsListening, pickExcerptWindows, buildExcerptWav, wavDurationMs, listeningCacheKey } from "../lib/ap-chat/listening";
+import { isOpinionQuestion, needsListening, pickExcerptWindows, buildExcerptWav, wavDurationMs, listeningCacheKey } from "../lib/ap-chat/listening";
 import { PHRASE_BANK } from "../lib/ap-chat/phrase-bank";
+import { AP_PERSONA, BANNED_VOICE, speaksPidgin } from "../lib/ap-chat/voice";
 import type { ApChatContext, ApChatStage } from "../lib/ap-chat/types";
 import { normalizeVocalsGuidanceParts, resolveVocalsGuidancePart } from "../lib/vocals-guidance/prompt";
 import { RECORDING_SELECT_CANDIDATES, buildVocalInventory, clipReferencedRecordingIds } from "../lib/ap-chat/vocal-inventory";
@@ -278,9 +279,9 @@ for (const entry of PHRASE_BANK) {
   );
   const purpose = routeChatMessage("This take na harmony", ctx);
   check(
-    "take purpose coaches to Takes panel, no fake relabel",
+    "take purpose honest, no fake relabel, no UI narration",
     "plan" in purpose && purpose.plan.outcome === "coach" &&
-      /Takes panel/.test(purpose.plan.reply) && purpose.plan.actions.length === 0
+      !/Takes panel|purpose chip/.test(purpose.plan.reply) && purpose.plan.actions.length === 0
   );
 }
 
@@ -469,6 +470,108 @@ for (const msg of ["write me a hook", "make a beat", "export the song", "make it
   const routed = routeChatMessage("What's missing?", ctx, {});
   check("what's missing with takes -> not record-your-voice canned reply",
     !("plan" in routed && /record the lead first/i.test(routed.plan?.reply || "")));
+}
+
+// —— Opinion vs command precedence (2026-12-31 beat transcript) ——
+{
+  const ctx = ctxFor("produced");
+  const opinion = routeChatMessage("@beat what do you think about the beat ??", ctx);
+  check("beat opinion -> model assessment, never direction action",
+    "needsModel" in opinion && opinion.category === "beat" && opinion.assessmentOnly === true &&
+    /groove/.test(opinion.hint) && /actions MUST be \[\]/.test(opinion.hint),
+    "needsModel" in opinion ? opinion.hint.slice(0, 80) : opinion.plan.reply);
+  check("opinion variants detected + listening",
+    isOpinionQuestion("what do you think about the beat?") &&
+    isOpinionQuestion("Does the beat fit the lyrics?") &&
+    isOpinionQuestion("Is the beat good?") &&
+    isOpinionQuestion("Your thoughts on the groove?") &&
+    isOpinionQuestion("@beat what do you think?") &&
+    needsListening("@beat what do you think about the beat ??") &&
+    needsListening("Does the beat fit this R&B vibe?"));
+  check("commands in question clothing stay commands",
+    !isOpinionQuestion("Can you make the beat slap?") &&
+    !isAssessmentQuestion("Can you make the beat slap?") &&
+    !needsListening("Make the chorus bigger") &&
+    !isAssessmentQuestion("Make it slap"));
+  const slap = routeChatMessage("Make it slap", ctx);
+  check("explicit feel command still acts (direction/tweak)",
+    "plan" in slap && slap.plan.actions.length > 0);
+  const thin = routeChatMessage("It is too thin", ctx);
+  check("real 'thin' still fills out (word-boundary fix keeps intent)",
+    "plan" in thin && thin.plan.actions.some((a) => a.kind === "direction"));
+  const thinkThin = routeChatMessage("I think the chorus is thin, what do you think?", ctx);
+  check("assessment wins over feel words inside the question",
+    "needsModel" in thinkThin && thinkThin.assessmentOnly === true);
+  const proposed = routeChatMessage("What do you think about making the chorus bigger?", ctx);
+  check("opinion about proposed change creates no direction",
+    "needsModel" in proposed && proposed.assessmentOnly === true);
+  const advice = routeChatMessage("Should I make the chorus bigger?", ctx);
+  check("advice question 'should I...' is assessment, not a tweak",
+    "needsModel" in advice && advice.assessmentOnly === true);
+  const mixed = routeChatMessage("What do you think about the beat? Then make it slap", ctx);
+  check("opinion + explicit change clause: change was asked, command lane",
+    !("needsModel" in mixed && mixed.assessmentOnly === true));
+  // Model cannot smuggle a direction into an assessment turn.
+  const smuggled = parseModelPlan(JSON.stringify({
+    outcome: "execute", category: "beat",
+    reply: "Groove is sweet, drums knock. I'll fill it out with layers.",
+    actions: [{ kind: "direction", direction: { layers: { harmonies: 0.45 } }, label: "Production direction" }],
+    suggestions: ["Make the chorus bigger"], lastTarget: "beat",
+  }), ctx, { assessmentOnly: true });
+  check("assessmentOnly strips model actions, outcome coach",
+    !!smuggled && smuggled.actions.length === 0 && smuggled.outcome === "coach" && !smuggled.needsConfirmation);
+  const prompt = buildChatSystemPrompt(ctx);
+  check("system prompt: opinion = judgement, actions []",
+    /Opinion\/assessment questions/.test(prompt) && /actions MUST be \[\]/.test(prompt));
+  const userPrompt = buildChatUserPrompt("@beat what do you think about the beat ??", [], ctx, null,
+    "ASSESSMENT ONLY hint");
+  check("router hint reaches model user prompt", userPrompt.includes("Router intent: ASSESSMENT ONLY hint"));
+  const fb = fallbackPlan("@beat what do you think about the beat ??", ctx);
+  check("fallback beat opinion: honest, no action, no fake verdict",
+    fb.actions.length === 0 && fb.category === "beat" && /won't fake a verdict/.test(fb.reply) &&
+    /Nothing has been changed/.test(fb.reply), fb.reply);
+  const withLyrics = buildChatContext({
+    projectId: "p4", title: "Emotional R&B", genre: "R&B", mood: "emotional",
+    hasBeat: true, lyrics: "E no dey sweet like before, my heart dey crave your touch again",
+  });
+  check("lyrics excerpt in context summary for beat-fit judgement",
+    withLyrics.lyricsPresent && /crave your touch/.test(summarizeContextForPrompt(withLyrics)));
+}
+
+// — Producer voice (majnun 2027-01-01): real producer on the device —
+{
+  const ctx = buildChatContext({
+    projectId: "pv", title: "Emotional R&B", genre: "R&B", mood: "emotional",
+    hasBeat: true, hasVocal: true, hasMaster: true, downloadUnlocked: true,
+    tracks: [
+      { id: "beat1", label: "Beat", kind: "beat", hasAudio: true },
+      { id: "lead1", label: "Lead", kind: "vocal", role: "lead", hasAudio: true, takeCount: 3, selectedTakeCount: 1, clipCount: 4 },
+    ],
+    vocalInventory: { totalTakes: 3, selectedTakes: 1, totalClips: 4, resolvedClips: 4, clipReferencedTakes: 3, tracksWithAudio: 1, orphanTakes: 0 },
+    listening: { status: "heard", summary: "Chorus lifts a little, lead sits under the piano in the verse.", model: "m", target: "produced master", heardAt: null },
+  });
+  const prompt = buildChatSystemPrompt(ctx);
+  check("persona: producer in the room, taste, one move, no UI narration",
+    /producer in the room/.test(AP_PERSONA) && /One clear next move/.test(prompt) &&
+    /Never narrate the interface/.test(prompt) && /Mirror their language/.test(prompt));
+  check("pidgin detection mirrors artist language",
+    speaksPidgin("E no dey sweet like before abeg") && !speaksPidgin("Make the chorus bigger please"));
+  check("pidgin mirror instruction reaches user prompt",
+    /light, natural Pidgin/.test(buildChatUserPrompt("e no dey sweet abeg", [], ctx)));
+  for (const q of ["Why is the vocals sitting below the beat", "what 's missing in this song ?", "Is it ready to release?", "What do I do next?"]) {
+    const r = routeChatMessage(q, ctx);
+    check(`judgement to model, no canned checklist: ${q}`, "needsModel" in r && r.assessmentOnly === true);
+  }
+  for (const cmd of ["Make the chorus bigger", "Make it slap", "Guide me on harmonies", "Mute the beat"]) {
+    const r = routeChatMessage(cmd, ctx);
+    check(`producer confirmation, no receipt language: ${cmd}`,
+      "plan" in r && !BANNED_VOICE.test(r.plan.reply), "plan" in r ? r.plan.reply : "needsModel");
+  }
+  const greet = routeChatMessage("How far", ctx);
+  check("greeting knows the song state", "plan" in greet && /don produce/.test(greet.plan.reply));
+  check("fallback speaks producer, no system talk",
+    !BANNED_VOICE.test(fallbackPlan("produce it", ctx).reply) &&
+    !BANNED_VOICE.test(fallbackPlan("write me a hook", ctx).reply));
 }
 
 console.log(`\n${pass} passed, ${fails} failed`);

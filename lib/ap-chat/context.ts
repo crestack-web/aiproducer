@@ -36,7 +36,7 @@ export type BuildChatContextInput = {
   downloadUnlocked?: boolean | null;
   directionSummary?: string | null;
   lyricsPresent?: boolean | null;
-  /** Raw lyrics text, if the route has it — only presence is kept. */
+  /** Raw lyrics text, if the route has it — excerpt kept for fit judgement. */
   lyrics?: string | null;
   master?: ApChatMasterRef | null;
   vocalInventory?: ApChatVocalInventory | null;
@@ -226,6 +226,10 @@ export function buildChatContext(input: BuildChatContextInput): ApChatContext {
     lyricsPresent:
       input.lyricsPresent === true ||
       (typeof input.lyrics === "string" && input.lyrics.trim().length > 0),
+    lyricsExcerpt:
+      typeof input.lyrics === "string" && input.lyrics.trim()
+        ? input.lyrics.trim().slice(0, 1200)
+        : null,
     master,
     vocalInventory,
     analysis: Array.isArray(input.analysis)
@@ -346,6 +350,9 @@ export function summarizeContextForPrompt(ctx: ApChatContext): string {
       ? `Produced master: EXISTS${ctx.master.version ? ` v${ctx.master.version}` : ""}${ctx.master.source ? ` (${ctx.master.source})` : ""}${ctx.master.createdAt ? `, created ${ctx.master.createdAt}` : ""}${ctx.master.durationMs ? `, ${fmtMs(ctx.master.durationMs)} long` : ""}. Never say there is no master.`
       : "Produced master: none found in project records.",
     ctx.analysis.length ? `Measured analysis: ${ctx.analysis.join("; ")}` : "Measured analysis: none stored.",
+    ...(ctx.lyricsExcerpt
+      ? [`Saved lyrics excerpt (judge beat/arrangement fit against this, do not rewrite unless asked): ${ctx.lyricsExcerpt.replace(/\s+/g, " ").slice(0, 800)}`]
+      : []),
     ctx.listening?.summary
       ? `AP HAS LISTENED to ${ctx.listening.target || "the audio"} (${ctx.listening.status}). Listening notes: ${ctx.listening.summary}`
       : ctx.listening
